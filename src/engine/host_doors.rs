@@ -480,6 +480,8 @@ impl Engine {
         on_backend!(self, b => b.get_trace_summary(trace_id, scope).await)
     }
 
+    /// **It takes no scope: the rows of every audience come back**, as the backend's own call gave them.
+    ///
     /// A page of trace events after `after_event_id`, each with its id, for a reader that walks them
     /// ([`Backend::fetch_trace_events_page`](crate::store::Backend)).
     ///

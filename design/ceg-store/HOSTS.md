@@ -5,7 +5,8 @@ A host of Persist (CIRISServer, CIRISEdge) asked for a backend by its name in so
 `ceg`) those calls find nothing, or have no arm for it. CIRISServer 0.7.13 with the new store: 963 tests pass and 166 fail,
 nearly all with `NoAuthBackend`. Its sign-in certificates were opened as `SqliteWaCertBackend::new(sqlite.conn_handle())`.
 
-Each place has a door of the Engine now, and the door works on every backend. **A host can change over to the doors while
+Each place has a door of the Engine now. The door is there on every backend; what the new store does not write yet (the
+three trace reads, `trace_events_page`, the audit, the retention calls) answers with an error that says so, as listed below. **A host can change over to the doors while
 it is still on SQLite.** It does not have to wait for the new store. The code is `src/engine/host_doors.rs`; the tests are
 `tests/host_doors.rs`, and they run on every backend that is built.
 
@@ -22,12 +23,14 @@ it is still on SQLite.** It does not have to wait for the new store. The code is
 | `backend.rs` `content_kem_pubkeys` | `load_or_init_content_kem_identity` on a named backend | `Engine::content_encryption_pubkeys()`. It gives `federation::EncryptionPubkeys`, and no `Option`. |
 | `compose.rs` `arm_backend_node_key` | `set_node_key_id` on a named backend | `Engine::set_node_key_id(&str)`. Read it back with `engine.federation_directory().node_key_id()`. |
 | `rooms.rs` 2769 (`blob_cohort_scope`, to look without a mark) | the blob plane of SQLite | `Engine::has_blobs(&[id])`. It was there already, and it marks none as used. See below. |
-| `rooms.rs` 5058 and 10236 (`blobs::get`) | the blob plane of SQLite | `Engine::blob(&id)`. It was there already. |
-| `rooms.rs` 10224 (`cut_if_withdrawn`) | the blob plane of SQLite | `Engine::cut_withdrawn_file_blob(&row, node)`. It was there already. |
+| `rooms.rs` 10224 (`blobs::get`) | the blob plane of SQLite | `Engine::blob(&id)`. It was there already. |
+| `rooms.rs` 5058 and 10246 (`cut_if_withdrawn`) | the blob plane of SQLite | `Engine::cut_withdrawn_file_blob(&row, node)`. It was there already. |
+| `backend.rs` 192 and 195 (`provision_engine_occurrence`) | both backends, by name | **No door.** It still asks for a backend by name, and today it always ends in an error. |
 | `traces/store.rs` 180 (`get_blob`) | `match engine.backend()` | `Engine::blob(&id)`. It was there already. Read the note below. |
 | `traces/store.rs` 300 (`fetch_trace_events_page`) | `match engine.backend()` | `Engine::trace_events_page(after, limit, agent_id_hash)` |
 | `store_maintenance.rs` 50 (`match engine.maintenance()`) | one arm for each backend | `engine.maintenance().maintain().await`. `EngineMaintenance` is a `MaintenanceService` itself. |
-| CIRISEdge `load_or_init_content_kem_identity` | the public halves of the content keys | `Engine::content_encryption_pubkeys()` |
+| CIRISEdge 47.11.1 `store_port/persist/blobs.rs` 483 | `match engine.backend()`, one arm for SQLite and "unavailable" for the rest | **Not changed by these doors.** Edge's blob calls fail on the new store until Edge takes `Engine::blob` and `Engine::has_blobs` there. |
+| CIRISEdge `load_or_init_content_kem_identity` | the public halves of the content keys | `Engine::content_encryption_pubkeys()`. It is only in a test there. |
 
 `AuditDispatch` is an `AuditService` itself in the same way: `engine.audit_service().record_entry(entry).await`, with no `match`.
 
@@ -51,8 +54,10 @@ an error. `Engine::blob` answers `None` for a blob that is not held whole and in
 ## What the new store does for these doors
 
 The new store keeps the certificates and the revoked service tokens as this device's own facts, and answers as SQLite
-does: what is unique (the `jwt_kid`), what an upsert keeps (`created`), the parent that has to exist, the limits and the
-order of a list, and the kind of each error. The code is `src/store/ceg/certs.rs` and `revoked_tokens.rs`; the spaces
+does for what is unique (the `jwt_kid`), what an upsert keeps (`created`), the parent that has to exist, the limits and the
+order of a list, the instants (cut to the microsecond) and the JSON columns (kept as their text). Where a record cannot be
+read, a list or a search answers with the error, as SQLite does for a row it cannot read; an upsert of the certificate, or a
+recording of the same token, writes over it. The code is `src/store/ceg/certs.rs` and `revoked_tokens.rs`; the spaces
 are `WA_CERT` (59), `WA_CERT_KID` (60) and `REVOKED_TOKEN` (61) in `spaces.rs`. A key holds the SHA-256 of a
 certificate's id, of a `jwt_kid` or of a token's hash, and never the text. The record is the value. Each write is one change
 of facts under the one lock of the backend, and the check of the `jwt_kid` is made under it, so two writers cannot both
@@ -64,13 +69,16 @@ take one kid.
 
 - Two certificates with one OAuth pair: SQLite finds the one that came first, and so does the new store. Postgres says nothing of the order.
 - The new store finds a certificate by the OAuth pair by reading all of them. The directory is small.
-- A key record as `list_keys_by_identity_type` gives it is the same record as `lookup_public_key` gives on the new store:
-  `capability_roles`, `consent_role` and `additional_scrubs` are empty there, as in that function.
+- A JSON value nested deeper than SQLite can read back is refused at the write (`InvalidArgument`); SQLite writes it and then
+  cannot read it.
+- A year of five digits: SQLite writes it and then fails to read it. The new store reads it. It is not copied.
+- A certificate whose record cannot be read keeps its `jwt_kid` taken, for another certificate, until it is written anew.
+- `trace_events_page` takes no scope and gives the rows of every audience, as the backend's own call did.
 - **On the new store `count_traces`, `list_trace_summaries` and `get_trace_summary` still say `ceg: not yet: <name>`.** The doors
   reach them and pass the error on. `trace_events_page` says `this store keeps no trace rows` (CIRISPersist#1389): the new store keeps no trace rows at all. A host that scores capacity from the traces does not get
   its counts on the new store until those three are written.
-- The audit (`list_entries`, `verify_chain` and the rest) and the retention calls (`set_retention`, `get_retention`,
-  `list_retention`, `run_retention`) say the same. `maintain` is written. `design/ceg-store/step2/NOT-YET.md` has the list.
+- The audit reads and the retention calls (`set_retention`, `get_retention`, `list_retention`, `run_retention`) say `not yet`
+  too, and so does `prune_audit_chain`. `record_entry` says `this store keeps no audit`. `maintain` is written. `design/ceg-store/step2/NOT-YET.md` has the list.
 - `list_keys_by_identity_type` is in the order of the bytes of the key ids on SQLite and on the new store. Postgres orders them by
   the collation of its database, so a key id that starts with a capital letter can stand elsewhere.
 
