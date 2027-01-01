@@ -87,6 +87,23 @@ jobs:
           cargo nextest run --no-fail-fast --features "$(python3 scripts/ci_feature_matrix.py set ceg-shipped)" \
             --test ceg_shell --test ceg_traces --test beside -E 'not test(/postgres/)'
 
+  # The tests that are marked as none of the new store's, alone: each has to fail, or its mark can go.
+  marked:
+    name: what is left out
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - *room
+      - *rust
+      - *nextest
+      - run: |
+          python3 design/ceg-store/step2/shell.py check
+          cargo nextest run --no-fail-fast --run-ignored ignored-only $(python3 design/ceg-store/step2/count.py files) \
+            --features "$(python3 scripts/ci_feature_matrix.py set ceg)" > marked.log 2>&1 || true
+          tail -5 marked.log
+          python3 design/ceg-store/step2/count.py check marked.log
+
   # The store's own tests are built once, and run with every seed moved.
   own:
     name: the store's own tests, built

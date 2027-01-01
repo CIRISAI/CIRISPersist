@@ -4,6 +4,7 @@
     count.py NOTES SQLITE_LOG MIRROR_LOG SHELL_LOG              # the tables, in Markdown
     count.py NOTES SQLITE_LOG MIRROR_LOG SHELL_LOG --tests DIR  # and in DIR the names of the tests of each kind
     count.py now NOTES LOG                                      # where the backend stands: one number, and what stops the rest
+    count.py files                                              # the files with marked tests, as `cargo nextest run` takes them
     count.py check LOG                                          # after a run of the marked tests alone: each of them has to fail
 
 NOTES is the file that CIRIS_CEG_NOT_YET named in the run on the mirror (`shell.py mirror`), where a test goes its whole
@@ -69,6 +70,15 @@ MARK = re.compile(
 )
 
 
+def files() -> int:
+    """Where the marked tests are: the library and some of the test files."""
+    root = HERE.parents[2]
+    lib = any(MARK.search(f.read_text()) for f in (root / "src").rglob("*.rs"))
+    tests = {f.relative_to(root / "tests").parts[0].removesuffix(".rs") for f in (root / "tests").rglob("*.rs") if MARK.search(f.read_text())}
+    print(*["--lib"] * lib, *(f"--test {t}" for t in sorted(tests)))
+    return 0
+
+
 def check(log_file: str) -> int:
     """The tests that ask for SQLite itself are marked where they stand, each with its reason. Red if one of them passes or did not run: so no mark stays that
     is not needed. LOG is of `cargo nextest run --run-ignored ignored-only`, with other tests in it that are ignored for other reasons."""
@@ -84,6 +94,8 @@ def check(log_file: str) -> int:
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["files"]:
+        return files()
     if sys.argv[1:2] == ["check"]:
         return check(sys.argv[2])
     if sys.argv[1:2] == ["now"]:
