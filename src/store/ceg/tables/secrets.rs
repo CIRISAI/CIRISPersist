@@ -604,8 +604,9 @@ fn seal_anew(found: Vec<Found>, to: &[u8], anew: &mut Anew) -> Result<(), Secret
     Ok(())
 }
 
-/// So often the secrets that came meanwhile are sealed anew beside the work of others. What is left then is done under the lock.
-const ROUNDS: usize = 8;
+/// So often the secrets that came meanwhile are sealed anew beside the work of others. What is left then is done under the
+/// lock: where many are stored at a time, each round finds more than the one before it.
+const ROUNDS: usize = 3;
 
 /// **Every secret under the master key `to`, and that one the active one**, in one commit. Where some do not open, the others
 /// go and the active key stays, as on SQLite. `new`: the key's record, if it is not in the store yet.

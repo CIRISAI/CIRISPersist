@@ -101,7 +101,7 @@ async fn moved(from: &SqliteBackend) -> CegBackend {
 }
 
 async fn uuids(s: &impl SecretsService) -> Vec<String> {
-    let all = s.list_stored_secrets(99, Default::default()).await;
+    let all = s.list_stored_secrets(999, Default::default()).await;
     all.expect("a list").into_iter().map(|r| r.uuid).collect()
 }
 
@@ -281,6 +281,17 @@ async fn a_store_with_two_seeds_opens_with_each_what_is_under_it() {
     let (theirs, ours) = (change(&secrets).await, change(&ceg).await);
     assert_eq!(ours, theirs);
     assert_eq!((ours.0, ours.1, ours.2.len()), (false, 1, 4));
+    for stats in [
+        secrets.get_service_stats().await,
+        ceg.get_service_stats().await,
+    ] {
+        let stats = stats.expect("the statistics");
+        assert!(
+            stats.hardware_key_active,
+            "the sealed one is the active one"
+        );
+        assert_eq!(stats.rotation_count, 1);
+    }
     assert_eq!(texts(&ceg).await, set_of(&["later"]));
     platform.0.store(SEED, &first).expect("the first seed");
     forgotten_by_the_process(&rows_of(&store, &KEYS)[1..2]);
@@ -430,31 +441,38 @@ async fn what_comes_during_a_change_goes_to_the_new_key_too() {
         .await
         .expect("stored");
     let new = ceg.rotate_master_key(None, me()).await.expect("a key");
+    // they store all the time, so one is always sealed and not yet written
+    let is_over = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut writers = vec![];
-    for n in 0..4 {
-        let ceg = Arc::clone(&ceg);
+    for n in 0..2 {
+        let (ceg, is_over) = (Arc::clone(&ceg), Arc::clone(&is_over));
         writers.push(tokio::spawn(async move {
-            for m in 0..4 {
+            for m in 1.. {
                 let text = format!("{n} {m}");
-                ceg.store_secret(text.clone(), text, me())
-                    .await
-                    .expect("stored");
+                let stored = ceg.store_secret(text.clone(), text, me()).await;
+                stored.expect("stored");
+                if is_over.load(std::sync::atomic::Ordering::SeqCst) {
+                    return m;
+                }
             }
+            0
         }));
     }
     let done = ceg.reencrypt_all(new.clone(), me()).await.expect("changed");
-    assert!(done.success);
+    assert!(done.success && done.secrets_reencrypted > 1);
+    is_over.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut stored = 1;
     for writer in writers {
-        writer.await.expect("it stored all");
+        stored += writer.await.expect("it stored all");
     }
     let rows = held(&ceg, &SECRETS).await;
-    assert_eq!(rows.len(), 17);
+    assert_eq!(rows.len(), stored);
     let to = key_ref_of(&new);
     let left = rows
         .iter()
         .filter(|row| text_of(row, "encryption_key_ref") != to);
     assert_eq!(left.count(), 0);
-    assert_eq!(texts(&*ceg).await.len(), 17);
+    assert_eq!(texts(&*ceg).await.len(), stored);
 }
 
 /// Make the record of this key unreadable.
