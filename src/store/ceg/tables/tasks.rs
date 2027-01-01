@@ -292,8 +292,10 @@ impl TaskService for CegBackend {
                 }
             }
             parent_is_there(store, &row)?;
+            // what is written has to read back
+            let stored = to_task(&row)?;
             put_one(store, &row)?;
-            Ok(TaskUpsertOutcome::Stored(to_task(&row)?))
+            Ok(TaskUpsertOutcome::Stored(stored))
         })
         .await
     }
@@ -383,8 +385,9 @@ impl TaskService for CegBackend {
                 }
             }
             parent_is_there(store, &row)?;
+            let stored = to_task(&row)?;
             put_one(store, &row)?;
-            Ok(ClaimResult::Stored(to_task(&row)?))
+            Ok(ClaimResult::Stored(stored))
         })
         .await
     }

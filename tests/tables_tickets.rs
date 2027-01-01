@@ -893,3 +893,175 @@ mod on_both {
         assert!(many.1 < few.1 * 4 + slack, "gets");
     }
 }
+
+/// What needs the way below the doors: records that cannot be read, and writers that race.
+#[cfg(feature = "ceg-under-test")]
+mod below {
+    use super::*;
+    use tokio::task::JoinSet;
+
+    /// An upsert and a delete-free path over a ticket that cannot be read: it is written anew, and no old line is left.
+    #[tokio::test]
+    async fn an_unreadable_ticket_can_be_written_anew() {
+        let svc = on_ceg().await;
+        let mut t = ticket("t", TicketStatus::Pending);
+        t.deadline = Some(at(10));
+        svc.upsert_ticket(t.clone()).await.unwrap();
+        let key = svc
+            .for_tests()
+            .fact_keys("TICKETS")
+            .await
+            .unwrap()
+            .remove(0);
+        svc.for_tests()
+            .put_fact("TICKETS", &key, b"not a record")
+            .await
+            .unwrap();
+        assert_eq!(kind(&svc.get_ticket("t").await), "tickets_backend");
+        assert_eq!(
+            kind(&svc.assign_ticket("t", "u", None).await),
+            "tickets_backend"
+        );
+        let mut anew = ticket("t", TicketStatus::Completed);
+        anew.email = "other@example.org".into();
+        svc.upsert_ticket(anew.clone()).await.unwrap();
+        assert_eq!(svc.get_ticket("t").await.unwrap(), Some(anew));
+        // no line of the old one: no deadline, the old status and the old email
+        assert_eq!(
+            svc.for_tests()
+                .fact_keys("TICKETS_LISTED")
+                .await
+                .unwrap()
+                .len(),
+            8
+        );
+        let mut f = all();
+        f.email = Some("a@example.org".into());
+        assert!(ids(&svc, f).await.is_empty());
+    }
+
+    /// A ticket that SQLite writes and cannot read back is refused whole.
+    #[tokio::test]
+    async fn a_ticket_that_does_not_read_back_is_refused_and_kept_nowhere() {
+        let late = Utc.with_ymd_and_hms(12_000, 1, 1, 0, 0, 0).unwrap();
+        let (_keep, sqlite) = on_sqlite().await;
+        let ceg = on_ceg().await;
+        let mut t = ticket("x", TicketStatus::Pending);
+        t.deadline = Some(late);
+        // SQLite writes it and then cannot read it: the record is shut. This store refuses it and keeps nothing.
+        assert_eq!(kind(&sqlite.upsert_ticket(t.clone()).await), "ok");
+        assert!(sqlite.get_ticket("x").await.is_err());
+        assert_eq!(kind(&ceg.upsert_ticket(t).await), "tickets_backend");
+        assert!(ceg.get_ticket("x").await.unwrap().is_none());
+    }
+
+    /// Two writes of one ticket at once leave the lines of the one that came last.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn two_writes_of_one_ticket_leave_the_lines_of_one() {
+        let svc = Arc::new(on_ceg().await);
+        let rounds = 100;
+        for round in 0..rounds {
+            let mut t = ticket(&format!("t-{round}"), TicketStatus::Pending);
+            t.deadline = Some(at(5));
+            svc.upsert_ticket(t).await.unwrap();
+        }
+        let mut set = JoinSet::new();
+        for round in 0..rounds {
+            for (status, email) in [
+                (TicketStatus::Blocked, "b@e.org"),
+                (TicketStatus::Failed, "f@e.org"),
+            ] {
+                let s = svc.clone();
+                let mut t = ticket(&format!("t-{round}"), status);
+                t.email = email.into();
+                t.deadline = Some(at(6));
+                set.spawn(async move { s.upsert_ticket(t).await.unwrap() });
+            }
+        }
+        while set.join_next().await.is_some() {}
+        // eight lists by time, and the deadline
+        assert_eq!(
+            svc.for_tests()
+                .fact_keys("TICKETS_LISTED")
+                .await
+                .unwrap()
+                .len(),
+            9 * rounds
+        );
+    }
+
+    /// An assign and a change of status at once: both are in the record afterwards, and one set of lines is left.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn writers_that_race_are_decided_one_at_a_time() {
+        let svc = Arc::new(on_ceg().await);
+        let rounds = 150;
+        for round in 0..rounds {
+            svc.upsert_ticket(ticket(&format!("t-{round}"), TicketStatus::Pending))
+                .await
+                .unwrap();
+        }
+        let mut set = JoinSet::new();
+        for round in 0..rounds {
+            let (a, b, ia, ib) = (
+                svc.clone(),
+                svc.clone(),
+                format!("t-{round}"),
+                format!("t-{round}"),
+            );
+            set.spawn(async move {
+                a.assign_ticket(&ia, "alice", Some(TicketStatus::Assigned))
+                    .await
+                    .unwrap()
+            });
+            set.spawn(async move {
+                b.update_ticket_status(&ib, TicketStatus::Assigned, None, Some("note".into()))
+                    .await
+                    .unwrap()
+            });
+        }
+        while let Some(r) = set.join_next().await {
+            assert!(r.unwrap());
+        }
+        for round in 0..rounds {
+            let got = svc
+                .get_ticket(&format!("t-{round}"))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (got.user_identifier.as_deref(), got.notes.as_deref()),
+                (Some("alice"), Some("note")),
+                "lost change, round {round}"
+            );
+        }
+        assert_eq!(
+            svc.for_tests()
+                .fact_keys("TICKETS_LISTED")
+                .await
+                .unwrap()
+                .len(),
+            8 * rounds
+        );
+        // and two status changes at once
+        let mut set = JoinSet::new();
+        for round in 0..rounds {
+            for st in [TicketStatus::Blocked, TicketStatus::Failed] {
+                let (s, id) = (svc.clone(), format!("t-{round}"));
+                set.spawn(
+                    async move { s.update_ticket_status(&id, st, None, None).await.unwrap() },
+                );
+            }
+        }
+        while let Some(r) = set.join_next().await {
+            r.unwrap();
+        }
+        assert_eq!(
+            svc.for_tests()
+                .fact_keys("TICKETS_LISTED")
+                .await
+                .unwrap()
+                .len(),
+            8 * rounds
+        );
+    }
+}

@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 
 use super::{micros, named, time_text, KeyedBy, Row, Table, Unread};
-use crate::store::ceg::blobs::facts::Batch;
+use crate::store::ceg::blobs::facts::{under, Batch};
 use crate::store::ceg::{spaces, CegBackend, CegStore, Failed};
 use crate::thoughts::types::{
     Thought, ThoughtCursor, ThoughtFilter, ThoughtListPage, ThoughtStatus, ThoughtType,
@@ -248,13 +248,20 @@ pub(super) fn go_with_task(
     let prefix = list(BY_TASK, &[task_id.as_bytes()]);
     let mut keys = BTreeSet::new();
     let mut ids = vec![];
-    THOUGHTS.each_in(store, &prefix, &prefix, &mut |row| {
-        if let Ok(id) = row.text("thought_id") {
-            keys.insert(THOUGHTS.at(&[id]));
-            ids.push(id.to_owned());
+    // by the places, so that a thought that cannot be read goes too
+    for place in under(store, THOUGHTS.lists, &prefix)? {
+        let key = place[place.len() - 32..].to_vec();
+        match THOUGHTS.get(store, &key) {
+            Ok(Some(row)) => {
+                if let Ok(id) = row.text("thought_id") {
+                    ids.push(id.to_owned());
+                }
+            }
+            Ok(None) | Err(ceg_store::Error::Damaged { .. } | ceg_store::Error::Invalid(_)) => {}
+            Err(e) => return Err(e),
         }
-        Ok(true)
-    })?;
+        keys.insert(key);
+    }
     for id in &ids {
         if has_children(store, id, &THOUGHTS.at(&[id]), &keys)? {
             return Ok(true);
@@ -273,6 +280,8 @@ impl ThoughtService for CegBackend {
         self.statements("upsert_thought", move |s| {
             let (store, _alone) = (s.store, s.lock());
             references_are_there(store, &row)?;
+            // what is written has to read back
+            to_thought(&row)?;
             put_one(store, &row)?;
             Ok(())
         })

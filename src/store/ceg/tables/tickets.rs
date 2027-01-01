@@ -212,6 +212,8 @@ impl TicketService for CegBackend {
                     row.set(column, old.text_opt(column)?.map(str::to_owned));
                 }
             }
+            // what is written has to read back
+            to_ticket(&row)?;
             put_one(store, &row)?;
             Ok(())
         })

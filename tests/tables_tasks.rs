@@ -891,3 +891,215 @@ mod on_both {
         assert!(many.1 < few.1 * 4 + slack, "gets");
     }
 }
+
+/// What needs the way below the doors: records that cannot be read, and writers that race.
+#[cfg(feature = "ceg-under-test")]
+mod below {
+    use super::*;
+    use tokio::task::JoinSet;
+
+    async fn only_key(svc: &CegBackend, space: &str) -> Vec<u8> {
+        let keys = svc.for_tests().fact_keys(space).await.unwrap();
+        assert_eq!(keys.len(), 1, "{space}");
+        keys[0].clone()
+    }
+
+    /// A claim on a record that cannot be read is an error, not a won claim; a new write over it and a delete work, and no
+    /// line of the old one is left to block a name.
+    #[tokio::test]
+    async fn an_unreadable_task_is_an_error_to_a_claim_and_can_be_written_anew_and_deleted() {
+        let svc = on_ceg().await;
+        let mut a = task("a", TaskStatus::Pending, "occ");
+        a.context = Some(json!({"correlation_id": "c"}));
+        svc.upsert_task(a.clone()).await.unwrap();
+        let key = only_key(&svc, "TASKS").await;
+        svc.for_tests()
+            .put_fact("TASKS", &key, b"not a record")
+            .await
+            .unwrap();
+        assert_eq!(
+            kind(&svc.try_claim_shared_task(a.clone()).await),
+            "tasks_backend"
+        );
+        assert_eq!(kind(&svc.get_task("a").await), "tasks_backend");
+        // written anew: another status and another correlation
+        let mut again = a.clone();
+        again.status = TaskStatus::Active;
+        again.context = Some(json!({"correlation_id": "d"}));
+        svc.upsert_task(again.clone()).await.unwrap();
+        assert_eq!(svc.get_task("a").await.unwrap(), Some(again));
+        // the old correlation is free, and the lines are those of one record
+        let mut b = task("b", TaskStatus::Pending, "occ");
+        b.context = Some(json!({"correlation_id": "c"}));
+        assert!(matches!(
+            svc.upsert_task(b).await.unwrap(),
+            TaskUpsertOutcome::Stored(_)
+        ));
+        let mut f = all();
+        f.status = Some(TaskStatus::Pending);
+        assert_eq!(ids(&svc, f).await, ["b"]);
+        assert_eq!(
+            svc.for_tests()
+                .fact_keys("TASKS_LISTED")
+                .await
+                .unwrap()
+                .len(),
+            2 * 6
+        );
+        // deleted while unreadable
+        let key = TaskKey::of(&svc).await;
+        svc.for_tests()
+            .put_fact("TASKS", &key, b"not a record")
+            .await
+            .unwrap();
+        assert!(svc.delete_task("a").await.unwrap());
+        assert!(svc.delete_task("b").await.unwrap());
+        assert!(svc.for_tests().fact_keys("TASKS").await.unwrap().is_empty());
+        assert!(svc
+            .for_tests()
+            .fact_keys("TASKS_LISTED")
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    struct TaskKey;
+    impl TaskKey {
+        /// The key of task "a": the one of two that is not the key of "b".
+        async fn of(svc: &CegBackend) -> Vec<u8> {
+            let keys = svc.for_tests().fact_keys("TASKS").await.unwrap();
+            for key in keys {
+                let raw = svc.for_tests().fact("TASKS", &key).await.unwrap().unwrap();
+                if String::from_utf8_lossy(&raw).contains("\"task_id\":\"a\"") {
+                    return key;
+                }
+            }
+            panic!("no task a");
+        }
+    }
+
+    /// A time that SQLite writes and then cannot read back is refused whole, and nothing of it is kept.
+    #[tokio::test]
+    async fn a_task_that_does_not_read_back_is_refused_as_on_sqlite() {
+        let late = Utc.with_ymd_and_hms(12_000, 1, 1, 0, 0, 0).unwrap();
+        let (_keep, sqlite) = on_sqlite().await;
+        let ceg = on_ceg().await;
+        let mut t = task("x", TaskStatus::Pending, "occ");
+        t.created_at = late;
+        let (one, other) = (
+            kind(&sqlite.upsert_task(t.clone()).await),
+            kind(&ceg.upsert_task(t.clone()).await),
+        );
+        assert_eq!(one, other);
+        assert_eq!(
+            sqlite.get_task("x").await.unwrap().is_some(),
+            ceg.get_task("x").await.unwrap().is_some()
+        );
+        assert_eq!(
+            kind(&sqlite.try_claim_shared_task(t.clone()).await),
+            kind(&ceg.try_claim_shared_task(t).await)
+        );
+    }
+
+    async fn arc_ceg() -> Arc<CegBackend> {
+        Arc::new(on_ceg().await)
+    }
+
+    /// One at a time: a claim, a correlation, a delete against a child, and two changes of one record.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn writers_that_race_are_decided_one_at_a_time() {
+        let svc = arc_ceg().await;
+        for round in 0..40 {
+            let mut set = JoinSet::new();
+            for _ in 0..8 {
+                let (s, t) = (
+                    svc.clone(),
+                    task(&format!("shared-{round}"), TaskStatus::Pending, "occ"),
+                );
+                set.spawn(async move {
+                    matches!(
+                        s.try_claim_shared_task(t).await.unwrap(),
+                        ClaimResult::Stored(_)
+                    )
+                });
+            }
+            let mut won = 0;
+            while let Some(r) = set.join_next().await {
+                won += usize::from(r.unwrap());
+            }
+            assert_eq!(won, 1, "claims, round {round}");
+            let mut set = JoinSet::new();
+            for n in 0..8 {
+                let s = svc.clone();
+                let mut t = task(&format!("corr-{round}-{n}"), TaskStatus::Pending, "occ");
+                t.context = Some(json!({"correlation_id": format!("c-{round}")}));
+                set.spawn(async move {
+                    matches!(
+                        s.upsert_task(t).await.unwrap(),
+                        TaskUpsertOutcome::Stored(_)
+                    )
+                });
+            }
+            let mut won = 0;
+            while let Some(r) = set.join_next().await {
+                won += usize::from(r.unwrap());
+            }
+            assert_eq!(won, 1, "correlations, round {round}");
+        }
+        // a delete against a child: no child is left without its parent
+        for round in 0..150 {
+            let parent = format!("p-{round}");
+            svc.upsert_task(task(&parent, TaskStatus::Pending, "occ"))
+                .await
+                .unwrap();
+            let mut child = task(&format!("k-{round}"), TaskStatus::Pending, "occ");
+            child.parent_task_id = Some(parent.clone());
+            let (a, b) = (svc.clone(), svc.clone());
+            let (p2, c2) = (parent.clone(), child.clone());
+            let (x, y) = tokio::join!(
+                tokio::spawn(async move { a.delete_task(&p2).await }),
+                tokio::spawn(async move { b.upsert_task(c2).await }),
+            );
+            let _ = (x.unwrap(), y.unwrap());
+            if svc.get_task(&child.task_id).await.unwrap().is_some() {
+                assert!(
+                    svc.get_task(&parent).await.unwrap().is_some(),
+                    "orphan, round {round}"
+                );
+            }
+        }
+    }
+
+    /// Two changes of one record at once leave the lines of the one that came last.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn two_changes_of_one_task_leave_the_lines_of_one() {
+        let svc = arc_ceg().await;
+        let rounds = 100;
+        for round in 0..rounds {
+            svc.upsert_task(task(&format!("t-{round}"), TaskStatus::Pending, "occ"))
+                .await
+                .unwrap();
+        }
+        for round in 0..rounds {
+            let id = format!("t-{round}");
+            let (a, b, ia, ib) = (svc.clone(), svc.clone(), id.clone(), id);
+            let _ = tokio::join!(
+                tokio::spawn(
+                    async move { a.update_task_status(&ia, TaskStatus::Active, None).await }
+                ),
+                tokio::spawn(
+                    async move { b.update_task_status(&ib, TaskStatus::Failed, None).await }
+                ),
+            );
+        }
+        // time, occurrence, occurrence and status, channel, status
+        assert_eq!(
+            svc.for_tests()
+                .fact_keys("TASKS_LISTED")
+                .await
+                .unwrap()
+                .len(),
+            5 * rounds
+        );
+    }
+}

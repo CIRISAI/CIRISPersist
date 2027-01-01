@@ -1020,3 +1020,173 @@ mod on_both {
         assert!(many.1 < few.1 * 4 + slack, "gets");
     }
 }
+
+/// What needs the way below the doors: records that cannot be read, and writers that race.
+#[cfg(feature = "ceg-under-test")]
+mod below {
+    use super::*;
+    use tokio::task::JoinSet;
+
+    /// The keys of a space whose value says `word`.
+    async fn keys_saying(svc: &CegBackend, space: &str, word: &str) -> Vec<Vec<u8>> {
+        let mut found = vec![];
+        for key in svc.for_tests().fact_keys(space).await.unwrap() {
+            let raw = svc.for_tests().fact(space, &key).await.unwrap().unwrap();
+            if String::from_utf8_lossy(&raw).contains(word) {
+                found.push(key);
+            }
+        }
+        found
+    }
+
+    /// A task that is deleted takes a thought of its own that cannot be read, and the lines of it. A thought that cannot be read
+    /// can be written anew and deleted.
+    #[tokio::test]
+    async fn an_unreadable_thought_goes_with_its_task_and_can_be_written_anew() {
+        let svc = on_ceg().await;
+        with_tasks(&svc, &["t", "u"]).await;
+        for (id, task) in [("a", "t"), ("b", "t"), ("c", "u")] {
+            svc.upsert_thought(thought(id, task, ThoughtStatus::Pending, "occ"))
+                .await
+                .unwrap();
+        }
+        for id in ["a", "c"] {
+            let key = keys_saying(&svc, "THOUGHTS", &format!("\"thought_id\":\"{id}\""))
+                .await
+                .remove(0);
+            svc.for_tests()
+                .put_fact("THOUGHTS", &key, b"not a record")
+                .await
+                .unwrap();
+        }
+        assert_eq!(kind(&svc.get_thought("a").await), "thoughts_backend");
+        // written anew over the unreadable c, which has other lines now
+        let mut c = thought("c", "u", ThoughtStatus::Failed, "other");
+        c.updated_at = at(9);
+        svc.upsert_thought(c.clone()).await.unwrap();
+        assert_eq!(svc.get_thought("c").await.unwrap(), Some(c));
+        // the task takes the unreadable thought too
+        assert!(svc.delete_task("t").await.unwrap());
+        assert_eq!(
+            svc.for_tests().fact_keys("THOUGHTS").await.unwrap().len(),
+            1
+        );
+        assert_eq!(
+            svc.for_tests()
+                .fact_keys("THOUGHTS_LISTED")
+                .await
+                .unwrap()
+                .len(),
+            5
+        );
+        let key = keys_saying(&svc, "THOUGHTS", "\"thought_id\":\"c\"")
+            .await
+            .remove(0);
+        svc.for_tests()
+            .put_fact("THOUGHTS", &key, b"not a record")
+            .await
+            .unwrap();
+        assert!(svc.delete_thought("c").await.unwrap());
+        assert!(svc
+            .for_tests()
+            .fact_keys("THOUGHTS_LISTED")
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    /// A thought that SQLite writes and cannot read back is refused whole.
+    #[tokio::test]
+    async fn a_thought_that_does_not_read_back_is_refused_and_kept_nowhere() {
+        let late = Utc.with_ymd_and_hms(12_000, 1, 1, 0, 0, 0).unwrap();
+        let (_keep, sql_tasks, sqlite) = on_sqlite().await;
+        let ceg = on_ceg().await;
+        with_tasks(&sql_tasks, &["t"]).await;
+        with_tasks(&ceg, &["t"]).await;
+        let mut t = thought("x", "t", ThoughtStatus::Pending, "occ");
+        t.created_at = late;
+        // SQLite writes it and then cannot read it: the record is shut. This store refuses it and keeps nothing.
+        assert_eq!(kind(&sqlite.upsert_thought(t.clone()).await), "ok");
+        assert!(sqlite.get_thought("x").await.is_err());
+        assert_eq!(kind(&ceg.upsert_thought(t).await), "thoughts_backend");
+        assert!(ceg.get_thought("x").await.unwrap().is_none());
+    }
+
+    /// One at a time: a task that is deleted against a thought that is put under it, a parent against its child, and two
+    /// changes of one thought.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn writers_that_race_are_decided_one_at_a_time() {
+        let svc = Arc::new(on_ceg().await);
+        for round in 0..150 {
+            let task = format!("t-{round}");
+            with_tasks(&*svc, &[task.as_str()]).await;
+            let th = thought(&format!("th-{round}"), &task, ThoughtStatus::Pending, "occ");
+            let (a, b, t2, th2) = (svc.clone(), svc.clone(), task.clone(), th.clone());
+            let _ = tokio::join!(
+                tokio::spawn(async move { a.delete_task(&t2).await }),
+                tokio::spawn(async move { b.upsert_thought(th2).await }),
+            );
+            if svc.get_thought(&th.thought_id).await.unwrap().is_some() {
+                assert!(
+                    svc.get_task(&task).await.unwrap().is_some(),
+                    "no task, round {round}"
+                );
+            }
+        }
+        with_tasks(&*svc, &["p"]).await;
+        for round in 0..150 {
+            let parent = thought(&format!("pa-{round}"), "p", ThoughtStatus::Pending, "occ");
+            svc.upsert_thought(parent.clone()).await.unwrap();
+            let mut child = thought(&format!("ch-{round}"), "p", ThoughtStatus::Pending, "occ");
+            child.parent_thought_id = Some(parent.thought_id.clone());
+            let (a, b, pid) = (svc.clone(), svc.clone(), parent.thought_id.clone());
+            let _ = tokio::join!(
+                tokio::spawn(async move { a.delete_thought(&pid).await }),
+                tokio::spawn(async move { b.upsert_thought(child.clone()).await }),
+            );
+            let child = format!("ch-{round}");
+            if svc.get_thought(&child).await.unwrap().is_some() {
+                assert!(
+                    svc.get_thought(&parent.thought_id).await.unwrap().is_some(),
+                    "orphan, round {round}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn two_changes_of_one_thought_leave_the_lines_of_one() {
+        let svc = Arc::new(on_ceg().await);
+        with_tasks(&*svc, &["t"]).await;
+        let rounds = 100;
+        for round in 0..rounds {
+            svc.upsert_thought(thought(
+                &format!("th-{round}"),
+                "t",
+                ThoughtStatus::Pending,
+                "occ",
+            ))
+            .await
+            .unwrap();
+        }
+        let mut set = JoinSet::new();
+        for round in 0..rounds {
+            for status in [ThoughtStatus::Processing, ThoughtStatus::Failed] {
+                let (s, id) = (svc.clone(), format!("th-{round}"));
+                set.spawn(async move { s.update_thought_status(&id, status, None).await });
+            }
+        }
+        while let Some(r) = set.join_next().await {
+            r.unwrap().unwrap();
+        }
+        // time, task, occurrence, occurrence and status, status
+        assert_eq!(
+            svc.for_tests()
+                .fact_keys("THOUGHTS_LISTED")
+                .await
+                .unwrap()
+                .len(),
+            5 * rounds
+        );
+    }
+}
