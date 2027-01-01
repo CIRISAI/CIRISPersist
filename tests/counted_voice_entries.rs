@@ -867,7 +867,7 @@ async fn restart_after_a_removed_key(dsn: &str) {
         "a row that is not pending is refused: {not_pending:?}"
     );
     let ev = evict_b2(&w, store, 5_000).await;
-    let draft = restart_pending(
+    let again = restart_pending(
         dir.as_ref(),
         &gid,
         &old_id,
@@ -878,10 +878,15 @@ async fn restart_after_a_removed_key(dsn: &str) {
     .await
     .expect("step 6: the restart drafts");
     assert!(
-        names_all(&draft.payload, &[ev.0]),
+        names_all(&again.draft.payload, &[ev.0]),
         "the restarted row names the removal the old row lacks"
     );
-    let new = sign(&w.a, &draft).await;
+    // what it names and what it leaves out is what any change would
+    let heads = roster_heads(dir.as_ref(), &gid).await.expect("the heads");
+    let any = counted_cites(dir.as_ref(), &gid, &heads.heads).await;
+    assert_eq!(again.counted, any.expect("step 6: the cites"));
+    assert!(again.counted.cites.contains(&ev));
+    let new = sign(&w.a, &again.draft).await;
     let new_id = put(store, &new, "step 7: the restarted change").await;
     assert_ne!(new_id, old_id, "the restart is a new row");
     let pending = pending_of(dir.as_ref(), &gid).await.expect("step 8");

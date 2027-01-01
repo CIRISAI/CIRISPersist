@@ -38,12 +38,19 @@ What a host acts on:
   needs one. An `endpoint` with a query, or of more than 2048 bytes, is refused. `evidence_refs`
   is a sequence: the response first, then the further evidence as it was given.
 
+- **`ask::seats::restart_pending` answers a `Restarted`**: the draft in `draft`, and in `counted`
+  what `counted_cites` answers for the room. Who is in `left_out` is not named by the new row, and
+  until now nothing said so.
+
 ### Fixed
 - After a restart the first `recall_secret` or `retrieve_secret` could not read what is stored
   under a sealed key, unless another call had opened that key before. `reencrypt_all` and
   `migrate_to_hardware_key` told every such row as failed for the same reason, and changed nothing.
 - The content master and the master of the secrets come from one seed. Neither is made from a
   new one any more where the other is in use.
+
+- The line "signer initialised" says where the key that was opened is. It said
+  `hardware_backed = true` on every machine that has a TPM, also for a key in a file.
 
 ### Added
 - `SecretsServiceStats::master_key` and `MasterKeyState`.

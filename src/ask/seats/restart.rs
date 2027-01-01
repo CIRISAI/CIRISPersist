@@ -4,7 +4,7 @@
 
 use super::{
     concluded_room, counted_cites, fam, group_text, landed_removals, member, names_of, pending_of,
-    roster_heads, text_member, AskError, GroupId32, P_MEMBERSHIP, ROLE_CITES,
+    roster_heads, text_member, AskError, CountedCites, GroupId32, P_MEMBERSHIP, ROLE_CITES,
 };
 use crate::ask::produce::{
     counted_removal, counted_widening, Change, GroupKind, Pen, RoomVoice, VoiceEntries,
@@ -39,6 +39,17 @@ pub enum RestartError {
     Draft(Box<crate::federation::Error>),
 }
 
+/// What [`restart_pending`] answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Restarted {
+    /// The change, to be signed by every voice anew, the pen's first.
+    pub draft: Draft,
+    /// v63.12.0 — what a counted row of the room names, as [`counted_cites`] answers it for any
+    /// change. The draft names `cites`. Of `left_out` it names nothing, and its voices are read
+    /// without what stands there; until now that was not said.
+    pub counted: CountedCites,
+}
+
 /// **A PENDING CHANGE, DRAFTED AGAIN.** `old` is a held `membership:widening`
 /// or `membership:removal` of `room` that has not concluded. The draft is the
 /// same change (same leaf, member and, for a widening, acceptance; the stated
@@ -62,7 +73,7 @@ pub async fn restart_pending<D>(
     pen: &Pen,
     voice: RoomVoice<'_>,
     asserted_at_ms: u64,
-) -> Result<Draft, RestartError>
+) -> Result<Restarted, RestartError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -104,8 +115,8 @@ where
     // The removals the old row lacks are voices' key list entries: `counted_cites`
     // answers the newest ones, and a removal is one of them or in the past of
     // one.
-    let cites: Vec<RowId> = counted_cites(dir, room, &heads).await?.cites;
-    let ids: Vec<[u8; 32]> = cites.iter().map(|r| r.0).collect();
+    let counted = counted_cites(dir, room, &heads).await?;
+    let ids: Vec<[u8; 32]> = counted.cites.iter().map(|r| r.0).collect();
     let kind = match text_member(&row, "group_kind").as_deref() {
         Some("community") => GroupKind::Community,
         Some("family") => GroupKind::Family,
@@ -133,7 +144,7 @@ where
         asserted_at_ms,
         voice,
     };
-    match text_member(&row, "dimension").as_deref() {
+    let draft = match text_member(&row, "dimension").as_deref() {
         Some("membership:widening:v1") => {
             let acceptance = names_of(&row, &[ROLE_CITES])
                 .into_iter()
@@ -170,5 +181,6 @@ where
             ))
         }
         _ => Err(RestartError::Unreadable("dimension")),
-    }
+    }?;
+    Ok(Restarted { draft, counted })
 }

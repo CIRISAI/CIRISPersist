@@ -158,7 +158,7 @@ pub use removal_steps::{
     device_removal_next, device_removal_next_citing, next_list_change, room_key_removal_next,
     ListChange, RemovalStep,
 };
-pub use restart::{restart_pending, RestartError};
+pub use restart::{restart_pending, RestartError, Restarted};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 

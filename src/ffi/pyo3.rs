@@ -1722,14 +1722,17 @@ impl PyEngine {
                 }
             }
         })?;
+        // v63.12.0 — what was opened says where the key is. A machine with a TPM can have a key
+        // in a file, and until now this line called that one hardware-backed.
+        let in_hardware = matches!(
+            signer.storage_descriptor(),
+            StorageDescriptor::Hardware { .. }
+        );
         tracing::info!(
             signing_key_id = signer_key_id_owned.as_str(),
-            hardware_backed = hardware_available,
-            variant = if hardware_available {
-                "hardware"
-            } else {
-                "software"
-            },
+            hardware_backed = in_hardware,
+            hardware_available,
+            variant = if in_hardware { "hardware" } else { "software" },
             "ciris-persist: signer initialised"
         );
 
