@@ -1,5 +1,6 @@
 //! Gathering the rows an answer needs. Lane ROWS.
 
+use crate::ask::admit::Proof;
 use crate::ask::touches::{Change, Reads};
 use crate::federation::edition2::door::AdmittedRow;
 use crate::federation::edition2::index_reads::{is_past_name, RowHead, RowSelector};
@@ -777,9 +778,17 @@ where
     let all_voices = voices.len();
     let mut proven: Vec<AdmittedRow> = Vec::with_capacity(all_voices);
     let state = proof_state(dir).await;
+    // v63.11.0 — one that is proven by what is held now and no longer is as one that is not
+    // proven yet: a row that comes can take it away, and nothing in the change log names this one.
+    let mut for_now = false;
     for v in voices {
-        if crate::ask::voice_gate::is_proven(dir, state.as_deref(), &v).await? {
-            proven.push(v);
+        match crate::ask::voice_gate::proof_of(dir, state.as_deref(), &v).await? {
+            Proof::Holds => proven.push(v),
+            Proof::HoldsForNow => {
+                for_now = true;
+                proven.push(v);
+            }
+            Proof::No => {}
         }
     }
     let partial = proven.len() != all_voices;
@@ -819,7 +828,7 @@ where
             }
         }
     };
-    Ok((loaded, !partial))
+    Ok((loaded, !partial && !for_now))
 }
 
 /// v62.8.0 -- of `ids`, those that are a row yet: not [`Loaded::Unproven`] and
@@ -1072,6 +1081,12 @@ pub struct Kept {
     /// (`ask::list_owed`). What a row states never changes, so this is carried
     /// across generations.
     for_everyone: Arc<ProofSet>,
+    /// v63.11.0 — the ROW ids with all that is behind them held
+    /// (`seats::behind::all_behind_is_held`). A row that is held stays so, or leaves its kept set,
+    /// so this is carried across the generations of one store.
+    past_is_held: Arc<ProofSet>,
+    /// v63.11.0 — of ROW ids of which that is not so, a row behind them that was not held.
+    gaps: Arc<std::sync::Mutex<std::collections::HashMap<RowId, RowId>>>,
     /// v63.6.1 (CIRISServer#1143) — what a lane built over the rows of THIS
     /// generation and is asked for again: never carried to another. The
     /// [`MADE_MAX`] last asked for, the newest last.
@@ -1243,16 +1258,45 @@ where
 impl Kept {
     /// v62.8.0 — what is remembered of the proof of `statement_id`: `None`
     /// where it was not asked at this generation.
-    pub(crate) fn proof_known(&self, statement_id: &[u8; 32]) -> Option<bool> {
-        if proof_set_has(&self.proven, statement_id)
-            || proof_set_has(&self.proven_for_now, statement_id)
-        {
-            Some(true)
+    pub(crate) fn proof_known(&self, statement_id: &[u8; 32]) -> Option<Proof> {
+        if proof_set_has(&self.proven, statement_id) {
+            Some(Proof::Holds)
+        } else if proof_set_has(&self.proven_for_now, statement_id) {
+            Some(Proof::HoldsForNow)
         } else if proof_set_has(&self.unproven, statement_id) {
-            Some(false)
+            Some(Proof::No)
         } else {
             None
         }
+    }
+
+    /// v63.11.0 — whether all that is behind the row `id` is known to be held.
+    pub(crate) fn knows_past_of(&self, id: &RowId) -> bool {
+        proof_set_has(&self.past_is_held, &id.0)
+    }
+
+    /// v63.11.0 — remember that all behind these is held.
+    pub(crate) fn note_past_of(&self, ids: impl IntoIterator<Item = RowId>) {
+        for id in ids {
+            proof_set_put(&self.past_is_held, id.0);
+        }
+    }
+
+    /// v63.11.0 — a row behind `id` that was not held when that was last looked at.
+    pub(crate) fn gap_behind(&self, id: &RowId) -> Option<RowId> {
+        let gaps = self.gaps.lock();
+        let gaps = gaps.unwrap_or_else(std::sync::PoisonError::into_inner);
+        gaps.get(id).copied()
+    }
+
+    /// v63.11.0 — remember that `gap` is behind `id` and not held.
+    pub(crate) fn note_gap(&self, id: &RowId, gap: &RowId) {
+        let gaps = self.gaps.lock();
+        let mut gaps = gaps.unwrap_or_else(std::sync::PoisonError::into_inner);
+        if gaps.len() >= PROOFS_MAX {
+            gaps.clear();
+        }
+        gaps.insert(*id, *gap);
     }
 
     /// v63.11.0 — remember a proof that holds at this generation.
@@ -2151,6 +2195,13 @@ impl Scan {
                 proven: base.proven.clone(),
                 proven_new: base.proven_new.clone(),
                 for_everyone: base.for_everyone.clone(),
+                // these say something of this store, and a copy of it may not hold the same
+                past_is_held: (sets.as_ref())
+                    .map(|_| base.past_is_held.clone())
+                    .unwrap_or_default(),
+                gaps: (sets.as_ref())
+                    .map(|_| base.gaps.clone())
+                    .unwrap_or_default(),
                 unproven: ProofSet::default(),
                 proven_for_now: ProofSet::default(),
                 made: std::sync::Mutex::default(),
@@ -2173,6 +2224,8 @@ impl Scan {
             proven: Arc::new(proven),
             proven_new: Arc::default(),
             for_everyone: Arc::default(),
+            past_is_held: Arc::default(),
+            gaps: Arc::default(),
             unproven: ProofSet::default(),
             proven_for_now: ProofSet::default(),
             made: std::sync::Mutex::default(),

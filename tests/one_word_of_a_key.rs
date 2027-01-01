@@ -13,16 +13,18 @@ mod fresh_pg;
 #[path = "common/unread_world.rs"]
 mod uw;
 
+use ciris_persist::ask::moderation::{new_report_names, roster_vote, VoteState};
 use ciris_persist::ask::produce::{
-    accept_invitation, config_set, content_row, counted_removal, counted_widening, found_room,
-    further_voice, key_record, occurrence, owner_binding, propose_member, resign, BindingScope,
-    Change, ClaimScope, ConfigSet, ContentFacts, Founder, Founding, GroupKind, KeyRecord,
-    Occurrence, Pen, Proposal, ResignRefs, RoomVoice, VoiceEntries,
+    accept_invitation, config_set, content_row, counted_removal, counted_widening, evict_device,
+    found_room, further_voice, key_record, occurrence, owner_binding, propose_member, resign,
+    BindingScope, Change, ClaimScope, ConfigSet, ContentFacts, Eviction, Founder, Founding,
+    GrantPlacement, GroupKind, KeyRecord, Occurrence, Pen, Proposal, ResignRefs, RoomVoice,
+    VoiceEntries,
 };
-use ciris_persist::ask::rows::{load_row, Loaded};
+use ciris_persist::ask::rows::{held, load_row, Loaded};
 use ciris_persist::ask::seats::{
     a_machines_first_records, concluded_room, counted_cites, group_id32, own_first_records,
-    row_concluded,
+    row_concluded, AskError,
 };
 use ciris_persist::federation::edition2::emit::{key_record_draft, KEY_RECORD_FAMILY};
 use ciris_persist::federation::edition2::names::RowId;
@@ -140,15 +142,8 @@ async fn lets_in(
     lets
 }
 
-/// `p` puts `dev` on their list at `head`, with their `others`. No word of the key is named.
-async fn adds(
-    w: &World,
-    p: &Person,
-    others: &[&Person],
-    dev: &Person,
-    head: &RowId,
-    at: u64,
-) -> RowId {
+/// `p`'s own statement that puts `dev` on their list at `head`. No word of the key is named.
+async fn add_of(w: &World, p: &Person, dev: &Person, head: &RowId, at: u64) -> Vec<u8> {
     let rec = key_record(&KeyRecord {
         key: &dev.key,
         identity_types: &["user"],
@@ -164,7 +159,48 @@ async fn adds(
         cites: &cites,
         ..add_at(p, head, dev, at)
     };
-    let st = sign(p, &occurrence(&p.pen, &add).expect("an add")).await;
+    sign(p, &occurrence(&p.pen, &add).expect("an add")).await
+}
+
+/// `p` takes `dev` off their list at `head`, with that device's voice, and trusts `good`.
+async fn takes_off(
+    w: &World,
+    p: &Person,
+    dev: &Person,
+    head: &RowId,
+    good: &RowId,
+    at: u64,
+) -> RowId {
+    let off = Eviction {
+        placement: GrantPlacement::SelfScope,
+        identity_key_id: &p.pen.iss,
+        occurrence_key_id: &dev.pen.iss,
+        author: None,
+        for_key_id: None,
+        revoked_at_ms: at,
+        effective_at_ms: at,
+        head: &head.0,
+        further_heads: &[],
+        cites: &[head.0],
+        trusted_through: &[good.0],
+        asserted_at_ms: at,
+    };
+    let st = sign(p, &evict_device(&p.pen, &off).expect("a removal")).await;
+    let row = w.put(&st, "a removal of a device").await;
+    agrees(w, &row, dev, p).await;
+    row
+}
+
+/// `p` puts `dev` on their list at `head`, with their `others`.
+async fn adds(
+    w: &World,
+    p: &Person,
+    others: &[&Person],
+    dev: &Person,
+    head: &RowId,
+    at: u64,
+) -> RowId {
+    let st = add_of(w, p, dev, head, at).await;
     let row = w.put(&st, "an add").await;
     for o in others {
         agrees(w, &row, o, p).await;
@@ -499,33 +535,183 @@ async fn an_agent_leaves_twice(dsn: &str) {
     }
 }
 
-/// What an agent wrote as the person is not theirs, in whichever order the rows come. Two stores.
+/// What an agent wrote as the person is not theirs, in whichever order the rows come: also where the
+/// node had read the message before it held the agent's word, or a voice of its admission. Two
+/// stores.
 async fn a_statement_before_what_it_stands_on(dsn: &str) {
     let w = world(dsn).await;
     let p = &w.p.a;
     let g = person(dsn).await;
     adds(&w, p, &[&w.p.b], &g, &w.p.d1_add, T0 + 10).await;
     let h1 = w.invites(&w.ra, &[&w.rb], p, &[w.head], T0 + 100).await;
-    let there = person("sqlite::memory:").await.engine;
-    copies(&w, &there, &[]).await;
+    let early = person("sqlite::memory:").await.engine;
+    copies(&w, &early, &[]).await;
     let word = record(&g, "agent", T0 + 200, &[]).await;
-    let word = [w.put(&word, "G's word").await.0];
+    let named = [w.put(&word, "G's word").await.0];
     let others = [&w.rb, &w.rc];
     let h2 = w
-        .invites_by_a_key(&w.ra, &others, &g, &word, &[h1], T0 + 300)
+        .invites_by_a_key(&w.ra, &others, &g, &named, &[h1], T0 + 300)
         .await;
     let said = says(&w, &g, p, &h2, None, T0 + 400).await;
-    let first = there.put_edition2_statement(&said, None).await;
-    first.expect("there it comes before what it stands on");
-    copies(&w, &there, &[]).await;
     let here = w.engine().put_edition2_statement(&said, None).await;
     assert!(here.is_err(), "here it comes after, and is refused");
-    let dir = there.federation_directory();
-    let read = load_row(dir.as_ref(), &id(&said)).await.expect("read");
-    assert!(
-        !matches!(read, Loaded::Row(_)),
-        "one answer, in either order"
-    );
+    let voices = w.engine().federation_directory().edition2_voices(&h2).await;
+    let one = voices.expect("its voices").pop().expect("a voice");
+    for (what, lacks) in [("all", &[][..]), ("G's word", &word), ("a voice", &one)] {
+        let there = match what {
+            "all" => &early,
+            _ => &person("sqlite::memory:").await.engine,
+        };
+        if what != "all" {
+            copies(&w, there, lacks).await;
+        }
+        let first = there.put_edition2_statement(&said, None).await;
+        first.expect("there it comes before what it stands on");
+        let dir = there.federation_directory();
+        let row = id(&said);
+        let read = async || {
+            let read = held(dir.as_ref(), load_row(dir.as_ref(), &row)).await;
+            matches!(read.expect("read"), Loaded::Row(_))
+        };
+        // G's word is there, and whether its admission counts is not decided: it waits
+        let before = read().await;
+        assert_eq!(before, what != "a voice", "before {what} came");
+        copies(&w, there, &[]).await;
+        assert!(!read().await, "one answer, in whichever order: {what}");
+    }
+}
+
+/// Who left is out of the count also where their leaving names the head of their device list, as
+/// every one did up to v63.10.1: the members are owed that list (CC 3.3.6.4). That holds where a
+/// removal on it trusts rows that nobody else has. A leaving that stands on a row of the leaver's
+/// own `self`, or on a setting, which goes whole when they withdraw it, is named by nothing, and
+/// that is said.
+async fn two_of_four_leave(dsn: &str) {
+    for cites in [
+        None,
+        Some(ClaimScope::SelfCollective),
+        Some(ClaimScope::Federation),
+    ] {
+        let w = world(dsn).await;
+        let (a, b) = (&w.ra, &w.rb);
+        let (c, d) = (&w.rc, &w.p.a);
+        let phone = person(dsn).await;
+        let c_list = adds(&w, c, &[], &phone, &id(&c.record), T0).await;
+        let h1 = w.invites(a, &[b], d, &[w.head], T0 + 100).await;
+        let value = Value::Map(vec![(Value::Text("n".into()), Value::Uint(1))]);
+        let setting = |who: &Person, scope, at| {
+            let set = ConfigSet {
+                node: &who.pen.iss,
+                key: "own",
+                value: &value,
+                scope,
+                head: None,
+                replaces: None,
+                asserted_at_ms: at,
+            };
+            config_set(&who.pen, &set).expect("a setting")
+        };
+        // D takes their other device off and trusts a row of their own
+        let good = sign(d, &setting(d, ClaimScope::SelfCollective, T0)).await;
+        let good = w.put(&good, "a row that D trusts").await;
+        let d_list = takes_off(&w, d, &w.p.b, &w.p.d1_add, &good, T0 + 110).await;
+        let mut own = Vec::new();
+        if let Some(scope) = cites {
+            let st = sign(c, &setting(c, scope, T0)).await;
+            own.push(w.put(&st, "a row of C's own").await.0);
+        }
+        let mut left = Vec::new();
+        for (who, list, cites) in [(c, &c_list, &own[..]), (d, &d_list, &[])] {
+            let refs = ResignRefs::PublicRoom {
+                head: &h1.0,
+                voice: Some(&list.0),
+                cites,
+                trusted_through: &[],
+            };
+            let (kind, at) = (GroupKind::Community, T0 + 200);
+            let bye = resign(&who.pen, kind, &w.group, &refs, None, at);
+            let bye = sign(who, &bye.expect("a resignation")).await;
+            left.push(w.put(&bye, "one of them leaves").await);
+        }
+        let dir = w.engine().federation_directory();
+        let gid = group_id32(&w.group).expect("a group");
+        let names = counted_cites(dir.as_ref(), &gid, &[h1]).await;
+        let names = names.expect("what a counted row names");
+        let kept_back: Vec<RowId> = own.iter().map(|_| left[0]).collect();
+        assert_eq!(names.left_out, kept_back, "{cites:?}");
+        left.retain(|i| !kept_back.contains(i));
+        left.sort_unstable();
+        assert_eq!((&names.cites, &names.on_a_list), (&left, &left));
+        let new = new_report_names(dir.as_ref(), &gid, &h1).await;
+        assert_eq!(new.expect("what a new report names"), names);
+        // two of the four are left, or two of three
+        let cites = digests(&names.cites);
+        w.invites_by_a_key(a, &[b], &w.x, &cites, &[h1], T0 + 300)
+            .await;
+        let room = w.room().await.expect("the room");
+        assert!(room.contains(&w.x.pen.iss), "A and B let X in");
+    }
+}
+
+/// A moderator puts out an agent that had been in the room before as a person, whatever the rows are
+/// called by which the second of two votes for it counts: on a phone of B's that stands on their
+/// list by a yes in a row of its own.
+async fn a_phone_with_a_late_row(dsn: &str) {
+    for late in [false, true] {
+        let w = world(dsn).await;
+        let (a, b, x) = (&w.ra, &w.rb, &w.x);
+        let (phone, second) = (person(dsn).await, person(dsn).await);
+        let list = adds(&w, b, &[], &phone, &id(&b.record), T0).await;
+        let h1 = w.invites(a, &[b], x, &[w.head], T0 + 100).await;
+        let h2 = removes(&w, x, &h1, &[], &[a, b], T0 + 200).await;
+        // the add of the second phone: with an id behind all others, or before them
+        let mut at = T0 + 210;
+        let add = loop {
+            let st = add_of(&w, b, &second, &list, at).await;
+            let first = id(&st).0[0];
+            if if late { first > 0xF0 } else { first < 0x10 } {
+                break w.put(&st, "an add").await;
+            }
+            at += 1;
+        };
+        agrees(&w, &add, &second, &second).await;
+        let dir = w.engine().federation_directory();
+        let yes = roster_vote(
+            dir.as_ref(),
+            &phone.pen,
+            VoteState::Assent,
+            &b.pen.iss,
+            &add.0,
+            &b.pen.iss,
+            None,
+            at + 1,
+        );
+        let yes = sign(&phone, &yes.await.expect("a yes")).await;
+        w.put(&yes, "the first phone's yes").await;
+        let word = record(x, "agent", T0 + 20_000, &[]).await;
+        let word = [w.put(&word, "X's word").await.0];
+        let h3 = w
+            .invites_by_a_key(a, &[], x, &word, &[h2], T0 + 20_100)
+            .await;
+        agrees(&w, &h3, &second, b).await;
+        let room = w.room().await.expect("the room");
+        assert!(room.contains(&x.pen.iss), "X is in again, as an agent");
+        removes(&w, x, &h3, &[], &[a], T0 + 20_200).await;
+        let room = w.room().await.expect("the room");
+        assert!(!room.contains(&x.pen.iss), "A alone puts it out: {late}");
+    }
+}
+
+/// An agent whose one record names a row that others may not hold is told so, before it takes a place
+/// as what its key does not say.
+async fn a_record_that_others_cannot_read(dsn: &str) {
+    let w = world(dsn).await;
+    let g = person(dsn).await;
+    let of_g = record(&g, "agent", T0, &[w.head.0]).await;
+    w.put(&of_g, "G's record").await;
+    let dir = w.engine().federation_directory();
+    let own = own_first_records(dir.as_ref(), &g.pen.iss).await;
+    assert!(matches!(own, Err(AskError::UndecidedAt { .. })), "{own:?}");
 }
 
 /// Nor where its admission names no record of it, or a second device decided it.
@@ -690,6 +876,21 @@ both!(
     sqlite_the_person_stays_when_their_agent_leaves_twice,
     postgres_the_person_stays_when_their_agent_leaves_twice,
     an_agent_leaves_twice
+);
+both!(
+    sqlite_who_left_by_an_older_release_is_out_of_the_count,
+    postgres_who_left_by_an_older_release_is_out_of_the_count,
+    two_of_four_leave
+);
+both!(
+    sqlite_a_moderator_puts_out_an_agent_whatever_a_row_is_called,
+    postgres_a_moderator_puts_out_an_agent_whatever_a_row_is_called,
+    a_phone_with_a_late_row
+);
+both!(
+    sqlite_an_agent_is_told_that_its_record_names_a_row,
+    postgres_an_agent_is_told_that_its_record_names_a_row,
+    a_record_that_others_cannot_read
 );
 both_alone!(
     sqlite_an_agents_words_are_not_the_persons_in_any_order,

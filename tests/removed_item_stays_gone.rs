@@ -7,12 +7,14 @@
 mod uw;
 
 use ciris_persist::ask::moderation::{
-    content_class_flag, items_view, report_state, Flag, PageItem,
+    content_class_flag, items_view, report_state, Flag, PageItem, RoomAct,
 };
 use ciris_persist::ask::produce::{
-    content_row, resign, ContentFacts, GroupKind, ResignRefs, RoomVoice,
+    content_row, content_withdraw, further_voice, resign, ContentFacts, GroupKind, ResignRefs,
+    Retraction, RoomVoice,
 };
 use ciris_persist::ask::seats::group_id32;
+use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::host::clock::{install, FixedClock};
 use ciris_persist::present::k5::moderation::ReportState;
 use ciris_verify_core::cde::Value;
@@ -20,7 +22,38 @@ use std::sync::Arc;
 use std::time::Duration;
 use uw::{sign, world, DAY_MS};
 
+/// How B, who made the report, goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Goes {
+    /// They leave after the close.
+    Later,
+    /// A signed their removal before it, and C, whose voice completes it, after.
+    HalfBefore,
+    /// Both had signed before it.
+    Before,
+    /// Both had, and B hands over a row that the report names only after it.
+    BeforeAndHides,
+    /// B does so, and leaves after that.
+    HidesAndLater,
+    /// Both had, and the head that B reports at counts only by a voice that B gives after it.
+    BeforeAndKeepsAVoice,
+}
+
 async fn a_removed_item_stays_gone(dsn: &str) {
+    use Goes::{Before, BeforeAndHides, BeforeAndKeepsAVoice, HalfBefore, HidesAndLater, Later};
+    for how in [
+        Later,
+        HalfBefore,
+        Before,
+        BeforeAndHides,
+        HidesAndLater,
+        BeforeAndKeepsAVoice,
+    ] {
+        the_reporter_goes(dsn, how).await;
+    }
+}
+
+async fn the_reporter_goes(dsn: &str, how: Goes) {
     let start = chrono::Utc::now();
     let clock = Arc::new(FixedClock::new(start));
     install(clock.clone());
@@ -41,14 +74,55 @@ async fn a_removed_item_stays_gone(dsn: &str) {
     };
     let said = content_row(&w.rc.pen, "chat:message:v1", &words, &facts).expect("a message");
     let item = w.put(&sign(&w.rc, &said.draft).await, "a message").await;
+    // B has taken back a message of their own, and nobody has that row yet
+    let own = content_row(&w.rb.pen, "chat:message:v1", &words, &facts).expect("a message");
+    let own = sign(&w.rb, &own.draft).await;
+    w.put(&own, "a message of B's").await;
+    let hidden = Retraction {
+        target_statement: &own,
+        head: &w.head.0,
+        voice: RoomVoice::Public,
+        asserted_at_ms: at,
+    };
+    let hidden = content_withdraw(&w.rb.pen, &hidden).expect("a withdrawal");
+    let hidden = sign(&w.rb, &hidden).await;
+    let named = RowId::of_statement(&hidden).expect("a row").0;
+    let hides = matches!(how, Goes::BeforeAndHides | Goes::HidesAndLater);
+    let later = matches!(how, Goes::Later | Goes::HidesAndLater);
     let flag = Flag {
-        after: &[],
+        after: if hides {
+            std::slice::from_ref(&named)
+        } else {
+            &[]
+        },
         item: &item.0,
         author: &w.rc.pen.iss,
         class: "reported",
     };
-    let flag = content_class_flag(&w.rb.pen, &w.act(at + 1), &flag).expect("a report");
+    // A lets X in, and B keeps the voice back that would decide it
+    let keeps = how == Goes::BeforeAndKeepsAVoice;
+    let head = match keeps {
+        true => w.invites(&w.ra, &[], &w.x, &[w.head], at - 100).await,
+        false => w.head,
+    };
+    let held = dir.edition2_voices(&head).await.expect("its voices");
+    let voice = further_voice(&held[0], &w.rb.pen).expect("a voice");
+    let voice = sign(&w.rb, &voice).await;
+    let act = RoomAct {
+        head: &head.0,
+        ..w.act(at + 1)
+    };
+    let flag = content_class_flag(&w.rb.pen, &act, &flag).expect("a report");
     let report = w.put(&sign(&w.rb, &flag).await, "B's report").await;
+
+    let (by_a, by_c) = w.removal_of(&w.rb, at + 2).await;
+    if !later {
+        w.put(&by_a, "A puts B out").await;
+    }
+    let before = hides && !later || how == Goes::Before || keeps;
+    if before {
+        w.put(&by_c, "and so does C").await;
+    }
 
     // three days later: the window of two days closed, and nobody answered
     clock.advance(Duration::from_secs(3 * 86_400));
@@ -57,6 +131,20 @@ async fn a_removed_item_stays_gone(dsn: &str) {
         let state = report_state(dir.as_ref(), &gid, &report, None, now).await;
         state.expect("read")
     };
+    if hides {
+        w.put(&hidden, "what the report names").await;
+    }
+    if keeps {
+        w.put(&voice, "the voice that B kept back").await;
+    }
+    if before {
+        assert_ne!(
+            state().await,
+            ReportState::Removed,
+            "{how:?}: it asked nobody"
+        );
+        return;
+    }
     assert_eq!(state().await, ReportState::Removed);
     let refs = ResignRefs::PublicRoom {
         head: &w.head.0,
@@ -72,11 +160,22 @@ async fn a_removed_item_stays_gone(dsn: &str) {
         None,
         at + 3 * DAY_MS,
     );
-    let bye = sign(&w.rb, &bye.expect("a resignation")).await;
-    w.put(&bye, "B leaves").await;
-    assert_eq!(state().await, ReportState::Removed, "it went before B left");
+    clock.advance(Duration::from_secs(3_600));
+    if later {
+        let bye = sign(&w.rb, &bye.expect("a resignation")).await;
+        w.put(&bye, "B leaves").await;
+    } else {
+        w.put(&by_c, "C puts B out as well").await;
+    }
+    let room = w.room().await.expect("the room");
+    assert!(!room.contains(&w.rb.pen.iss), "B is out: {how:?}");
+    assert_eq!(
+        state().await,
+        ReportState::Removed,
+        "it went before: {how:?}"
+    );
     let page = items_view(dir.as_ref(), &gid, &[item], &w.ra.pen.iss, now).await;
-    assert_ne!(page.expect("the page")[0].1, PageItem::Shown);
+    assert_ne!(page.expect("the page")[0].1, PageItem::Shown, "{how:?}");
 }
 
 both!(

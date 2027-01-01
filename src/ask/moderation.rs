@@ -485,10 +485,9 @@ impl VoteState {
 /// Nothing is counted and nothing is presented to the seat quorum (Kernel
 /// 0.6.12).
 ///
-/// **It changes the list for the person's own nodes alone**: nobody else ever holds a
-/// row at `self`. A device that joins by such a yes is given no key in any room, and
-/// one that leaves by it stays on the list for the others. Where others are to see the
-/// change, the yes is a further voice on the change itself
+/// **Whoever is owed the person's list gets it with that list** (CC 3.3.6.4): the members of an
+/// open room and contacts do, from the person's own nodes, and a private room's do not. Where
+/// those are to see the change, the yes is a further voice on the change itself
 /// ([`crate::ask::produce::further_voice`]).
 ///
 /// One answer per key per proposal: a key that answers a proposal both ways
@@ -1455,15 +1454,35 @@ where
             .collect();
         (raised, left, said, landings)
     });
-    // Where the window had closed here before such an end was held, the item had gone by then on
+    // Where the window had closed here before such an end counted, the item had gone by then on
     // the report of somebody who was a member as far as anybody here could tell, and nobody had
     // answered it: it stays gone (CC 4.5.13). Both instants are this node's own, as the window is.
+    // An end counts once all it names is held and its count is met, whoever had signed it before.
+    // And a report that had asked nobody by the close, for not all it stands on counted here, let
+    // nothing go before it did.
     let closed = opened.map(|ms| ms.saturating_add(spec.secs));
-    let mut left_in_time = false;
-    for end in &left {
-        let held = first_held_ms(dir, end).await?;
-        left_in_time |= !matches!((held, closed), (Some(h), Some(c)) if h >= c);
-    }
+    let left_in_time = match closed.filter(|_| !left.is_empty()) {
+        None => !left.is_empty(),
+        Some(close) => {
+            let asked = |ms: i64| {
+                let by_then = pres.as_held_before(ms);
+                by_then.read_windows(&tables, |c, _| raises(c, proposal))
+            };
+            let mut at = vec![close];
+            at.extend(
+                pres.held_behind(proposal)
+                    .into_iter()
+                    .filter(|ms| *ms > close),
+            );
+            // what counts goes on counting, so the first is found by halves
+            let first = at.partition_point(|ms| !asked(*ms));
+            let went = at.get(first).copied().unwrap_or(close);
+            let by_then = pres.as_held_before(went);
+            by_then.read_windows(&tables, |c, cut| {
+                !left_beside(c, law, cut, proposal).is_empty()
+            })
+        }
+    };
     // One whose withdrawal by its own signer cannot be read yet is over as well: nobody else
     // has to wait for what that row names, and nothing is removed on a report its signer
     // does not stand by.
@@ -1682,13 +1701,16 @@ where
 ///
 /// (63.7.0's `withholds_ended` gave the withdrawals alone.)
 ///
+/// What the report has to name is in `cites`. In `left_out` is what it cannot: a decision there
+/// answers the new report as well, and who left by a resignation there has a vote on it.
+///
 /// # Errors
 /// As [`report_state`].
 pub async fn new_report_names<D>(
     dir: &D,
     room: &GroupId32,
     item: &RowId,
-) -> Result<Vec<RowId>, AskError>
+) -> Result<seats::CountedCites, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -1697,10 +1719,14 @@ where
     let mut names = read_item(dir, room, item, &flags, None, now_ms)
         .await?
         .decided;
-    names.extend(seats::resignations_to_name(dir, room).await?);
+    let left = seats::resignations_to_name(dir, room).await?;
+    names.extend(left.cites);
     let heads = seats::roster_heads(dir, room).await?.heads;
     let names = names.into_iter().collect();
-    Ok(seats::given_to_the_room(dir, room, &heads, names).await?.0)
+    let by = seats::By::AReport;
+    let mut named = seats::given_to_the_room(dir, room, &heads, names, by).await?;
+    named.left_out.extend(left.left_out);
+    Ok(named)
 }
 
 /// The class of a member's report (CC 3.3.12).
@@ -2172,8 +2198,9 @@ where
 /// their own resignation ([`crate::ask::produce::ResignRefs`]). A report that it does not name asks
 /// nobody any more.
 ///
-/// One that stands on a row the other members are not given is left out: a row that named it
-/// would wait for them for good, and a removal with it.
+/// A report of an item whose row goes whole when it is withdrawn is in `left_out`, a small file's
+/// above all: a removal that leads to it would keep whoever is let in after that out of the room. So
+/// is one that stands on a row the other members are never given. Report the item anew instead.
 ///
 /// # Errors
 /// As [`open_reports`].
@@ -2182,7 +2209,7 @@ pub async fn reports_to_name<D>(
     room: &GroupId32,
     member: &Key,
     now_ms: i64,
-) -> Result<Vec<RowId>, AskError>
+) -> Result<seats::CountedCites, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -2197,7 +2224,7 @@ where
     let theirs = open.into_iter().filter(|o| keys.contains(&o.reporter));
     let theirs: Vec<RowId> = theirs.map(|o| o.report).collect();
     let heads = seats::roster_heads(dir, room).await?.heads;
-    Ok(seats::given_to_the_room(dir, room, &heads, theirs).await?.0)
+    seats::given_to_the_room(dir, room, &heads, theirs, seats::By::ACountedRow).await
 }
 
 /// `report` as an [`OpenReport`], or `None` where it is settled or is a

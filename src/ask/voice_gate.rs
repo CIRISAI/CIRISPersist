@@ -25,8 +25,9 @@
 //!   statement stored (here or by another process) is a new generation, and
 //!   the proof is asked again.
 //! - So is, since v63.11.0, the proof of a statement that a second device signed
-//!   for its person in a room, as long as not all that the statement names is
-//!   held ([`Proof::HoldsForNow`]).
+//!   for its person in a room, as long as a row that comes can still say that
+//!   the key speaks there for itself ([`Proof::HoldsForNow`]). The row is kept
+//!   in no memory until then, and no reading that read it is.
 //!
 //! A read outside a read door's kept state uses the store's own at its
 //! generation now (one generation read); a directory that keeps no generation
@@ -75,8 +76,20 @@ pub async fn is_proven<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    Ok(proof_of(dir, kept, voice).await? != Proof::No)
+}
+
+/// [`is_proven`], and whether the answer is good beyond this state of the store.
+pub(crate) async fn proof_of<D>(
+    dir: &D,
+    kept: Option<&crate::ask::rows::Kept>,
+    voice: &AdmittedRow,
+) -> Result<Proof, crate::federation::Error>
+where
+    D: FederationDirectory + ?Sized,
+{
     if as_stored() {
-        return Ok(true);
+        return Ok(Proof::Holds);
     }
     if let Some(known) = kept.and_then(|k| k.proof_known(&voice.statement_id)) {
         crate::ask::counters::bump(&crate::ask::counters::PROOF_MEMO_HITS);
@@ -98,7 +111,7 @@ where
         }
         k.proofs_write(dir, crate::ask::rows::PROOFS_BATCH).await;
     }
-    Ok(proof != Proof::No)
+    Ok(proof)
 }
 
 /// **Why a row reads or does not**: each held statement of `row_id` with

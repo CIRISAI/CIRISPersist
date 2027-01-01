@@ -4378,7 +4378,7 @@ async fn acted_on_body(dsn: &str) {
     assert_eq!(listed(now).await, BTreeSet::from([reports[0]]));
     // A report raised anew names the withhold's end, and is a new matter; one
     // that does not is read as answered by the withhold.
-    let ended = new_report_names(dir, &gid, &items[1]).await.unwrap();
+    let ended = new_report_names(dir, &gid, &items[1]).await.unwrap().cites;
     assert_eq!(ended.len(), 1);
     let after: Vec<[u8; 32]> = ended.iter().map(|r| r.0).collect();
     let mut raised = Vec::new();
@@ -4504,7 +4504,9 @@ impl<'a> Reported<'a> {
     async fn names(&self, item: &RowId) -> Vec<RowId> {
         let dir = self.ps[0].engine.federation_directory();
         let n = new_report_names(dir.as_ref(), &self.gid, item).await;
-        n.unwrap_or_else(|e| panic!("{e}"))
+        let n = n.unwrap_or_else(|e| panic!("{e}"));
+        assert!(n.left_out.is_empty());
+        n.cites
     }
 }
 

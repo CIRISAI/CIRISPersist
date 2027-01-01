@@ -23,7 +23,8 @@ What a host acts on:
   sent again.
 - **`ask::produce::accept_invitation` takes `own_records`.** Pass what
   `ask::seats::own_first_records` answers for the key that signs. The place that the key is
-  given is then read as what it says of itself there.
+  given is then read as what it says of itself there. It is an error where an agent's every first
+  record names another row: have the key sign one that names none.
 - **`ask::produce::ResignRefs` has changed.** In an open room the head of the signer's device
   list is optional now: pass what `ask::seats::voice_to_name` answers. An agent's key is on no
   list, and could not leave such a room. A person's list is placed at `self`, and the others
@@ -34,7 +35,19 @@ What a host acts on:
 - **Name the open reports of somebody who goes, where they are to go on**: in the removal
   (`Change::voice_entries`, beside what `counted_cites` gives) or in the resignation (`cites`).
   `ask::moderation::reports_to_name` gives them. A report that the row does not name asks
-  nobody any more.
+  nobody any more. **Name none that it has in `left_out`**, and report the item anew. That is a
+  report of a small file above all: its row goes whole when it is withdrawn or taken down, and
+  whoever is let in after that could never read the room.
+- **`CountedCites` says more, and `counted_cites` can leave out a resignation.** One that stands on
+  a row the others never get, or on one that goes whole when it is withdrawn, is in `left_out`:
+  whoever left by it is counted on, and a removal by the room's count ends that. One in
+  `on_a_list` is named in `cites` all the same. It names the list of devices of whoever left, or
+  another device of theirs signed it, and the others get that list from that person's own nodes
+  alone. A member who never got it waits for the change that names it: where none of those nodes
+  comes back, make the change without it.
+- **`ask::moderation::new_report_names` answers a `CountedCites`.** What the report names is in
+  `cites`. In `left_out` is what it cannot name: a decision there answers the new report as well,
+  and whoever left by a resignation there has a vote on it.
 - **An agent that an earlier release let into an open room** or a household has a place whose
   rows do not name its record. It is told from the records of its key that are held, and only
   while each of them calls it an agent's or a node's. Whoever runs the agent can change that by
@@ -72,17 +85,17 @@ What a host acts on:
   back, says later that it is a person's, an agent's or a node's. (A key that calls itself an
   affiliation's still has no say over rows about it, also over those it withdrew before.)
 - **The next change of a list names every first record of it that is held.**
-- **No row stalls a room that one node alone can read** (CC 2.6.1.8). A counted row names the
+- **A row that one node alone can read stalls no room** (CC 2.6.1.8). A counted row names the
   resignations that are held, and a report what was decided before it. One that stands on a row
-  that is not placed in that room or wider is left out now (`CountedCites::left_out`). Whoever
-  left could have given such a row to one member alone, and the next change that this member
-  signed waited at every other node for good.
+  that the other members are never given is left out now. Whoever left could have given such a
+  row to one member alone, and the next change that this member signed waited at every other
+  node for good. (With the list of their devices they still can, see `on_a_list` above.)
 - **A person's own binding that names a private room changes nothing there** (CC 3.1.3.2). Since
   63.10.1 `ask::seats::node_member` could answer `Waiting` for it.
 - **A report by somebody whose seat has ended** (CC 3.3.4, CC 4.5.13; CIRISPersist#1404) opens no
   window where neither the row that ended the seat nor the report names the other. Votes that
   members gave on it are counted as before, and nothing is removed on it. What had gone before
-  this node held that they left stays gone.
+  their leaving counted here stays gone.
 - **A vote on a report counts on when its voter leaves the room** (CC 4.5.13). Where they
   resigned it was dropped, since 63.1.0, and an item that they had voted to keep went when
   the window closed. The same for a report of theirs that the resignation names. Whoever had

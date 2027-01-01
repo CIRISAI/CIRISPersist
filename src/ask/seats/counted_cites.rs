@@ -9,12 +9,12 @@
 //!   every resignation its signers hold. From that row on, the resigner is
 //!   out of the members that are counted."
 
+use super::behind::{behind, Walk};
 use super::{
     concluded_room, fam, find_room, group_id32, membership_leaf, room_of_row, rows, text_member,
-    voice_roster_heads, AskError, GroupId32, RoomNames, P_KEY_RECORD, P_MEMBERSHIP, P_OCCURRENCE,
-    P_OCCURRENCE_REVOCATION,
+    voice_roster_heads, AskError, GroupId32, Reader, RoomNames, P_KEY_RECORD, P_MEMBERSHIP,
+    P_OCCURRENCE, P_OCCURRENCE_REVOCATION,
 };
-use crate::federation::edition2::index_reads::RowSelector;
 use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
 use crate::present::{Key, PRow};
@@ -36,9 +36,20 @@ pub struct CountedCites {
     /// all held: of a member voice's key list, and resignations of the room.
     /// They are not in `cites`, so the change can still be drafted; ask the
     /// signer's holder for what they name. Since v63.11.0 also one that can be
-    /// read here and stands on a row that the other members are not given: a
-    /// row that named it would wait for them for good.
+    /// read here and stands on a row that the other members are never given,
+    /// or that whoever is let in later may not find any more, for it goes
+    /// whole when it is withdrawn (a small file, a setting): a row that named
+    /// it would wait for them for good. Who left by such a row is counted on,
+    /// until the room's count removes them.
     pub left_out: Vec<RowId>,
+    /// v63.11.0 — of `cites`, the resignations that stand on the list of
+    /// devices of whoever left, or that another device of theirs signed. That
+    /// list stays placed at `self`: the members
+    /// are owed it, and get it from that person's own nodes alone (CC
+    /// 3.3.6.4). A member who has not got it reads the row that names these
+    /// once one of those nodes is in reach. Where that does not come, draft
+    /// the change without them.
+    pub on_a_list: Vec<RowId>,
 }
 
 /// Is `row` a `membership:resignation` of `room`?
@@ -59,8 +70,8 @@ fn resignation_of(row: &PRow, room: &GroupId32) -> bool {
 /// left out ([`CountedCites::left_out`] lists such rows, whichever of the
 /// voice's keys signed them). A room that lists persons directly (a community
 /// or a household) names no key list entry: a person's own device list is
-/// placed at `self` and the other members are not given it, so naming it
-/// would make the row wait for them.
+/// placed at `self`, and the other members get it from that person's nodes
+/// alone (CC 3.3.6.4).
 ///
 /// **Resignations** (v63.4.0; CC 3.3.4), in every room. A resignation is no
 /// head, so no later row has it in its past until a counted row names it;
@@ -152,19 +163,22 @@ where
         })
         .map(|st| st.row.id);
     let mut left_out: Vec<RowId> = left_out.collect();
-    let (cites, kept_back) = given_to_the_room(dir, room, heads, cites).await?;
-    left_out.extend(kept_back);
-    Ok(CountedCites { cites, left_out })
+    let mut named = given_to_the_room(dir, room, heads, cites, By::ACountedRow).await?;
+    left_out.append(&mut named.left_out);
+    Ok(CountedCites { left_out, ..named })
 }
 
 /// The most rows behind a named one that are looked at.
 const BEHIND_A_CITE: usize = 4096;
 
 /// v63.11.0 — **of `ids`, those that every member of `room` is given with all that stands behind
-/// them**, and the others: everything there is placed in that room or in the Commons, but for what is
-/// behind `heads` already. A row that names one of the others waits wherever that is not held. So
-/// whoever signs such a row, and hands what it names to one node alone, would have that node stall
-/// the room for everybody else.
+/// them**, and the others: everything there is placed in that room or in the Commons, or on a list
+/// of devices that the members are owed, but for what is behind `heads` already. A row that names
+/// one of the others waits wherever that is not held. So whoever signs such a row, and hands what it
+/// names to one node alone, would have that node stall the room for everybody else.
+///
+/// A counted row is behind everything that comes after it, for everybody who is ever let in. So it
+/// names nothing that stands on a row which goes whole when it is withdrawn.
 ///
 /// # Errors
 /// Read failures.
@@ -173,62 +187,187 @@ pub(crate) async fn given_to_the_room<D>(
     room: &GroupId32,
     heads: &[RowId],
     ids: Vec<RowId>,
-) -> Result<(Vec<RowId>, Vec<RowId>), AskError>
+    by: By,
+) -> Result<CountedCites, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
+    let mut out = CountedCites::default();
     if ids.is_empty() {
-        return Ok((ids, Vec::new()));
+        return Ok(out);
     }
-    let founding = find_room(dir, room).await?;
-    let here = match rows::load_row(dir, &founding).await? {
-        rows::Loaded::Row(r) => RoomNames::of_founding(&founding, Some(&r)),
-        _ => RoomNames::of_founding(&founding, None),
-    };
-    let is_given = |r: &PRow| match text_member(r, "cohort_scope").as_deref() {
-        Some("federation" | "species" | "biosphere") => true,
-        Some("self") => false,
-        _ => room_of_row(r).is_some_and(|g| here.names.contains(&g)),
-    };
-    let known = rows::select(dir, &RowSelector::Past(heads.to_vec())).await?;
-    let (mut given, mut kept_back) = (Vec::new(), Vec::new());
+    let of_the_room = ForTheRoom::of(dir, room, heads, by).await?;
     for id in ids {
-        let (mut seen, mut next) = (BTreeSet::from([id]), vec![id]);
-        let mut all = true;
-        while let Some(i) = next.pop().filter(|_| all) {
-            all = seen.len() <= BEHIND_A_CITE
-                && match rows::load_row(dir, &i).await? {
-                    rows::Loaded::Row(r) => {
-                        let more = r.names.iter().filter(|n| !known.contains(n));
-                        next.extend(more.copied().filter(|n| seen.insert(*n)));
-                        is_given(&r)
-                    }
-                    _ => false,
-                };
+        match of_the_room.placed_elsewhere(dir, &id).await? {
+            Some(others) if others.is_empty() => {
+                // what another device of a person signed is theirs by their list
+                if of_the_room.here.open && is_by_another_key(dir, &id).await? {
+                    out.on_a_list.push(id);
+                }
+                out.cites.push(id);
+            }
+            Some(others) if are_owed(dir, &id, &others).await? => {
+                out.cites.push(id);
+                out.on_a_list.push(id);
+            }
+            _ => out.left_out.push(id),
         }
-        if all { &mut given } else { &mut kept_back }.push(id);
     }
-    Ok((given, kept_back))
+    Ok(out)
+}
+
+/// v63.11.0 (CC 2.6.1.11) — whether the row `id` and all that stands behind it is placed in `room` or
+/// in the Commons, but for what is behind `heads` already: no member has to ask anybody for it.
+///
+/// # Errors
+/// Read failures.
+pub(crate) async fn is_placed_for_the_room<D>(
+    dir: &D,
+    room: &GroupId32,
+    heads: &[RowId],
+    id: &RowId,
+) -> Result<bool, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let of_the_room = ForTheRoom::of(dir, room, heads, By::ACountedRow).await?;
+    let others = of_the_room.placed_elsewhere(dir, id).await?;
+    Ok(others.is_some_and(|o| o.is_empty()))
+}
+
+/// What kind of row names another ([`given_to_the_room`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum By {
+    /// A counted row, or one that a counted row names.
+    ACountedRow,
+    /// A report. Nothing waits for it but what is said of it.
+    AReport,
+}
+
+/// What a member of a room is given with the room.
+struct ForTheRoom {
+    here: RoomNames,
+    by: By,
+    /// What is behind the heads that are asked about.
+    known: BTreeSet<RowId>,
+}
+
+impl ForTheRoom {
+    async fn of<D>(dir: &D, room: &GroupId32, heads: &[RowId], by: By) -> Result<Self, AskError>
+    where
+        D: FederationDirectory + ?Sized,
+    {
+        let founding = find_room(dir, room).await?;
+        let row = match rows::load_row(dir, &founding).await? {
+            rows::Loaded::Row(r) => Some(r),
+            _ => None,
+        };
+        let known = behind(dir, heads, &Walk::all(usize::MAX), |_| ()).await?;
+        Ok(Self {
+            here: RoomNames::of_founding(&founding, row.as_deref()),
+            by,
+            known: known.map(|k| k.ids()).unwrap_or_default(),
+        })
+    }
+
+    /// Of `id` and the rows behind it, those that are placed neither in the room nor in the Commons.
+    /// `None` where one of them is not here as a row, or has gone, or may go, or they are more than
+    /// [`BEHIND_A_CITE`].
+    async fn placed_elsewhere<D>(
+        &self,
+        dir: &D,
+        id: &RowId,
+    ) -> Result<Option<BTreeSet<RowId>>, AskError>
+    where
+        D: FederationDirectory + ?Sized,
+    {
+        let is_given = |r: &PRow| match text_member(r, "cohort_scope").as_deref() {
+            Some("federation" | "species" | "biosphere") => true,
+            Some("self") => false,
+            _ => room_of_row(r).is_some_and(|g| self.here.names.contains(&g)),
+        };
+        let may_go = |r: &PRow| self.by == By::ACountedRow && crate::ask::takedown::goes_whole(r);
+        let walk = Walk {
+            less: &|i| self.known.contains(i),
+            most: BEHIND_A_CITE,
+            to_a_gap: true,
+        };
+        let behind = behind(dir, &[*id], &walk, PRow::clone).await?;
+        let whole = behind.filter(|b| b.lacks.is_empty() && b.gone.is_empty());
+        let whole = whole.filter(|b| b.objects.is_empty());
+        let whole = whole.filter(|b| !b.rows.values().any(may_go));
+        Ok(whole.map(|b| {
+            let others = b.rows.iter().filter(|(_, r)| !is_given(r));
+            others.map(|(i, _)| *i).collect()
+        }))
+    }
+}
+
+/// Whether the row `id` is signed by another key than the one that its author is named by.
+async fn is_by_another_key<D>(dir: &D, id: &RowId) -> Result<bool, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(match rows::load_row(dir, id).await? {
+        rows::Loaded::Row(r) => r.author.as_ref().is_some_and(|a| *a != r.signer),
+        _ => false,
+    })
+}
+
+/// Whether whoever may receive the row `id` is owed every one of `rows`, as rows of the list of
+/// devices of the person who signed it (CC 3.3.6.4; the Kernel's `seat::device_list_owed`). That
+/// list stays placed at `self`, and the members' nodes ask that person's for it.
+async fn are_owed<D>(dir: &D, id: &RowId, rows: &BTreeSet<RowId>) -> Result<bool, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let rows::Loaded::Row(r) = rows::load_row(dir, id).await? else {
+        return Ok(false);
+    };
+    let Some(person) = r.author else {
+        return Ok(false);
+    };
+    let read = async {
+        // the keys that were ever on the list: a removal is read with the key it removed
+        let devices = super::devices_of(dir, &person, true, Reader::Everyone).await?;
+        let keys: Vec<Key> = devices.into_iter().map(|d| d.key).collect();
+        let keys: Vec<Key> = std::iter::once(person.clone()).chain(keys).collect();
+        super::device_list_owed(dir, &person, &keys, id).await
+    };
+    match read.await {
+        Ok((owed, _)) => Ok(rows.iter().all(|i| owed.contains(i))),
+        Err(e) if crate::ask::key_grants::is_storage_failure(&e) => Err(e),
+        // not whole here either
+        Err(_) => Ok(false),
+    }
 }
 
 /// v63.11.0 — **the resignations of `room` that a row made at its newest heads names**, a report
-/// as well as a counted one: each that concluded and is not behind those heads ([`counted_cites`]).
+/// as well as a counted one: each that concluded and is not behind those heads, and those that it
+/// cannot name ([`counted_cites`]).
 ///
 /// # Errors
 /// As [`counted_cites`].
 pub(crate) async fn resignations_to_name<D>(
     dir: &D,
     room: &GroupId32,
-) -> Result<Vec<RowId>, AskError>
+) -> Result<CountedCites, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
     let heads = super::roster_heads(dir, room).await?.heads;
-    let mut theirs = Vec::new();
-    for id in counted_cites(dir, room, &heads).await?.cites {
-        if let rows::Loaded::Row(r) = rows::load_row(dir, &id).await? {
-            if resignation_of(&r, room) {
-                theirs.push(id);
+    let all = counted_cites(dir, room, &heads).await?;
+    let mut theirs = CountedCites::default();
+    for (ids, into) in [
+        (all.cites, &mut theirs.cites),
+        (all.left_out, &mut theirs.left_out),
+        (all.on_a_list, &mut theirs.on_a_list),
+    ] {
+        for id in ids {
+            if let rows::Loaded::Row(r) = rows::load_row(dir, &id).await? {
+                if resignation_of(&r, room) {
+                    into.push(id);
+                }
             }
         }
     }
@@ -273,6 +412,7 @@ where
             others.push(id);
         }
     }
+    out.on_a_list.retain(|i| others.contains(i));
     out.cites = others;
     Ok(out)
 }

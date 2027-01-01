@@ -7,21 +7,23 @@
 //! read by its place on the list. The Kernel reads this wherever it reads a voice in a room; the
 //! author of a room's content it does not read, so the statement door asks here.
 //!
-//! **It is read from the rows behind the statement** (the names that are its past, CC 2.7.3). Where
-//! one of those is not held, a "no" holds for now and is asked again: the row that seated the key
-//! can be among them. Nobody but who has the key brings a statement of it to wait: it takes a word
-//! that the key signed of itself, and a row that gives it a seat.
+//! **It is read from the rows behind the statement** (the names that are its past, CC 2.7.3). A "no"
+//! stays where none of them gives the key a place there and all of them are held, or where the
+//! place is a person's by the key's own word. Else it holds for now and is asked again: the row
+//! that seats the key can still come, or be decided by a voice that comes. Nobody but who has the
+//! key brings a statement of it to wait: it takes a word that the key signed of itself, and a row
+//! that gives it a seat.
 //!
 //! And it loads no content: of the rows behind an admission only those of the seat law's families,
 //! whose voices are proven without asking here. So it cannot come back to the statement it judges,
 //! whatever a row of the room names.
 
+use super::behind::{all_behind_is_held, behind, Walk};
 use super::{
-    fam, founding_candidate, group_id_bytes, is_seat_family, law, membership_leaf, present_all,
-    prune_stalled, records_of, rows, say_they_are_persons, seat, text_member, with_concluded,
-    AskError, RoomNames, P_MEMBERSHIP, P_ROSTER,
+    find_room, group_id_bytes, is_seat_family, keys_of_row, law, membership_leaf, present_all,
+    prune_stalled, records_of, room_of_row, rows, say_they_are_persons, seat, strip_build_cites,
+    trusted_names, with_concluded, AskError, Obj, RoomNames, P_MEMBERSHIP, P_OBJECTION, P_WINDOW,
 };
-use crate::federation::edition2::index_reads::RowSelector;
 use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
 use crate::present::{Key, PRow};
@@ -38,14 +40,15 @@ const MOST: usize = 1 << 16;
 pub(crate) enum MachinePlace {
     /// A row behind the statement seated its key in the room as a machine's.
     Seated,
-    /// None did, and all that is behind the statement is held: it stays so.
+    /// None did, and it stays so.
     No,
-    /// None did by what is held, and not all that is behind the statement is.
+    /// None did by what is held, and a row that comes can still say that one did.
     NotByWhatIsHeld,
     /// The key says of itself that it is a machine's and a row of the room gives it a seat, and
-    /// whether that one is behind the statement cannot be told before these are held.
+    /// whether that one is behind the statement, or counts, cannot be told yet: these are not held,
+    /// or not decided.
     Waits(Vec<RowId>),
-    /// More than [`MOST`] rows are behind it.
+    /// More than [`MOST`] rows are behind it, and the key is a machine's by its own word.
     TooMany,
 }
 
@@ -80,37 +83,49 @@ where
     let Some(gid) = group_id_bytes(group) else {
         return Ok(MachinePlace::No);
     };
-    let behind = rows::select(dir, &RowSelector::Past(names.to_vec())).await?;
-    if behind.len() > MOST {
-        return Ok(MachinePlace::TooMany);
-    }
-    let all: Vec<RowId> = behind.iter().copied().collect();
-    let held = dir.edition2_row_heads(&all).await?;
-    let lacks: Vec<RowId> = all.into_iter().filter(|i| !held.contains_key(i)).collect();
-    let none = || {
-        if lacks.is_empty() {
+    // A statement calls the room by the id that its founding record declares, or by that record's
+    // digest.
+    let founding = match find_room(dir, &gid.0).await {
+        Ok(f) => f,
+        Err(e) if crate::ask::key_grants::is_storage_failure(&e) => return Err(e),
+        // it is behind every row of the room, and is not held, or not one
+        Err(_) => return Ok(MachinePlace::NotByWhatIsHeld),
+    };
+    let rows::Loaded::Row(founding) = rows::load_row(dir, &founding).await? else {
+        return Ok(MachinePlace::NotByWhatIsHeld);
+    };
+    let seats = rows_that_may_seat(dir, &founding, key).await?;
+    if seats.is_empty() {
+        // So it is of nearly every key, and nothing else is read for it.
+        let whole = all_behind_is_held(dir, names, MOST).await?;
+        return Ok(if whole {
             MachinePlace::No
         } else {
             MachinePlace::NotByWhatIsHeld
-        }
+        });
+    }
+    let said = says_it_is_a_machines(dir, key).await?;
+    let Some(behind) = behind(dir, names, &Walk::all(MOST), |_| ()).await? else {
+        return Ok(if said {
+            MachinePlace::TooMany
+        } else {
+            MachinePlace::NotByWhatIsHeld
+        });
     };
-    if !says_it_is_a_machines(dir, key).await? {
-        return Ok(none());
-    }
-    let gid = declared(dir, gid).await?;
-    let seats = rows_that_seat(dir, &gid, key).await?;
-    if seats.is_empty() {
-        return Ok(none());
-    }
-    for seat in seats.iter().filter(|s| behind.contains(*s)) {
-        if seats_a_machine(dir, &gid, seat, key).await? {
-            return Ok(MachinePlace::Seated);
+    let mut open: Vec<RowId> = behind.lacks.iter().copied().collect();
+    let mut for_good = true;
+    for seat in seats.iter().filter(|s| behind.has(s)) {
+        match place_given_by(dir, &founding, seat, key).await? {
+            Given::AMachines => return Ok(MachinePlace::Seated),
+            Given::APersons => {}
+            Given::NoWordYet => for_good = false,
+            Given::NotDecided => open.push(*seat),
         }
     }
-    Ok(if lacks.is_empty() {
-        MachinePlace::No
-    } else {
-        MachinePlace::Waits(lacks)
+    Ok(match (open.is_empty(), said) {
+        (true, _) if for_good => MachinePlace::No,
+        (false, true) => MachinePlace::Waits(open),
+        _ => MachinePlace::NotByWhatIsHeld,
     })
 }
 
@@ -136,40 +151,33 @@ where
     Ok(false)
 }
 
-/// The group id that the founding record declares, where a row calls the room by that record's
-/// digest: membership rows are found by what they declare.
-async fn declared<D>(dir: &D, gid: RowId) -> Result<RowId, AskError>
+/// The rows held that can seat `key` in the room that `founding` founds: an admission of it, and that
+/// record where it lists the key. An admission that cannot be read yet can be one of this room.
+async fn rows_that_may_seat<D>(dir: &D, founding: &PRow, key: &Key) -> Result<Vec<RowId>, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let named = match rows::load_row(dir, &gid).await? {
-        rows::Loaded::Row(r) if fam(&r, P_ROSTER) => text_member(&r, "group"),
-        _ => None,
-    };
-    Ok(named.and_then(|g| group_id_bytes(&g)).unwrap_or(gid))
-}
-
-/// The rows of the room that can have seated `key` there: an admission of it, and a roster record
-/// that lists it.
-async fn rows_that_seat<D>(dir: &D, gid: &RowId, key: &Key) -> Result<Vec<RowId>, AskError>
-where
-    D: FederationDirectory + ?Sized,
-{
+    let here = RoomNames::of_founding(&founding.id, Some(founding));
     let mut seats: Vec<RowId> = Vec::new();
-    let about = rows::rows_about_in_family(dir, &family_id(P_MEMBERSHIP), key).await?;
-    for id in rows::select(dir, &RowSelector::RoomRoster(gid.0)).await? {
-        let rows::Loaded::Row(r) = rows::load_row(dir, &id).await? else {
-            continue;
+    for id in rows::rows_about_in_family(dir, &family_id(P_MEMBERSHIP), key).await? {
+        let may = match rows::load_row(dir, &id).await? {
+            rows::Loaded::Row(r) => {
+                let is_here = room_of_row(&r).is_some_and(|g| here.names.contains(&g));
+                is_here && membership_leaf(&r).as_deref() == Some("widening")
+            }
+            _ => true,
         };
-        let admits = about.contains(&id) && membership_leaf(&r).as_deref() == Some("widening");
-        if admits || (fam(&r, P_ROSTER) && lists(&r, key)) {
+        if may {
             seats.push(id);
         }
+    }
+    if lists(founding, key) {
+        seats.push(founding.id);
     }
     Ok(seats)
 }
 
-/// Whether the roster row `r` lists `key`.
+/// Whether the founding record `r` lists `key`.
 fn lists(r: &PRow, key: &Key) -> bool {
     let mut named = BTreeSet::new();
     if let Some(p) = &r.payload {
@@ -178,40 +186,59 @@ fn lists(r: &PRow, key: &Key) -> bool {
     named.contains(key)
 }
 
-/// Whether the row `seat` seats `key` in the room as a machine's: read over that row and the rows of
-/// the seat law behind it, and beside them what the room's own reading has beside a row's past. That
-/// is what the key says of itself, for an admission that names none of it, and the lists by which a
-/// second device votes for its person.
-async fn seats_a_machine<D>(dir: &D, gid: &RowId, at: &RowId, key: &Key) -> Result<bool, AskError>
+/// The place that one row gives a key ([`place_given_by`]).
+enum Given {
+    /// A machine's.
+    AMachines,
+    /// Not a machine's, by a word of the key's own: no later word changes that.
+    APersons,
+    /// Not a machine's, and nothing that the key says of itself is held: a word that comes can make
+    /// it one, where the row names none (`Place::is_an_agents`).
+    NoWordYet,
+    /// The row counts for nothing here yet.
+    NotDecided,
+}
+
+/// The place that the row `at` gives `key` in the room: read over that row and the rows of the seat
+/// law behind it, and beside them what the room's own reading has beside a row's past. That is what
+/// the key says of itself, for an admission that names none of it, and the lists by which a second
+/// device votes for its person.
+async fn place_given_by<D>(
+    dir: &D,
+    founding: &PRow,
+    at: &RowId,
+    key: &Key,
+) -> Result<Given, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let behind = rows::select(dir, &RowSelector::Past(vec![*at])).await?;
-    if behind.len() > MOST {
-        return Ok(false);
+    let Some(mut ids) = of_the_seat_law(dir, vec![*at]).await? else {
+        return Ok(Given::NotDecided);
+    };
+    let there = rows::RowSet::gather(dir, &ids.iter().copied().collect::<Vec<_>>()).await?;
+    let mut keys = BTreeSet::from([key.clone()]);
+    for r in there.rows.values() {
+        keys_of_row(r, &mut keys);
+        // whoever signs with a second device alone is named by no key of these rows
+        keys.extend(r.voices.iter().map(|v| v.iss.clone()));
     }
-    let behind: Vec<RowId> = behind.into_iter().collect();
-    let heads = dir.edition2_row_heads(&behind).await?;
-    // one that is not held leaves out what stands on it, whatever it is
-    let of_the_lane = |i: &RowId| heads.get(i).is_none_or(|h| is_seat_family(&h.family));
-    let mut lane: BTreeSet<RowId> = behind.iter().copied().filter(of_the_lane).collect();
-    let there = rows::RowSet::gather(dir, &lane.iter().copied().collect::<Vec<_>>()).await?;
-    let signers = there.rows.values().flat_map(|r| {
-        let voices = r.voices.iter().map(|v| v.key.clone());
-        voices.chain([r.signer.clone()])
-    });
-    for k in signers.chain([key.clone()]).collect::<BTreeSet<Key>>() {
-        lane.extend(rows::select(dir, &RowSelector::LaneRows(k)).await?);
-    }
-    let mut set = rows::RowSet::gather(dir, &lane.into_iter().collect::<Vec<_>>()).await?;
+    let keys: Vec<Key> = keys.into_iter().collect();
+    let mut lists = rows::key_lane(dir, &keys).await?;
+    // a change of a list stands by the answers to it and by its landing, and those lie below it
+    let steps = BTreeSet::from([family_id(P_WINDOW), family_id(P_OBJECTION)]);
+    lists.extend(rows::over_in(dir, &lists, &steps).await?);
+    let roots: BTreeSet<RowId> = ids.iter().chain(&lists).copied().collect();
+    let Some(lists) = of_the_seat_law(dir, lists.into_iter().collect()).await? else {
+        return Ok(Given::NotDecided);
+    };
+    ids.extend(lists);
+    let mut set = rows::RowSet::gather(dir, &ids.into_iter().collect::<Vec<_>>()).await?;
+    // none of these holds up a list, as in the room's own reading
+    strip_build_cites(&mut set, &roots);
+    trusted_names::strip(&mut set);
+    trusted_names::leave_out_cited_only(&mut set, &roots, &BTreeSet::from([*at]));
     let law = law()?;
-    let mut founding = set.rows.iter().filter(|(_, r)| {
-        fam(r, P_ROSTER) && text_member(r, "group").and_then(|g| group_id_bytes(&g)) == Some(*gid)
-    });
-    let here = founding
-        .next()
-        .map_or_else(|| (*gid, None), |(i, r)| (*i, Some(r)));
-    let mut here = RoomNames::of_founding(&here.0, here.1);
+    let mut here = RoomNames::of_founding(&founding.id, Some(founding));
     here.persons = say_they_are_persons(&set.rows);
     // as a room's reading does: a signed object that a row names is no row, and is read elsewhere
     let objects = std::mem::take(&mut set.objects);
@@ -221,13 +248,34 @@ where
     }
     prune_stalled(&mut set, false);
     let (rows, _) = present_all(&set.rows, law, &BTreeSet::new(), &here)?;
+    let of_a_person = here.persons.contains(key);
     Ok(with_concluded(&rows, law, |c, spec| {
+        if !c.concluded_id(at) {
+            return Given::NotDecided;
+        }
         let there: Vec<&PRow> = c.cs().iter().map(|&i| c.g.row(i)).collect();
-        let founding = there.iter().copied();
-        let founding = founding.filter(|r| founding_candidate(r, gid));
-        match seat::group_of(founding, gid) {
-            Ok(Some(room)) => seat::machine_seated_in(&there, law, spec, &room, key),
-            _ => false,
+        let room = Obj::Row(founding.id);
+        if seat::machine_seated_in(&there, law, spec, &room, key) {
+            Given::AMachines
+        } else if of_a_person {
+            Given::APersons
+        } else {
+            Given::NoWordYet
         }
     }))
+}
+
+/// Of the rows behind `ids` those of the seat law's families, and those that are not held: they
+/// leave out what stands on them, whatever they are. `None` for more than [`MOST`].
+async fn of_the_seat_law<D>(dir: &D, ids: Vec<RowId>) -> Result<Option<BTreeSet<RowId>>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let of_it = |r: &PRow| is_seat_family(&r.family);
+    let Some(behind) = behind(dir, &ids, &Walk::all(MOST), of_it).await? else {
+        return Ok(None);
+    };
+    let held = behind.rows.iter().chain(&behind.gone);
+    let of_it = held.filter(|(_, of_it)| **of_it).map(|(i, _)| *i);
+    Ok(Some(of_it.chain(behind.lacks.iter().copied()).collect()))
 }

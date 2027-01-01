@@ -37,9 +37,9 @@ use ciris_persist::ask::produce::{
 };
 use ciris_persist::ask::rows::{decode_statement, load_row, Loaded};
 use ciris_persist::ask::seats::{
-    a_machines_first_records, concluded_room, device_removal_next, device_removal_next_citing,
-    devices_of, group_id32, node_member, own_first_records, person_of_key, roster_heads,
-    row_concluded, voice_to_name, NodeStanding, Reader, RemovalStep,
+    a_machines_first_records, concluded_room, counted_cites, device_removal_next,
+    device_removal_next_citing, devices_of, group_id32, node_member, own_first_records,
+    person_of_key, roster_heads, row_concluded, voice_to_name, NodeStanding, Reader, RemovalStep,
 };
 use ciris_persist::ask::withdrawals::withdrawn_held;
 use ciris_persist::federation::edition2::emit::{family_of_statement, key_record_draft, Draft};
@@ -1553,8 +1553,13 @@ async fn a_person_leaves_at_every_node(dsn: &str) {
                 put(&there, &st.bytes).await;
             }
         }
-        put(&here, &bye).await;
+        let left = put(&here, &bye).await;
         put(&there, &bye).await;
+        // what names it is told to wait for the list where that is so
+        let names = counted_cites(here.federation_directory().as_ref(), &gid, &[head]).await;
+        let names = names.expect("what a counted row names");
+        assert_eq!(names.cites, [left], "{what}");
+        assert_eq!(!names.on_a_list.is_empty(), waits, "{what}");
         let (here, at_q) = (here.federation_directory(), there.federation_directory());
         let stays = async || {
             let room = concluded_room(at_q.as_ref(), &gid).await.expect("the room");
