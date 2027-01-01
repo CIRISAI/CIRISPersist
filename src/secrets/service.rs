@@ -90,6 +90,12 @@ pub trait SecretsService: Send + Sync {
 
     /// Audited delete. Returns `true` if the secret existed,
     /// `false` if it was already absent.
+    ///
+    /// **The access log keeps what callers said of it**: its uuid, and in `purpose` the name that was given to
+    /// [`store_secret`](Self::store_secret) or [`retrieve_secret`](Self::retrieve_secret) and the purpose that was given to
+    /// [`recall_secret`](Self::recall_secret). They go when the upkeep drops those lines, which are 30 days old then
+    /// ([`archive_expired`](crate::maintenance::MaintenanceService::archive_expired)). So no secret belongs into a name or a
+    /// purpose.
     fn forget_secret(
         &self,
         uuid: &str,

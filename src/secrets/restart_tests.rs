@@ -211,9 +211,7 @@ mod ceg {
     #[tokio::test]
     async fn a_store_through_restarts_ceg() {
         let store = CegBackend::open_in_memory().await.expect("a store");
-        // Not asked here: the first content master of this store does not ask yet whether the secrets have a sealed key
-        // (`own_keys.rs`, `fresh_master`), and makes another seed where theirs is gone.
-        super::a_store_through_restarts(&store, || async { "software".to_owned() }).await;
+        super::a_store_through_restarts(&store, || content(&store)).await;
     }
 
     #[tokio::test]

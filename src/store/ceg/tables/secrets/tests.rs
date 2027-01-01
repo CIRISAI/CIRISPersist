@@ -723,3 +723,83 @@ async fn a_cut_leaves_every_secret_readable() {
     assert!(gone.expect("forgotten"));
     assert_eq!(cut.texts, set_of(&["one", "two"]));
 }
+
+/// Looks of every age, in both forms of a time, one without a time, and more of them than go in one commit: the same go as on
+/// SQLite, and the next number is the same, also when the newest are gone.
+#[tokio::test]
+async fn old_looks_go_as_on_sqlite_and_their_numbers_never_come_again() {
+    use crate::maintenance::sqlite::SqliteMaintenanceBackend;
+    use crate::maintenance::{ArchiveWindow, MaintenanceService as _};
+    let (store, secrets) = sqlite().await;
+    let theirs = SqliteMaintenanceBackend::new(store.conn_handle());
+    let day = |days: i64, minutes: i64| {
+        now() - chrono::Duration::days(days) + chrono::Duration::minutes(minutes)
+    };
+    let mut times = vec!["no time".to_owned()];
+    for at in [day(400, 0), day(30, -5), day(30, 5), day(29, 0), day(0, 0)] {
+        times.extend([filled_in(at), fmt_datetime(at)]);
+    }
+    times.extend((0..AT_ONCE as i64 + 50).map(|n| filled_in(day(90, n))));
+    // the clock was set back: the highest number has an old time
+    times.push(filled_in(day(60, 0)));
+    for at in &times {
+        let conn = store.conn_handle();
+        let sql = "INSERT INTO cirislens_secrets_access_log (accessor, operation, success, created_at) VALUES ('me', 'store', 1, ?1)";
+        conn.lock().execute(sql, [at]).expect("a look");
+    }
+    let ceg = CegBackend::open_in_memory().await.expect("a store");
+    put(&ceg, &LOOKS, rows_of(&store, &LOOKS)).await;
+    let nobody = Uuid::new_v4().to_string();
+    let highest = times.len() as i64;
+    let steps = [
+        (ArchiveWindow::SubstrateDefault, 4 + AT_ONCE + 50 + 1),
+        (ArchiveWindow::SubstrateDefault, 0),
+        // of the first ones those with a time, and what was noted since
+        (ArchiveWindow::Custom { seconds: 0 }, 6 + 2),
+        (ArchiveWindow::Custom { seconds: 0 }, 1),
+    ];
+    for (n, (window, go)) in steps.into_iter().enumerate() {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let old = theirs.archive_expired(window).await.expect("the upkeep");
+        let new = ceg.archive_expired(window).await.expect("the upkeep");
+        let name = "secrets_access_log";
+        assert_eq!((old.per_module[name], new.per_module[name]), (go, go));
+        assert!(!secrets.forget_secret(&nobody, me()).await.expect("none"));
+        assert!(!ceg.forget_secret(&nobody, me()).await.expect("none"));
+        let ids = |rows: Vec<Row>| -> Vec<i64> {
+            let ids = rows.iter().map(|row| row.int("log_id").expect("a number"));
+            ids.collect()
+        };
+        let (wanted, is) = (ids(rows_of(&store, &LOOKS)), ids(held(&ceg, &LOOKS).await));
+        assert_eq!(is, wanted);
+        assert_eq!(is.last(), Some(&(highest + 1 + n as i64)));
+    }
+}
+
+/// The content master was lost with other facts, and the seed is missing. New content keys are ordered, and no second seed is made,
+/// for the secrets are under the one that is missing. With it they open again.
+#[tokio::test]
+async fn an_order_of_content_keys_makes_no_second_seed() {
+    use crate::federation::{BlobError, BlobStorage as _};
+    let _one = ONE.lock().await;
+    let platform = Platform::new();
+    let folder = tempfile::tempdir().expect("a folder");
+    let ceg = CegBackend::open(folder.path()).await.expect("a store");
+    let sealed = ceg.migrate_to_hardware_key(me()).await.expect("sealed");
+    let stored = ceg.store_secret("a".into(), "one".into(), me()).await;
+    stored.expect("stored");
+    drop(ceg);
+    crate::store::ceg::lost::say(folder.path()).expect("written");
+    let seed = platform.loses_the_seed();
+    software_keys_remove(key_ref_of(&sealed));
+    let ceg = CegBackend::open_anew(folder.path()).await.expect("a store");
+    let master = ceg.load_or_init_content_master_row().await;
+    assert!(matches!(master, Err(BlobError::ContentKeyMissing(_))));
+    assert_eq!(ceg.make_new_content_keys().await.expect("made").len(), 2);
+    let master = ceg.load_or_init_content_master_row().await;
+    assert_eq!(master.expect("the master").key_kind, "software");
+    assert_eq!((platform.made(), platform.0.exists(SEED)), (1, false));
+    platform.0.store(SEED, &seed).expect("the seed is back");
+    let read = ceg.retrieve_secret("a", me()).await.expect("read");
+    assert_eq!(read.as_deref(), Some("one"));
+}

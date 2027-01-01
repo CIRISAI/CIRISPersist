@@ -11,6 +11,8 @@
 //!   also where the disk takes no write.
 //! - The record of a master key that is damaged or may be lost is never "there is none", for a host begins anew then.
 //! - No text of a secret, no name and no uuid is in a key, a log line or an error.
+//! - What was forgotten is gone from every file, but for what was noted of it: a name that a caller gave stays until the upkeep
+//!   drops that look ([`drop_old_looks`]), 30 days later. The number of a look is never given twice.
 //!
 //! **Times are compared as SQLite compares them, which is as texts.** What the table fills in is `2027-01-01 12:00:00.000`,
 //! and what a filter brings has a `T` between the date and the time. So of one day each secret is before each time that is
@@ -37,7 +39,7 @@ use crate::secrets::types::{
     SecretRecallResult, SecretReference, SecretsListFilter, SecretsServiceStats,
 };
 use crate::secrets::{hardware, SecretsError, SecretsService};
-use crate::store::ceg::blobs::facts::{get, under, Batch};
+use crate::store::ceg::blobs::facts::{get, number, or_passed_over, under, Batch};
 use crate::store::ceg::lost::Absence;
 use crate::store::ceg::{disk_takes_none, spaces, CegBackend, CegStore, Failed};
 use crate::ClaimResult;
@@ -95,6 +97,10 @@ pub(crate) const LOOKS: Table = Table {
             let at = up(in_order(text_of(row, "created_at")).unwrap_or(0));
             places.push([&[MATCHES][..], &at].concat());
         }
+        // what has no time never gets old
+        if let Some(at) = in_order(text_of(row, "created_at")) {
+            places.push([&[BY_TIME][..], &up(at)].concat());
+        }
         places
     },
 };
@@ -102,6 +108,11 @@ const ALL_LOOKS: u8 = 0;
 const AT_SECRET: u8 = 1;
 /// What the statistics count, the oldest first.
 const MATCHES: u8 = 2;
+/// The oldest first. What is old goes by this list ([`drop_old_looks`]).
+const BY_TIME: u8 = 3;
+/// No list: one fact with a value, the highest number that was given. It is written when looks are dropped, for until then the
+/// highest one that is there says it.
+const HIGHEST: u8 = 4;
 
 /// The master keys: of which kind each is, and since when and until when it was the active one. The key itself is in no record.
 pub(crate) const KEYS: Table = Table {
@@ -134,10 +145,11 @@ fn text_is(row: &Row, column: &str, want: &str) -> bool {
     row.text_opt(column).is_ok_and(|is| is == Some(want))
 }
 
+const DAY: i64 = 86_400_000_000;
+
 /// A number for a time in a row that is in the order of the texts: the day, then whether there is a `T`, then the time of day.
 /// `None` for what is no time or has no year of four digits.
 fn in_order(text: &str) -> Option<i64> {
-    const DAY: i64 = 86_400_000_000;
     let year = text.as_bytes().get(..4)?;
     if !year.iter().all(u8::is_ascii_digit) {
         return None;
@@ -145,6 +157,11 @@ fn in_order(text: &str) -> Option<i64> {
     let at = parse_datetime(text).ok()?.timestamp_micros();
     let (day, time) = (at.div_euclid(DAY), at.rem_euclid(DAY));
     Some((2 * day + i64::from(text.contains('T'))) * DAY + time)
+}
+
+/// The microseconds of the time that has this number.
+fn moment_of(in_order: i64) -> i64 {
+    in_order.div_euclid(2 * DAY) * DAY + in_order.rem_euclid(DAY)
 }
 
 /// A time as the tables of SQLite fill it in.
@@ -214,6 +231,53 @@ fn look(row: &Row) -> Done<AccessLogEntry> {
     })
 }
 
+/// The number of the next look. One that was given is never given again, also where the look that had it was dropped. Only where the
+/// record of the highest one is damaged and every look is gone too it begins anew.
+fn next_look(store: &CegStore) -> Kept<i64> {
+    let highest = or_passed_over(store.fact(LOOKS.lists, &[HIGHEST]))?;
+    let highest = highest.and_then(|n| Some(i64::from_be_bytes(n.try_into().ok()?)));
+    Ok(LOOKS
+        .next_number(store)?
+        .max(highest.unwrap_or(0).saturating_add(1)))
+}
+
+/// So many looks are dropped in one commit at the most.
+const AT_ONCE: usize = 1000;
+
+/// Under the lock: drop what was noted before this time, as SQLite's upkeep does, the oldest first. How many went, and whether there
+/// can be more. **What a look said of a secret that was forgotten goes with it.**
+pub(in crate::store::ceg) fn drop_old_looks(
+    store: &CegStore,
+    before: DateTime<Utc>,
+) -> Kept<(usize, bool)> {
+    // SQLite compares whole milliseconds
+    let before = before.timestamp_millis();
+    let last_day = before.div_euclid(DAY / 1000);
+    let mut old = vec![];
+    walk(store, LOOKS.lists, &[BY_TIME], &[BY_TIME], &mut |place| {
+        // the time is in the place, so a damaged one goes too
+        let at = place.get(1..9).and_then(|at| at.try_into().ok());
+        let at = moment_of(at.map_or(i64::MAX, i64::from_be_bytes));
+        if at.div_euclid(1000) < before {
+            old.push(place[9..].to_vec());
+        }
+        // of one day those with a `T` are behind all others, so the whole day is looked at
+        Ok(at.div_euclid(DAY) <= last_day && old.len() < AT_ONCE)
+    })?;
+    if old.is_empty() {
+        return Ok((0, false));
+    }
+    let mut batch = Batch::default();
+    let highest = next_look(store)? - 1;
+    batch.put(LOOKS.lists, vec![HIGHEST], number(highest).to_vec());
+    let mut gone = 0;
+    for key in &old {
+        gone += usize::from(LOOKS.delete(store, &mut batch, key)?);
+    }
+    batch.write(store)?;
+    Ok((gone, old.len() == AT_ONCE))
+}
+
 /// Write down who did what, with the next number.
 fn note(
     store: &CegStore,
@@ -223,7 +287,7 @@ fn note(
     error: Option<&str>,
 ) -> Kept<()> {
     let mut row = Row::default();
-    row.set("log_id", LOOKS.next_number(store)?)
+    row.set("log_id", next_look(store)?)
         .set("secret_uuid", did.secret_uuid.map(|u| u.to_string()))
         .set("accessor", did.accessor.as_str())
         .set("operation", access_op_str(did.operation))
@@ -770,8 +834,9 @@ impl SecretsService for CegBackend {
                     Some(place) => SECRETS.get(store, &place[place.len() - 32..])?,
                     None => None,
                 };
+                // also where one is found: a newer one of this name may be lost
+                absence.may_lack("retrieve_secret");
                 let Some(row) = row else {
-                    absence.may_lack("retrieve_secret");
                     return Ok(None);
                 };
                 let uuid = row.text("secret_uuid")?.to_owned();
@@ -908,6 +973,7 @@ impl SecretsService for CegBackend {
     async fn forget_secret(&self, uuid: &str, accessor: String) -> Result<bool, SecretsError> {
         let uuid = Uuid::parse_str(uuid)
             .map_err(|e| SecretsError::InvalidArgument(format!("uuid parse: {e}")))?;
+        let absence = self.absence();
         self.statements("forget_secret", move |s| {
             let (store, _alone) = (s.store, s.lock());
             let mut batch = Batch::default();
@@ -916,7 +982,10 @@ impl SecretsService for CegBackend {
             note(store, &mut batch, &did, was_there, None)?;
             match was_there {
                 true => batch.write(store)?,
-                false => write_a_look(store, batch)?,
+                false => {
+                    write_a_look(store, batch)?;
+                    absence.may_lack("forget_secret");
+                }
             }
             Ok(was_there)
         })

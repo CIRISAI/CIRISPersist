@@ -451,11 +451,71 @@ async fn what_was_forgotten_is_in_no_file() {
     assert!(left.is_empty(), "{} are left after a close", left.len());
 }
 
+/// What callers said of a secret stays behind a forget, as on SQLite, and goes with the looks that the upkeep drops. Then it is in
+/// no file, and the numbers of the looks go on behind those that are gone.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_goes_with_the_looks_that_have_it() {
+    use ciris_persist::maintenance::{ArchiveWindow, MaintenanceService as _};
+    let folder = tempfile::tempdir().expect("a folder");
+    let address = format!("ceg://{}/store", folder.path().display());
+    let engine = open(&address).await;
+    let BackendDispatch::Ceg(s) = engine.backend() else {
+        panic!("the new store");
+    };
+    s.rotate_master_key(None, me()).await.expect("a key");
+    let words = ["NAME-OF-IT", "PURPOSE-OF-IT"];
+    let stored = s.store_secret(words[0].into(), "one".into(), me()).await;
+    stored.expect("stored");
+    let all = s.list_stored_secrets(9, Default::default()).await;
+    let id = all.expect("a list")[0].uuid.clone();
+    let recalled = s.recall_secret(&id, words[1].into(), me(), true).await;
+    recalled.expect("recalled");
+    assert!(s.forget_secret(&id, me()).await.expect("forgotten"));
+    let marks: Vec<Vec<u8>> = words.iter().map(|w| w.as_bytes().to_vec()).collect();
+    let left = || on_disk::found_on_disk(folder.path(), &marks).len();
+    assert_eq!(left(), 2, "the log keeps both");
+    let looks = s.get_access_logs(None, 99).await.expect("the looks");
+    let highest = looks[0].log_id;
+    assert_eq!(looks.len() as i64, highest);
+
+    // none is 30 days old
+    let kept = s.archive_expired(ArchiveWindow::SubstrateDefault).await;
+    assert_eq!(kept.expect("the upkeep").total_removed, 0);
+    assert_eq!(left(), 2);
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let all = ArchiveWindow::Custom { seconds: 0 };
+    let gone = s.archive_expired(all).await.expect("the upkeep");
+    assert_eq!(gone.per_module["secrets_access_log"], looks.len());
+    assert!(s.get_access_logs(None, 99).await.expect("none").is_empty());
+    assert_eq!(left(), 0, "nothing of it is in a file");
+
+    // no number comes again, also not in a store that was closed, and not when the looks are dropped once more
+    drop(engine);
+    let engine = open(&address).await;
+    let BackendDispatch::Ceg(s) = engine.backend() else {
+        panic!("the new store");
+    };
+    for n in 1..4 {
+        assert!(!s.forget_secret(&id, me()).await.expect("none"));
+        let looks = s.get_access_logs(None, 99).await.expect("the looks");
+        assert_eq!((looks.len(), looks[0].log_id), (1, highest + n));
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let gone = s.archive_expired(all).await.expect("the upkeep");
+        assert_eq!(gone.total_removed, 1);
+    }
+    drop(engine);
+    drop(open(&address).await);
+    assert_eq!(left(), 0, "nor behind a close");
+}
+
 /// The same calls by chance on both stores.
 #[cfg(feature = "ceg-under-test")]
 mod by_chance {
     use super::*;
     use chrono::{DateTime, Duration, Utc};
+    use ciris_persist::maintenance::sqlite::SqliteMaintenanceBackend;
+    use ciris_persist::maintenance::{ArchiveWindow, MaintenanceService as _};
     use ciris_persist::store::ceg::{shifted, CegBackend};
     use ciris_persist::store::sqlite::SqliteBackend;
     use ciris_persist::store::Backend as _;
@@ -809,6 +869,7 @@ mod by_chance {
         const STEPS: usize = 1_500;
         let sqlite = SqliteBackend::open_in_memory().await.expect("a store");
         sqlite.run_migrations().await.expect("migrated");
+        let their_upkeep = SqliteMaintenanceBackend::new(sqlite.conn_handle());
         let sqlite = SqliteSecretsBackend::new(sqlite.conn_handle());
         let ceg = CegBackend::open_in_memory().await.expect("a store");
         let (mut theirs, mut ours) = (Side::new(&sqlite), Side::new(&ceg));
@@ -828,6 +889,18 @@ mod by_chance {
             let (wanted, is) = (theirs.holds().await, ours.holds().await);
             assert_eq!(is, wanted, "seed {seed}, behind step {n}: {step:?}");
             held = ours.all().await.len();
+            if n % 97 == 96 {
+                // every look goes on both, and the numbers go on
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                let all = ArchiveWindow::Custom { seconds: 0 };
+                let wanted = their_upkeep.archive_expired(all).await.expect("the upkeep");
+                let is = ceg.archive_expired(all).await.expect("the upkeep");
+                let looks = "secrets_access_log";
+                assert_eq!(is.per_module[looks], wanted.per_module[looks]);
+                assert!(is.per_module[looks] > 0);
+                let (wanted, is) = (theirs.holds().await, ours.holds().await);
+                assert_eq!(is, wanted, "seed {seed}, behind the upkeep at {n}");
+            }
             most = most.max(held);
             let name = format!("{step:?}");
             let name = name.split(['(', ' ']).next().unwrap_or_default();

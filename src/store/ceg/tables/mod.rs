@@ -33,7 +33,7 @@ mod correlations;
 #[cfg(feature = "cirislens_deferral_reports")]
 mod deferrals;
 #[cfg(feature = "secrets")]
-mod secrets;
+pub(super) mod secrets;
 #[cfg(feature = "cirislens_tasks")]
 mod tasks;
 #[cfg(feature = "cirislens_thoughts")]

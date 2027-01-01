@@ -184,6 +184,15 @@ impl Upkeep {
     }
 }
 
+/// The kinds that [`CegBackend::archive_expired`] looks at, none of them gone.
+fn nothing_archived() -> std::collections::HashMap<String, usize> {
+    let mut kinds = std::collections::HashMap::from([("federation_keys_expired".to_owned(), 0)]);
+    if cfg!(feature = "secrets") {
+        kinds.insert("secrets_access_log".to_owned(), 0);
+    }
+    kinds
+}
+
 impl CegBackend {
     async fn give_back_room(&self, all: bool) -> Result<VacuumReport, Error> {
         let started = crate::host::clock::monotonic_now();
@@ -213,19 +222,41 @@ impl CegBackend {
         self.give_back_room(true).await
     }
 
-    /// As SQLite: a key that ended 180 days ago or earlier is no longer known by its line in the read model. Its signed record stays. The
-    /// other three kinds, telemetry, incidents and the access log of secrets, this store does not keep, so they are not in the report.
+    /// As SQLite: a key that ended 180 days ago or earlier is no longer known by its line in the read model. Its signed record stays. Who
+    /// looked at a secret is forgotten after 30 days, and with it the name that the caller gave. A time that is asked for counts for both. The
+    /// other two kinds, telemetry and incidents, this store does not keep, so they are not in the report.
     pub(crate) async fn archive_expired(
         &self,
         window: ArchiveWindow,
     ) -> Result<ArchiveReport, Error> {
-        let seconds = match window {
-            ArchiveWindow::SubstrateDefault => 180 * 86_400,
-            ArchiveWindow::Custom { seconds } => i64::try_from(seconds).unwrap_or(i64::MAX),
+        let now = crate::host::clock::now();
+        let before = |days: i64| {
+            let seconds = match window {
+                ArchiveWindow::SubstrateDefault => days * 86_400,
+                ArchiveWindow::Custom { seconds } => i64::try_from(seconds).unwrap_or(i64::MAX),
+            };
+            chrono::Duration::try_seconds(seconds).and_then(|d| now.checked_sub_signed(d))
         };
-        let before = chrono::Duration::try_seconds(seconds)
-            .and_then(|d| crate::host::clock::now().checked_sub_signed(d));
-        let gone = match before {
+        #[cfg_attr(not(feature = "secrets"), allow(unused_mut))]
+        let mut per_module = nothing_archived();
+        #[cfg(feature = "secrets")]
+        if let Some(before) = before(30) {
+            let mut looks = 0;
+            loop {
+                let work = move |s: super::held::Statements| {
+                    let (store, _alone) = (s.store, s.lock());
+                    let dropped = super::tables::secrets::drop_old_looks(store, before)?;
+                    Ok::<_, Failed<Error>>(dropped)
+                };
+                let (gone, more) = self.statements("archive_expired", work).await?;
+                looks += gone;
+                if !more {
+                    break;
+                }
+            }
+            per_module.insert("secrets_access_log".to_owned(), looks);
+        }
+        let gone = match before(180) {
             Some(before) => {
                 let work = move |s: super::held::Statements| {
                     Ok::<_, Failed<Error>>(super::keys::delete_expired(&s, before)?)
@@ -234,9 +265,10 @@ impl CegBackend {
             }
             None => 0,
         };
+        per_module.insert("federation_keys_expired".to_owned(), gone);
         Ok(ArchiveReport {
-            per_module: [("federation_keys_expired".to_owned(), gone)].into(),
-            total_removed: gone,
+            total_removed: per_module.values().sum(),
+            per_module,
         })
     }
 
@@ -249,7 +281,7 @@ impl CegBackend {
         let archive = match archive {
             Err(Error::Backend(why)) if why.contains(&StoreError::Full.to_string()) => {
                 ArchiveReport {
-                    per_module: [("federation_keys_expired".to_owned(), 0)].into(),
+                    per_module: nothing_archived(),
                     total_removed: 0,
                 }
             }
