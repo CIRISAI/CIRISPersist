@@ -498,7 +498,7 @@ impl World {
         let d = propose_member(&by.pen, &joiner.pen.iss, &proposal).expect("a proposal");
         let proposal = self.put(&sign(by, &d).await, "a proposal").await;
         let (group, to) = (&self.group, &proposal.0);
-        let d = accept_invitation(&joiner.pen, kind, group, to, None, &voice, at + 10);
+        let d = accept_invitation(&joiner.pen, kind, group, to, None, &voice, &[], at + 10);
         let accepted = sign(joiner, &d.expect("an acceptance")).await;
         let accepted = self.put(&accepted, "an acceptance").await;
         let further: Vec<[u8; 32]> = heads[1..].iter().map(|h| h.0).collect();
@@ -724,15 +724,20 @@ pub async fn two_scope_delegation(w: &World, who: &Person) -> Vec<u8> {
 /// receipt over several acts): the members of a single-act receipt, the acts
 /// under `refs.also.ack`.
 pub async fn ack_over(w: &World, who: &Person, acts: &[[u8; 32]]) -> Vec<u8> {
+    ack_as(w, who, who, acts, T0).await
+}
+
+/// The same by the key of `who` in the name of `whom`, at `at`.
+pub async fn ack_as(w: &World, who: &Person, whom: &Person, acts: &[[u8; 32]], at: u64) -> Vec<u8> {
     use ciris_persist::federation::edition2::emit::family_of_dimension;
     use ciris_verify_core::edition2::row_ref;
     let dimension = "act:ack:v1";
     let mut set: Vec<Value> = acts.iter().map(row_ref).collect();
     set.sort_by_key(cde::encode);
     let members = vec![
-        (t("author"), t(&who.pen.iss)),
+        (t("author"), t(&whom.pen.iss)),
         (t("dimension"), t(dimension)),
-        (t("asserted_at"), Value::Uint(T0)),
+        (t("asserted_at"), Value::Uint(at)),
         (t("cohort_scope"), t("community")),
         (t("community_id"), t(&w.group)),
         (
@@ -745,8 +750,8 @@ pub async fn ack_over(w: &World, who: &Person, acts: &[[u8; 32]]) -> Vec<u8> {
     ];
     let d = draft_row(
         &who.pen.kid,
-        &who.pen.iss,
-        &who.pen.iss,
+        &whom.pen.iss,
+        &whom.pen.iss,
         "scores",
         &family_of_dimension(dimension).expect("family"),
         &sorted_map(members),

@@ -162,6 +162,7 @@ impl Room {
             &prop.0,
             None,
             &RoomVoice::Private(&m.record.0),
+            &[],
             at + 10,
         )
         .expect("acceptance");

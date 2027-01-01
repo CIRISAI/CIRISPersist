@@ -1858,6 +1858,7 @@ async fn epoch_private(dsn: &str) {
         &prop_row.0,
         None,
         &RoomVoice::Private(&head_b.0),
+        &[],
         1_300,
     )
     .expect("acceptance");

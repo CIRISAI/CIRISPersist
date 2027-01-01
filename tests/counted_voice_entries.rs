@@ -29,7 +29,7 @@ use ciris_persist::ask::produce::{
     KeyRecord, Occurrence, OccurrenceKind, Pen, Proposal, RecordChange, ResignRefs, RoomKeyFacts,
     RoomVoice, RosterMember, VoiceEntries,
 };
-use ciris_persist::ask::rows::{decode_statement, load_row, Loaded};
+use ciris_persist::ask::rows::{decode_statement, load_row, past_of, Loaded};
 use ciris_persist::ask::seats::room_content::{room_out, rooms_out};
 use ciris_persist::ask::seats::{
     concluded_room, counted_cites, group_id32, group_text, keeps_cites, node_member, pending_of,
@@ -147,6 +147,19 @@ async fn add_key(
     rec: &RowId,
     at: u64,
 ) -> (Vec<Vec<u8>>, RowId) {
+    add_key_citing(b, others, dev, group, head, &[rec.0], at).await
+}
+
+/// The same, naming these rows.
+async fn add_key_citing(
+    b: &Person,
+    others: &[&Person],
+    dev: &Person,
+    group: &str,
+    head: &RowId,
+    cites: &[[u8; 32]],
+    at: u64,
+) -> (Vec<Vec<u8>>, RowId) {
     let occ = occurrence(
         &b.pen,
         &Occurrence {
@@ -164,7 +177,7 @@ async fn add_key(
             dial_hints: &[],
             head: &head.0,
             further_heads: &[],
-            cites: &[rec.0],
+            cites,
             room_binding_xwing_pubkey: None,
             for_key_id: None,
             at: BindingScope::Community(group),
@@ -314,6 +327,7 @@ async fn room(dsn: &str, devices: usize) -> Room {
             &prop_row.0,
             None,
             &RoomVoice::Private(&head_x.0),
+            &[],
             at + 10,
         )
         .expect("acceptance");
@@ -1722,6 +1736,195 @@ async fn one_who_was_put_out_stops_no_content(dsn: &str) {
 }
 
 /// A message in the room by a key of B's voice.
+/// **What a member's key says of itself later takes no vote back** (CIRISConstitution#335; Kernel
+/// 0.18.0). B was let in by a row that has B's own record in its past, and voted for D and for E.
+/// Then B's key signs that it is an agent's, or a node's: dated after all of it, or before B was let
+/// in, which the door takes. Everybody stays, and the room's next key goes to all of them.
+async fn a_members_later_word(dsn: &str) {
+    let w = room(dsn, 0).await;
+    for (dated, what) in [
+        (3_500, "agent"),
+        (1_221, "agent"),
+        (1_219, "agent"),
+        (1_150, "agent"),
+        (1_150, "node"),
+    ] {
+        let there = person(dsn).await;
+        let store = &there.engine;
+        put_all(store, &w.base, "the room").await;
+        let before = roster_of(store, &w.group).await.expect("the roster");
+        assert_eq!(before.len(), 5);
+        let until = Some(dated + 300 * 86_400_000);
+        let record = key_record_draft(&w.b.key, &[what], dated, until, None);
+        let word = sign(&w.b, &record.expect("a record")).await;
+        put(store, &word, "the door takes it").await;
+        let after = roster_of(store, &w.group).await.expect("the roster");
+        assert_eq!(after, before, "{what}, dated {dated}");
+        let gid = group_id32(&w.group).expect("a group");
+        let dir = store.federation_directory();
+        let keys = ciris_persist::ask::seats::wrap_set(dir.as_ref(), &gid).await;
+        let keys: BTreeSet<String> = keys.expect("the next key").into_iter().collect();
+        assert_eq!(keys, before, "{what}, dated {dated}");
+    }
+}
+
+/// The same of a further key of B's: it voted D out with two others, and D stays out whatever that
+/// key says of itself afterwards, whether or not B has taken it off the list meanwhile.
+async fn a_further_keys_later_word(dsn: &str) {
+    for what in ["agent", "node"] {
+        for taken_off in [true, false] {
+            let s = WithB::new(dsn).await;
+            let (w, store) = (&s.w, s.store());
+            let agrees = further_voice(&w.widenings[2], &w.c.pen).expect("voice");
+            put(store, &sign(&w.c, &agrees).await, "C agrees to D").await;
+            let cites = w.cites(store).await;
+            let (removal, voices) = w.removal(VoiceEntries::Cite(&cites), &w.b2).await;
+            put(store, &removal, "A").await;
+            put(store, &voices[0], "C").await;
+            let b2 = further_voice(&removal, &as_b(w, &w.b2)).expect("voice");
+            put(store, &sign(&w.b2, &b2).await, "B, by the second key").await;
+            let out = w.expected_after_removal();
+            assert_eq!(roster_of(store, &w.group).await.expect("reads"), out);
+            if taken_off {
+                evict_b2(w, store, 6_000).await;
+            }
+            let until = Some(7_000 + 300 * 86_400_000);
+            let record = key_record_draft(&w.b2.key, &[what], 7_000, until, None);
+            let word = sign(&w.b2, &record.expect("a record")).await;
+            put(store, &word, "what the key says of itself").await;
+            let now = roster_of(store, &w.group).await.expect("reads");
+            assert_eq!(now, out, "{what}, taken off {taken_off}");
+        }
+    }
+}
+
+/// **A member is removed by the room's count whatever their key says of itself**, before the removal
+/// or after it: that it is an agent's, or a node's.
+async fn a_word_keeps_nobody_in(dsn: &str) {
+    for (what, dated) in [("agent", 3_500), ("agent", 1_150), ("node", 3_500)] {
+        for before in [true, false] {
+            let w = room(dsn, 0).await;
+            let there = person(dsn).await;
+            let store = &there.engine;
+            put_all(store, &w.base, "the room").await;
+            let until = Some(dated + 300 * 86_400_000);
+            let record = key_record_draft(&w.d.key, &[what], dated, until, None);
+            let word = sign(&w.d, &record.expect("a record")).await;
+            if before {
+                put(store, &word, "what the key says of itself").await;
+            }
+            let cites = w.cites(store).await;
+            let (removal, voices) = w.removal(VoiceEntries::Cite(&cites), &w.b).await;
+            put(store, &removal, "A").await;
+            put_all(store, &voices, "C and B").await;
+            if !before {
+                put(store, &word, "what the key says of itself").await;
+            }
+            let now = roster_of(store, &w.group).await.expect("reads");
+            let out = w.expected_after_removal();
+            assert_eq!(now, out, "{what}, dated {dated}, before {before}");
+        }
+    }
+}
+
+/// **A member who admits their own key as an agent's is removed by the room all the same.** The key
+/// says that it is an agent's, and the member lets it in alone, which never reaches its count. The
+/// row that puts a further key on their list names that admission, and the room's removal names
+/// every voice's newest entry: so it is in the removal's past. What the removal ends is the seat
+/// that they hold, a person's: that of an admitted member, or of a founder.
+async fn an_admission_of_ones_own(dsn: &str) {
+    let kind = GroupKind::Community;
+    for founder in [false, true] {
+        let w = room(dsn, 0).await;
+        let there = person(dsn).await;
+        let store = &there.engine;
+        put_all(store, &w.base, "the room").await;
+        let all = [&w.a, &w.b, &w.c, &w.d, &w.e];
+        let n = if founder { 0 } else { 3 };
+        let who = all[n];
+        let of = decode_statement(&w.base[n]).expect("a person's record").sub;
+        let list = RowId::of_statement(&w.base[5 + n]).expect("their list begins with it");
+        let word = a_machines(store, who, "agent").await;
+        let proposal = Proposal {
+            voice_entries: VoiceEntries::NoneCited,
+            kind,
+            group: &w.group,
+            head: &w.tip.0,
+            role: None,
+            asserted_at_ms: 4_000,
+            expires_at_ms: 9_000_000,
+            voice: RoomVoice::Private(&list.0),
+        };
+        let asks = propose_member(&who.pen, &who.pen.iss, &proposal).expect("a proposal");
+        let asks = put(store, &sign(who, &asks).await, "they propose themselves").await;
+        let voice = RoomVoice::Private(&list.0);
+        let own = [word.0];
+        let accepts =
+            accept_invitation(&who.pen, kind, &w.group, &asks.0, None, &voice, &own, 4_010);
+        let accepts = sign(who, &accepts.expect("an acceptance")).await;
+        let accepts = put(store, &accepts, "they accept").await;
+        let mut change = Change {
+            voice_entries: VoiceEntries::NoneCited,
+            kind,
+            group: &w.group,
+            member: &who.pen.iss,
+            head: &w.tip.0,
+            further_heads: &[],
+            effective_at_ms: 4_020,
+            asserted_at_ms: 4_020,
+            voice,
+        };
+        let lets = counted_widening(&who.pen, &change, &accepts.0, None, 4_020);
+        let lets = sign(who, &lets.expect("a widening")).await;
+        let lets = put(store, &lets, "they let themselves in, alone").await;
+        let further = person(dsn).await;
+        let voice = Some(&*who.pen.iss);
+        let (record, id) = room_key(&further, &w.group, &of, 21, 4_100, voice).await;
+        put(store, &record, "a further key").await;
+        let cites = [id.0, lets.0];
+        let (add, _) = add_key_citing(who, &[], &further, &w.group, &list, &cites, 4_200).await;
+        put_all(store, &add, "on their list").await;
+        assert_eq!(roster_of(store, &w.group).await.expect("reads").len(), 5);
+
+        let others: Vec<&Person> = all
+            .into_iter()
+            .filter(|p| p.pen.iss != who.pen.iss)
+            .collect();
+        let cites = w.cites(store).await;
+        let dir = store.federation_directory();
+        let mut is_named = false;
+        for c in &cites {
+            let past = past_of(dir.as_ref(), &RowId(*c), 4_096)
+                .await
+                .expect("read");
+            is_named |= past.rows.contains_key(&lets);
+        }
+        assert!(is_named, "the removal has it in its past");
+        let first = RowId::of_statement(&w.base[if founder { 6 } else { 5 }]).expect("a list");
+        change = Change {
+            voice_entries: VoiceEntries::Cite(&cites),
+            effective_at_ms: 5_000,
+            asserted_at_ms: 5_000,
+            voice: RoomVoice::Private(&first.0),
+            ..change
+        };
+        let out = counted_removal(&others[0].pen, &change, 5_000, &[], None).expect("a removal");
+        let out = sign(others[0], &out).await;
+        put(store, &out, "the room removes them").await;
+        for v in &others[1..3] {
+            let more = further_voice(&out, &v.pen).expect("voice");
+            put(store, &sign(v, &more).await, "by its count").await;
+        }
+        let stay: BTreeSet<String> = others.iter().map(|p| p.pen.iss.clone()).collect();
+        let now = roster_of(store, &w.group).await.expect("reads");
+        assert_eq!(now, stay, "founder {founder}");
+        let gid = group_id32(&w.group).expect("a group");
+        let keys = ciris_persist::ask::seats::wrap_set(dir.as_ref(), &gid).await;
+        let keys: BTreeSet<String> = keys.expect("the next key").into_iter().collect();
+        assert_eq!(keys, stay, "founder {founder}");
+    }
+}
+
 async fn a_message(w: &Room, pen: &Pen) -> Draft {
     let body = Value::Map(vec![(
         Value::Text("text".into()),
@@ -1952,6 +2155,7 @@ async fn widening_names_entries_and_the_second_device_decides(dsn: &str) {
         &prop_row.0,
         None,
         &RoomVoice::Private(&head_f.0),
+        &[],
         3_110,
     )
     .expect("acceptance");
@@ -2032,6 +2236,7 @@ async fn invited(
         &prop_row.0,
         None,
         &voice_joiner,
+        &[],
         at + 10,
     )
     .expect("acceptance");
@@ -2129,19 +2334,14 @@ async fn pair_of_persons(dsn: &str, named: bool) {
 
     // A resignation signed by someone who has no seat in the room ends no
     // stay. It is held, and no counted row names it, here or below.
-    let voice = store
-        .mls_signer_voice(&stranger.pen.iss)
-        .await
-        .expect("voice read")
-        .expect("a person's key has a voice head");
     let stray = resign(
         &stranger.pen,
         GroupKind::Community,
         &group,
         &ResignRefs::PublicRoom {
             head: &head.0,
-            voice: &voice.head,
-            voice_cites: &voice.cites,
+            voice: None,
+            cites: &[],
             trusted_through: &[],
         },
         None,
@@ -2164,19 +2364,14 @@ async fn pair_of_persons(dsn: &str, named: bool) {
     );
 
     // B resigns.
-    let voice = store
-        .mls_signer_voice(&b.pen.iss)
-        .await
-        .expect("voice read")
-        .expect("a person's key has a voice head");
     let leave = resign(
         &b.pen,
         GroupKind::Community,
         &group,
         &ResignRefs::PublicRoom {
             head: &head.0,
-            voice: &voice.head,
-            voice_cites: &voice.cites,
+            voice: None,
+            cites: &[],
             trusted_through: &[],
         },
         None,
@@ -2438,19 +2633,14 @@ async fn an_old_shape_re_admission_is_counted_out_and_a_fresh_one_stands(dsn: &s
         keys(&[&a, &b, &c])
     );
 
-    let voice = store
-        .mls_signer_voice(&c.pen.iss)
-        .await
-        .expect("voice read")
-        .expect("a person's key has a voice head");
     let leave = resign(
         &c.pen,
         GroupKind::Community,
         &group,
         &ResignRefs::PublicRoom {
             head: &head.0,
-            voice: &voice.head,
-            voice_cites: &voice.cites,
+            voice: None,
+            cites: &[],
             trusted_through: &[],
         },
         None,
@@ -2682,6 +2872,7 @@ async fn private_pair(dsn: &str, named: bool) {
         &ResignRefs::PrivateRoom {
             head: &head.0,
             voice: &head_b.0,
+            cites: &[],
             trusted_through: &[m2.0],
         },
         None,
@@ -3093,6 +3284,22 @@ both!(
 both!(
     a_member_whose_key_says_it_is_an_agents_stops_nobody,
     a_member_who_calls_a_key_an_agents_stops_nobody
+);
+both!(
+    what_a_members_key_says_later_takes_no_vote_back,
+    a_members_later_word
+);
+both!(
+    what_a_further_key_says_later_takes_no_vote_back,
+    a_further_keys_later_word
+);
+both!(
+    a_member_is_removed_whatever_their_key_says_of_itself,
+    a_word_keeps_nobody_in
+);
+both!(
+    who_admits_themselves_as_an_agent_is_removed_all_the_same,
+    an_admission_of_ones_own
 );
 both!(
     somebody_who_was_put_out_stops_no_content,

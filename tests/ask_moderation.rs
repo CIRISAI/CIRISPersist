@@ -2492,12 +2492,14 @@ async fn postgres_the_recount_is_over_the_causal_past_and_the_concurrent() {
 /// moderator: it stands on that one voice for a key that holds an AGENT seat,
 /// and for no other member (a removal from the roster is a counted change
 /// under the room's protocol, CC 4.4.3.6). The standing is the Kernel's seat
-/// reading over the rows held (`concluded_room`'s roster).
-async fn agent_removal_body(dsn: &str, it_ended_its_key: bool) {
+/// reading over the rows held (`concluded_room`'s roster). `it_says_it_is_a_persons`: its
+/// acceptance names its own record, as producers do since v63.11.0, and what its key says of
+/// itself later changes nothing in the seat (CIRISConstitution#335).
+async fn agent_removal_body(dsn: &str, it_ended_its_key: bool, says_a_persons: bool) {
     use ciris_persist::ask::produce::{
         accept_invitation, counted_removal, counted_widening, propose_member, Change, Proposal,
     };
-    use ciris_persist::ask::seats::concluded_room;
+    use ciris_persist::ask::seats::{concluded_room, counted_cites, own_first_records};
     let ps = people(dsn, 4).await;
     let (a, b, m) = (&ps[0], &ps[1], &ps[2]);
     // The agent's key record is typed `agent` (its own, signed by itself).
@@ -2533,6 +2535,15 @@ async fn agent_removal_body(dsn: &str, it_ended_its_key: bool) {
     )
     .unwrap();
     let proposal = put(e, &sign(a, &prop).await).await;
+    let mut own = own_first_records(dir.as_ref(), &agent.pen.iss)
+        .await
+        .expect("the agent's own records");
+    let its_record = RowId::of_statement(agent_record).unwrap().0;
+    assert_eq!(own, [its_record]);
+    if !says_a_persons {
+        // an acceptance of an earlier release, which named nothing
+        own.clear();
+    }
     let acc = accept_invitation(
         &agent.pen,
         GroupKind::Community,
@@ -2540,6 +2551,7 @@ async fn agent_removal_body(dsn: &str, it_ended_its_key: bool) {
         &proposal.0,
         None,
         &RoomVoice::Public,
+        &own,
         3000,
     )
     .unwrap();
@@ -2555,14 +2567,11 @@ async fn agent_removal_body(dsn: &str, it_ended_its_key: bool) {
         asserted_at_ms: at,
         voice: RoomVoice::Public,
     };
-    let wd = counted_widening(
-        &a.pen,
-        &change(&agent.pen.iss, &founding, 4000),
-        &acceptance.0,
-        None,
-        4000,
-    )
-    .unwrap();
+    let cites = counted_cites(dir.as_ref(), &gid, &[founding]).await;
+    let cites = cites.expect("what the row names").cites;
+    assert!(cites.is_empty(), "it names nothing of whoever has accepted");
+    let seats_it = change(&agent.pen.iss, &founding, 4000);
+    let wd = counted_widening(&a.pen, &seats_it, &acceptance.0, None, 4000).unwrap();
     let wd_a = sign(a, &wd).await;
     let widening = put(e, &wd_a).await;
     put(e, &sign(b, &further_voice(&wd_a, &b.pen).unwrap()).await).await;
@@ -2602,6 +2611,13 @@ async fn agent_removal_body(dsn: &str, it_ended_its_key: bool) {
         assert!(!read.wrap_to().iter().any(|w| w.key == agent.pen.iss));
     }
 
+    if says_a_persons {
+        let word = key_record_draft(&agent.key, &["user"], 4_600, None, None);
+        put(e, &sign(agent, &word.expect("a record")).await).await;
+        let cr = concluded_room(dir.as_ref(), &gid).await.expect("room");
+        assert!(cr.roster().contains(&agent.pen.iss), "it sits there still");
+    }
+
     // One moderator's removal of an ordinary member stands on nothing.
     let rm_member = counted_removal(
         &a.pen,
@@ -2637,12 +2653,17 @@ async fn agent_removal_body(dsn: &str, it_ended_its_key: bool) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_a_lone_removal_stands_only_for_an_agent_seat() {
-    agent_removal_body("sqlite::memory:", false).await;
+    agent_removal_body("sqlite::memory:", false, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_an_agents_seat_stays_one_whatever_its_key_says_later() {
+    agent_removal_body("sqlite::memory:", false, true).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_an_agent_that_ended_its_key_has_none_in_the_room() {
-    agent_removal_body("sqlite::memory:", true).await;
+    agent_removal_body("sqlite::memory:", true, false).await;
 }
 
 #[cfg(feature = "postgres")]
@@ -2652,7 +2673,17 @@ async fn postgres_a_lone_removal_stands_only_for_an_agent_seat() {
         eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
         return;
     };
-    agent_removal_body(&dsn, false).await;
+    agent_removal_body(&dsn, false, false).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_an_agents_seat_stays_one_whatever_its_key_says_later() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    agent_removal_body(&dsn, false, true).await;
 }
 
 #[cfg(feature = "postgres")]
@@ -2662,7 +2693,7 @@ async fn postgres_an_agent_that_ended_its_key_has_none_in_the_room() {
         eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
         return;
     };
-    agent_removal_body(&dsn, true).await;
+    agent_removal_body(&dsn, true, false).await;
 }
 
 // ------------------------------------------------- rows that cannot count
@@ -3319,10 +3350,14 @@ async fn counts_body(dsn: &str) {
     );
 }
 
-/// A report whose only ballot is by a member who is removed afterwards (the
-/// removal has the ballot in its past) still has a ballot: no tombstone is
-/// written. A report with no ballot of a seated key gets one.
+/// A report whose only ballot is by a member who is removed afterwards, or leaves
+/// the room, still has a ballot: no tombstone is written, and the item stays.
 async fn tombstone_ballot_body(dsn: &str) {
+    a_vote_of_one_who_left(dsn, false).await;
+    a_vote_of_one_who_left(dsn, true).await;
+}
+
+async fn a_vote_of_one_who_left(dsn: &str, resigns: bool) {
     let ps = people(dsn, 3).await;
     let (a, b, c) = (&ps[0], &ps[1], &ps[2]);
     let e = &a.engine;
@@ -3371,26 +3406,49 @@ async fn tombstone_ballot_body(dsn: &str) {
     )
     .await;
     put(e, &vote).await;
-    // b is removed afterwards; the removal names the head, and b's ballot is
+    // b is removed afterwards, or resigns; the row names the head, and b's ballot is
     // not in its past, so the Kernel reads it as late.
-    let change = Change {
-        voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
-        kind: GroupKind::Community,
-        group: &group,
-        member: &b.pen.iss,
-        head: &head.0,
-        further_heads: &[],
-        effective_at_ms: 1800,
-        asserted_at_ms: 1800,
-        voice: RoomVoice::Public,
-    };
-    let rm = sign(
-        a,
-        &counted_removal(&a.pen, &change, 1800, &[], None).unwrap(),
-    )
-    .await;
-    put(e, &rm).await;
-    put(e, &sign(c, &further_voice(&rm, &c.pen).unwrap()).await).await;
+    if resigns {
+        let refs = ciris_persist::ask::produce::ResignRefs::PublicRoom {
+            head: &head.0,
+            voice: None,
+            cites: &[],
+            trusted_through: &[],
+        };
+        let bye = ciris_persist::ask::produce::resign(
+            &b.pen,
+            GroupKind::Community,
+            &group,
+            &refs,
+            None,
+            1800,
+        );
+        put(e, &sign(b, &bye.unwrap()).await).await;
+    } else {
+        let change = Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
+            kind: GroupKind::Community,
+            group: &group,
+            member: &b.pen.iss,
+            head: &head.0,
+            further_heads: &[],
+            effective_at_ms: 1800,
+            asserted_at_ms: 1800,
+            voice: RoomVoice::Public,
+        };
+        let rm = sign(
+            a,
+            &counted_removal(&a.pen, &change, 1800, &[], None).unwrap(),
+        )
+        .await;
+        put(e, &rm).await;
+        put(e, &sign(c, &further_voice(&rm, &c.pen).unwrap()).await).await;
+    }
+    let room = ciris_persist::ask::seats::concluded_room(dir.as_ref(), &gid).await;
+    assert!(
+        !room.expect("the room").roster().contains(&b.pen.iss),
+        "b is out"
+    );
     let r = members_action_tombstone(dir.as_ref(), &gid, &proposal, &a.pen.iss, later).await;
     assert!(
         matches!(r, Err(AskError::Undecided { .. })),
@@ -4736,6 +4794,207 @@ async fn a_report_taken_back_body(dsn: &str) {
     }
 }
 
+/// v63.11.0 (CIRISPersist#1404) - somebody was removed from the room, or left it, by a row that does
+/// not name a report of theirs. Nothing says that they made it while they were a member: it asks
+/// nobody, and the item does not go because nobody answered. One vote on it is counted as before.
+/// Where the row names the report, it was there before, and goes on.
+async fn a_report_of_one_who_left_body(dsn: &str) {
+    use ciris_persist::ask::produce::{resign, ResignRefs, VoiceEntries};
+    use ciris_persist::ask::seats::concluded_room;
+    let now = now_ms();
+    let at = u64::try_from(now).unwrap() - 2 * u64::try_from(DAY_MS).unwrap() - 10_000;
+    let later = now + 3 * DAY_MS;
+    for (leaves, named, voted) in [
+        (false, false, false),
+        (false, true, false),
+        (true, false, false),
+        (true, true, false),
+        (false, false, true),
+    ] {
+        let what = format!("leaves {leaves}, named {named}, voted {voted}");
+        let ps = people(dsn, 4).await;
+        let r = Reported::new(&ps).await;
+        let dir = ps[0].engine.federation_directory();
+        let dir = dir.as_ref();
+        let item = r.message(at).await;
+        let report = sign(&ps[2], &r.flag(&ps[2], &item, &[], "reported", at + 10)).await;
+        let id = RowId::of_statement(&report).unwrap();
+        if named {
+            put(&ps[0].engine, &report).await;
+        }
+        let cited = [id.0];
+        let cited: &[[u8; 32]] = if named { &cited } else { &[] };
+        if leaves {
+            let refs = ResignRefs::PublicRoom {
+                head: &r.head.0,
+                voice: None,
+                cites: cited,
+                trusted_through: &[],
+            };
+            let bye = resign(
+                &ps[2].pen,
+                GroupKind::Community,
+                &r.group,
+                &refs,
+                None,
+                at + 20,
+            );
+            r.put(&ps[2], &bye.unwrap()).await;
+        } else {
+            let change = Change {
+                voice_entries: VoiceEntries::Cite(cited),
+                kind: GroupKind::Community,
+                group: &r.group,
+                member: &ps[2].pen.iss,
+                head: &r.head.0,
+                further_heads: &[],
+                effective_at_ms: at + 20,
+                asserted_at_ms: at + 20,
+                voice: RoomVoice::Public,
+            };
+            let out = counted_removal(&ps[0].pen, &change, at + 20, &[], None).unwrap();
+            let out = sign(&ps[0], &out).await;
+            put(&ps[0].engine, &out).await;
+            for p in [1, 3] {
+                let more = further_voice(&out, &ps[p].pen).unwrap();
+                r.put(&ps[p], &more).await;
+            }
+        }
+        let gone = concluded_room(dir, &r.gid).await.expect("the room");
+        assert!(!gone.roster().contains(&ps[2].pen.iss), "{what}");
+        put(&ps[0].engine, &report).await;
+        if voted {
+            let a = act(&r.group, &r.head, at + 30);
+            let no = moderation_ballot(&ps[1].pen, &a, &id.0, "against");
+            r.put(&ps[1], &no.unwrap()).await;
+        }
+        let state = r.state(&id, later).await;
+        let shown = page(&ps[0], &r.gid, &item, &ps[1], later).await == PageItem::Shown;
+        let open = open_reports(dir, &r.gid, now).await.expect("read");
+        assert_eq!(open.waiting, Vec::new(), "{what}");
+        let listed = open.open.iter().any(|o| o.report == id);
+        let read = (state, shown, listed);
+        match (named, voted) {
+            (true, _) => assert_eq!(read, (ReportState::Removed, false, true), "{what}"),
+            (false, false) => assert_eq!(read, (ReportState::Open, true, false), "{what}"),
+            (false, true) => {
+                assert_ne!(state, ReportState::Removed, "{what}");
+                assert!(listed, "{what}: a member's landing can still count it");
+            }
+        }
+        let when = chrono::DateTime::from_timestamp_millis(later).unwrap();
+        let cut = members_action_tombstone(dir, &r.gid, &id, &ps[0].pen.iss, when).await;
+        assert_eq!(cut.is_ok(), named, "{what}: {cut:?}");
+    }
+}
+
+/// v63.11.0 (CC 3.3.4) - somebody leaves the room, and afterwards a member reports an item. The
+/// report names the resignation, as a counted row does, so that a vote of theirs on it is none, and
+/// the item goes when nobody else answers. Whoever leaves after they voted has voted.
+async fn a_vote_after_leaving_body(dsn: &str) {
+    use ciris_persist::ask::produce::{resign, ResignRefs};
+    let now = now_ms();
+    let at = u64::try_from(now).unwrap() - 2 * u64::try_from(DAY_MS).unwrap() - 10_000;
+    let later = now + 3 * DAY_MS;
+    for leaves_first in [true, false] {
+        let ps = people(dsn, 4).await;
+        let r = Reported::new(&ps).await;
+        let item = r.message(at).await;
+        let refs = ResignRefs::PublicRoom {
+            head: &r.head.0,
+            voice: None,
+            cites: &[],
+            trusted_through: &[],
+        };
+        let kind = GroupKind::Community;
+        let bye = resign(&ps[1].pen, kind, &r.group, &refs, None, at + 1).unwrap();
+        let mut left = Vec::new();
+        if leaves_first {
+            left.push(r.put(&ps[1], &bye).await);
+        }
+        let names = r.names(&item).await;
+        assert_eq!(names, left, "what a new report names");
+        let report = r.report(2, &item, &names, at + 2).await;
+        let a = act(&r.group, &r.head, at + 3);
+        let vote = moderation_ballot(&ps[1].pen, &a, &report.0, "against");
+        r.put(&ps[1], &vote.unwrap()).await;
+        if !leaves_first {
+            r.put(&ps[1], &bye).await;
+        }
+        let state = r.state(&report, later).await;
+        let gone = state == ReportState::Removed;
+        assert_eq!(gone, leaves_first, "{state:?}");
+    }
+}
+
+/// v63.11.0 - a member reports an item. Beside it they are given the duty and give it up again: by
+/// the row that lays it down, or by a withdrawal of the row that conferred it, which states no duty.
+/// Either way they were a member all along, and what they reported is asked of the others.
+async fn a_report_beside_a_duty_given_up_body(dsn: &str) {
+    use ciris_persist::ask::elections::{lay_down, LayDown};
+    use ciris_persist::ask::produce::{duty_conferral, DutyConferral, VoiceEntries};
+    let now = now_ms();
+    let at = u64::try_from(now).unwrap() - 2 * u64::try_from(DAY_MS).unwrap() - 10_000;
+    let later = now + 3 * DAY_MS;
+    for states_the_duty in [true, false] {
+        let ps = people(dsn, 4).await;
+        let (group, head) = room_n(&ps, &[0]).await;
+        let r = Reported {
+            ps: &ps,
+            gid: group_id32(&group).expect("group id"),
+            group,
+            head,
+        };
+        let me = &ps[2].pen;
+        let item = r.message(at).await;
+        let report = r.report(2, &item, &[], at + 1).await;
+        let before = r.state(&report, later).await;
+        assert_eq!(before, ReportState::Removed, "nobody answers it");
+        let given = DutyConferral {
+            delegate: &me.iss,
+            duty: "moderate",
+            valid_until_ms: None,
+            room: &r.group,
+            head: &r.head.0,
+            asserted_at_ms: at + 2,
+            voice_entries: VoiceEntries::NoneCited,
+        };
+        let given = sign(&ps[0], &duty_conferral(&ps[0].pen, &given).unwrap()).await;
+        let given_row = put(&ps[0].engine, &given).await;
+        r.put(&ps[2], &further_voice(&given, me).unwrap()).await;
+        let holds = async || {
+            let dir = ps[0].engine.federation_directory();
+            let all = ciris_persist::ask::in_force::duty_holders(dir.as_ref(), &r.group).await;
+            let all = all.expect("read").remove("moderate").unwrap_or_default();
+            all.contains(&me.iss)
+        };
+        assert!(holds().await, "they were given it");
+        let up = if states_the_duty {
+            lay_down(
+                me,
+                &LayDown {
+                    group: &r.group,
+                    seated_by: &given,
+                    duty: "moderate",
+                    heads: &[given_row],
+                    stands: &[],
+                    voice: RoomVoice::Public,
+                    asserted_at_ms: at + 3,
+                },
+            )
+        } else {
+            ciris_persist::ask::produce::claim_withdraw(me, &given, Some(&given_row.0), at + 3)
+        };
+        r.put(&ps[2], &up.unwrap()).await;
+        let dir = ps[0].engine.federation_directory();
+        assert!(!holds().await, "{states_the_duty}: it is given up");
+        let room = ciris_persist::ask::seats::concluded_room(dir.as_ref(), &r.gid).await;
+        assert!(room.expect("the room").roster().contains(&me.iss));
+        let state = r.state(&report, later).await;
+        assert_eq!(state, ReportState::Removed, "{states_the_duty}");
+    }
+}
+
 /// v63.9.0 (CC 4.5.13: a keep, and a count of votes, "answer every other report of the
 /// item") - somebody takes a report back on which the item was kept, or voted on. What was
 /// decided is not theirs to take back: the item's other report is answered as before.
@@ -4873,8 +5132,8 @@ async fn what_outlives_its_moderator(dsn: &str, keeps: bool) {
                 &r.group,
                 &ResignRefs::PublicRoom {
                     head: &r.head.0,
-                    voice: &RowId::of_statement(&ps[0].record).unwrap().0,
-                    voice_cites: &[],
+                    voice: None,
+                    cites: &[],
                     trusted_through: &[],
                 },
                 None,
@@ -5003,8 +5262,8 @@ async fn a_moderator_seated_twice_body(dsn: &str) {
         &r.group,
         &ResignRefs::PublicRoom {
             head: &founded.0,
-            voice: &RowId::of_statement(&ps[0].record).unwrap().0,
-            voice_cites: &[],
+            voice: None,
+            cites: &[],
             trusted_through: &[],
         },
         None,
@@ -5252,7 +5511,7 @@ async fn an_answer_with_a_gap_body(dsn: &str) {
         },
     );
     let ask = r.put(&ps[0], &ask.unwrap()).await;
-    let yes = accept_invitation(&new.pen, kind, &r.group, &ask.0, None, &voice, at + 6);
+    let yes = accept_invitation(&new.pen, kind, &r.group, &ask.0, None, &voice, &[], at + 6);
     let yes = r.put(new, &yes.unwrap()).await;
     let change = Change {
         kind,
@@ -5418,6 +5677,22 @@ on_both!(
 );
 
 on_both!(
+    sqlite_a_report_of_one_who_left_asks_nobody,
+    postgres_a_report_of_one_who_left_asks_nobody,
+    a_report_of_one_who_left_body
+);
+on_both!(
+    sqlite_who_left_before_a_report_has_no_vote_on_it,
+    postgres_who_left_before_a_report_has_no_vote_on_it,
+    a_vote_after_leaving_body
+);
+on_both!(
+    sqlite_a_report_beside_a_duty_given_up_stands,
+    postgres_a_report_beside_a_duty_given_up_stands,
+    a_report_beside_a_duty_given_up_body
+);
+
+on_both!(
     sqlite_what_was_decided_outlives_the_report,
     postgres_what_was_decided_outlives_the_report,
     what_was_decided_outlives_the_report_body
@@ -5526,7 +5801,9 @@ async fn quarantine_body(dsn: &str) {
     .await;
     // A file of c's, and one of d's over other bytes.
     let file = |by: &Person, fill: u8| {
-        let bytes = vec![fill; 20_000];
+        let mut bytes = vec![fill; 20_000];
+        // Of this run alone: an earlier run on the same database left rows about its own files.
+        bytes[..32].copy_from_slice(&fresh());
         let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
         let digest = format!("sha256:{}", hex::encode(sha));
         let facts = ContentFacts {
@@ -5629,8 +5906,8 @@ async fn quarantine_body(dsn: &str) {
         &group,
         &ciris_persist::ask::produce::ResignRefs::PublicRoom {
             head: &head.0,
-            voice: &c_keys[0].0,
-            voice_cites: &[],
+            voice: None,
+            cites: &[],
             trusted_through: &[],
         },
         None,
@@ -5740,8 +6017,8 @@ async fn about_former_members_body(dsn: &str) {
         &group,
         &ResignRefs::PublicRoom {
             head: &head.0,
-            voice: &records[0].0,
-            voice_cites: &[],
+            voice: None,
+            cites: &[],
             trusted_through: &[],
         },
         None,
@@ -5804,19 +6081,6 @@ async fn read_once_body(dsn: &str) {
     let dir = a.engine.federation_directory();
     let dir = dir.as_ref();
     let (group, head) = room_n(&ps[..4], &[0]).await;
-    let mut record = None;
-    for id in dir
-        .edition2_rows_of_family("key:record")
-        .await
-        .expect("records")
-    {
-        use ciris_persist::ask::rows::{load_row, Loaded};
-        if let Ok(Loaded::Row(r)) = load_row(dir, &id).await {
-            if r.sub == c.pen.iss {
-                record = Some(id);
-            }
-        }
-    }
     let flag = |of: &Person, head: &RowId, at: u64| {
         content_class_flag(
             &a.pen,
@@ -5836,8 +6100,8 @@ async fn read_once_body(dsn: &str) {
         &group,
         &ResignRefs::PublicRoom {
             head: &head.0,
-            voice: &record.expect("c's record").0,
-            voice_cites: &[],
+            voice: None,
+            cites: &[],
             trusted_through: &[],
         },
         None,
@@ -5868,6 +6132,7 @@ async fn read_once_body(dsn: &str) {
         &prop.0,
         None,
         &RoomVoice::Public,
+        &[],
         1310,
     )
     .unwrap();
@@ -5946,4 +6211,120 @@ on_both!(
     sqlite_a_row_about_no_member_is_read_once,
     postgres_a_row_about_no_member_is_read_once,
     read_once_body
+);
+
+/// An agent that the room has seated has no vote on a report, though it is on a member's list.
+async fn an_agents_ballot_body(dsn: &str) {
+    use ciris_persist::ask::produce::{
+        accept_invitation, counted_widening, propose_member, Proposal, VoiceEntries,
+    };
+    let now = now_ms();
+    let at = u64::try_from(now).unwrap() - 2 * u64::try_from(DAY_MS).unwrap() - 10_000;
+    let later = now + 3 * DAY_MS;
+    let ps = people(dsn, 4).await;
+    let r = Reported::new(&ps).await;
+    let store = &ps[0].engine;
+    let mut g = a_phone_of(&ps[1], store, dsn, at).await; // on person 1's list
+    g.pen.iss = ciris_verify_core::edition2::identity_ref(&g.pen.kid); // it signs as itself
+    let word = key_record_draft(&g.key, &["agent"], at + 1, None, None).unwrap();
+    let word = r.put(&g, &word).await;
+    let (kind, voice) = (GroupKind::Community, RoomVoice::Public);
+    let ask = Proposal {
+        kind,
+        group: &r.group,
+        head: &r.head.0,
+        role: None,
+        asserted_at_ms: at + 2,
+        expires_at_ms: at + 900_000,
+        voice,
+        voice_entries: VoiceEntries::NoneCited,
+    };
+    let ask = propose_member(&ps[0].pen, &g.pen.iss, &ask).unwrap();
+    let ask = r.put(&ps[0], &ask).await;
+    let (group, own) = (&r.group, [word.0]);
+    let yes = accept_invitation(&g.pen, kind, group, &ask.0, None, &voice, &own, at + 3);
+    let yes = r.put(&g, &yes.unwrap()).await;
+    let change = Change {
+        kind,
+        group,
+        member: &g.pen.iss,
+        head: &r.head.0,
+        further_heads: &[],
+        effective_at_ms: at + 4,
+        asserted_at_ms: at + 4,
+        voice,
+        voice_entries: VoiceEntries::NoneCited,
+    };
+    let lets = counted_widening(&ps[0].pen, &change, &yes.0, None, at + 4).unwrap();
+    let lets = sign(&ps[0], &lets).await;
+    let seated = put(store, &lets).await;
+    for p in [2, 3] {
+        let more = further_voice(&lets, &ps[p].pen).unwrap();
+        r.put(&ps[p], &more).await;
+    }
+    let r = Reported {
+        ps: &ps,
+        gid: r.gid,
+        group: r.group.clone(),
+        head: seated,
+    };
+    let item = r.message(at + 5).await;
+    let report = r.report(2, &item, &[], at + 6).await;
+    let a = act(&r.group, &r.head, at + 7);
+    let vote = moderation_ballot(&g.pen, &a, &report.0, "for").unwrap();
+    r.put(&g, &vote).await;
+    let state = r.state(&report, later).await;
+    assert_eq!(state, ReportState::Removed, "an agent has no vote");
+}
+
+/// Somebody who laid down their duty holds up no item's page by a flag that waits.
+async fn a_former_moderators_gap_body(dsn: &str) {
+    use ciris_persist::ask::elections::{lay_down, LayDown};
+    let ps = people(dsn, 4).await;
+    let (group, head) = room_n(&ps, &[0, 1]).await;
+    let r = Reported {
+        gid: group_id32(&group).expect("group id"),
+        ps: &ps,
+        group,
+        head,
+    };
+    let dir = ps[0].engine.federation_directory();
+    let at = u64::try_from(now_ms()).unwrap() - 1_000;
+    let item = r.message(at).await;
+    let founding = dir.edition2_voices(&r.head).await.expect("held").remove(0);
+    let down = LayDown {
+        group: &r.group,
+        seated_by: &founding,
+        duty: "moderate",
+        heads: &[r.head],
+        stands: &[],
+        voice: RoomVoice::Public,
+        asserted_at_ms: at + 1,
+    };
+    r.put(&ps[1], &lay_down(&ps[1].pen, &down).unwrap()).await;
+    let unheld = RowId(fresh());
+    let flag = content_class_flag(
+        &ps[1].pen,
+        &act_or_gap(&r.group, &unheld, &r.head, at + 2),
+        &Flag {
+            after: &[],
+            item: &item.0,
+            author: &ps[3].pen.iss,
+            class: "infohazard",
+        },
+    );
+    r.put(&ps[1], &flag.unwrap()).await;
+    let read = content_class_flags(dir.as_ref(), &r.gid, &item).await;
+    assert!(read.is_ok(), "{read:?}");
+}
+
+on_both!(
+    sqlite_an_agent_has_no_vote_on_a_report,
+    postgres_an_agent_has_no_vote_on_a_report,
+    an_agents_ballot_body
+);
+on_both!(
+    sqlite_a_former_moderators_gap_stops_no_page,
+    postgres_a_former_moderators_gap_stops_no_page,
+    a_former_moderators_gap_body
 );

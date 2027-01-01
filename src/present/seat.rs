@@ -115,7 +115,7 @@ const POLICY_COSIGNED_ACT: &str = "cosigned_act";
 const OUTCOME_LANDED: &str = "landed";
 const OUTCOME_REFUSED: &str = "refused";
 const GROUP_PREFIX: &str = "group-";
-const SUBKIND_INFRASTRUCTURE: &str = "infrastructure";
+pub(crate) const SUBKIND_INFRASTRUCTURE: &str = "infrastructure";
 
 /// A counted `withdraws` read as an `Unseat` takes the TARGET row's cells
 /// (`WIRE_MAP.md` G10): the target is another row, so the caller supplies them.
@@ -231,10 +231,10 @@ pub struct SeatCtx<'a> {
     /// genesis key (by the resolved `refs.target`) is `KeyLaneOnly`; every
     /// other record is `Registered`.
     pub key_record_role: Option<KeyRecordRole>,
-    /// The subject key's `key:record` `identity_type` contains `agent`, in the
-    /// record covering the admission's instant [G17]. Producer: the key lane's
-    /// record cover (`key_end` records over the held `key:record` rows); the
-    /// crate has no single function, so it is read off the covering record.
+    /// Whether the place that a membership row gives its subject, or the seat
+    /// that a removal ends, is an agent's [G17]: read at the row that gives it,
+    /// over that row's own past (`seat::kinds_at_in`), never from a record of
+    /// the subject that is merely held. Producer: the ask layer.
     pub subject_is_agent: bool,
     /// The row an acceptance answers is a grant (`self:delegates_to`,
     /// `trust:confers`) [G7]. Producer: the answered row's family, read from
@@ -1501,25 +1501,11 @@ pub struct PersistCut<'a> {
     /// a row's own past. Always the links of a reading concluded WITHOUT links
     /// (`seat::Links::of`), never of one that had them.
     pub links: Option<&'a super::k5::seat::Links<'a, PRow>>,
-    /// Kernel 0.7.16 `held_records`: the key records the reader holds
-    /// beside a row's own past ([`is_key_record`] over every presented row).
-    /// A key's identity type is read from every record held, never from a
-    /// founding's own past alone.
-    pub held_records: &'a [&'a PRow],
     /// v63.6.0 (Kernel 0.12.1 `roster_memo`) — what this reading has read of
     /// the persons behind keys. It is keyed by row ids alone, so it belongs to
-    /// ONE cut: the key view, the links and the records above are fixed for as
+    /// ONE cut: the key view and the links are fixed for as
     /// long as it lives, and every step of a reading makes a new one.
     pub rosters: super::k5::seat::RosterMemo<Id, Key>,
-}
-
-/// A row presented as a key record: an offer of scope `registered` over a
-/// key (the shape the crate's `held_records` reads).
-#[must_use]
-pub fn is_key_record(r: &PRow) -> bool {
-    r.seat.kind == SeatKind::Offer
-        && r.seat.scope.as_deref() == Some(SCOPE_REGISTERED)
-        && matches!(r.seat.obj, Some(Obj::Key(_)))
 }
 
 impl CutSpec<PRow> for PersistCut<'_> {
@@ -1527,9 +1513,6 @@ impl CutSpec<PRow> for PersistCut<'_> {
     type Say = <SeatCut as CutSpec<PRow>>::Say;
     fn key_slot(&self, k: &Key) -> Self::Slot {
         <SeatCut as CutSpec<PRow>>::key_slot(&SeatCut, k)
-    }
-    fn held_records(&self) -> &[&PRow] {
-        self.held_records
     }
     fn on_slots(&self, r: &PRow) -> BTreeSet<Self::Slot> {
         SeatCut.on_slots(r)

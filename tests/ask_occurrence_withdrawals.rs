@@ -592,10 +592,6 @@ async fn ended_key_is_in_no_count_body(dsn: &str) {
     let dir = w.a.engine.federation_directory();
     let (p, by) = (&w.a.pen.iss, &w.a.pen.iss);
     let mut names = next_list_change(dir.as_ref(), p, by, &[]).await.unwrap();
-    println!(
-        "DBG the end among the names: {}",
-        names.cites.contains(&end.0)
-    );
     let third = w.new_device(dsn).await;
     names.cites.retain(|c| *c != end.0);
     let without = w.adds(&w.a, &third, &names).await;

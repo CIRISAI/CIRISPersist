@@ -1065,6 +1065,9 @@ pub struct Kept {
     proven_new: Arc<std::sync::Mutex<Vec<[u8; 32]>>>,
     /// v62.8.0 — the statement ids read unproven AT this generation.
     unproven: ProofSet,
+    /// v63.11.0 — the statement ids proven by what is held AT this generation, and no longer
+    /// ([`crate::ask::admit::Proof::HoldsForNow`]).
+    proven_for_now: ProofSet,
     /// v63.4.0 — the ROW ids found to state that they are for everyone
     /// (`ask::list_owed`). What a row states never changes, so this is carried
     /// across generations.
@@ -1241,13 +1244,20 @@ impl Kept {
     /// v62.8.0 — what is remembered of the proof of `statement_id`: `None`
     /// where it was not asked at this generation.
     pub(crate) fn proof_known(&self, statement_id: &[u8; 32]) -> Option<bool> {
-        if proof_set_has(&self.proven, statement_id) {
+        if proof_set_has(&self.proven, statement_id)
+            || proof_set_has(&self.proven_for_now, statement_id)
+        {
             Some(true)
         } else if proof_set_has(&self.unproven, statement_id) {
             Some(false)
         } else {
             None
         }
+    }
+
+    /// v63.11.0 — remember a proof that holds at this generation.
+    pub(crate) fn proof_note_for_now(&self, statement_id: [u8; 32]) {
+        proof_set_put(&self.proven_for_now, statement_id);
     }
 
     /// v62.8.0 — remember a proof's answer.
@@ -2142,6 +2152,7 @@ impl Scan {
                 proven_new: base.proven_new.clone(),
                 for_everyone: base.for_everyone.clone(),
                 unproven: ProofSet::default(),
+                proven_for_now: ProofSet::default(),
                 made: std::sync::Mutex::default(),
                 answers: std::sync::Mutex::default(),
                 sets: sets.unwrap_or_default(),
@@ -2163,6 +2174,7 @@ impl Scan {
             proven_new: Arc::default(),
             for_everyone: Arc::default(),
             unproven: ProofSet::default(),
+            proven_for_now: ProofSet::default(),
             made: std::sync::Mutex::default(),
             answers: std::sync::Mutex::default(),
             sets: Arc::default(),

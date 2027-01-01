@@ -1587,6 +1587,7 @@ async fn a_later_invitee_device_is_owed_the_seal(dsn: &str) {
         &prop_row.0,
         None,
         &RoomVoice::Public,
+        &[],
         3_500,
     )
     .expect("acceptance");
@@ -1659,6 +1660,7 @@ async fn join_room(
         &prop_row.0,
         None,
         &RoomVoice::Public,
+        &[],
         at + 10,
     )
     .expect("acceptance");
@@ -2182,6 +2184,7 @@ async fn private_world(dsn: &str) -> PrivateWorld {
         &prop_row.0,
         None,
         &RoomVoice::Private(&head_b.0),
+        &[],
         1_300,
     )
     .expect("acceptance");
@@ -2695,19 +2698,14 @@ async fn a_removal_closes_the_newest_epoch(dsn: &str) {
     assert!(!all.mint_next);
     grant_epoch(&store, &a, &a, &group, &b.pen.iss, &wid_b, 1).await;
 
-    let voice = store
-        .mls_signer_voice(&b.pen.iss)
-        .await
-        .expect("read")
-        .expect("a voice head");
     let leave = resign(
         &b.pen,
         GroupKind::Community,
         &group,
         &ResignRefs::PublicRoom {
             head: &wid_b.0,
-            voice: &voice.head,
-            voice_cites: &voice.cites,
+            voice: None,
+            cites: &[],
             trusted_through: &[],
         },
         None,

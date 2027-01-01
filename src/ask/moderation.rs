@@ -871,9 +871,10 @@ struct VoteReading {
     /// The row raised an action in the room. That is a member's act (CC 4.5.13), so one by a
     /// key with no member's seat at the head it names raises none.
     raised: bool,
-    /// Its signer took it back, and no landing had settled it: nothing is removed on it any
-    /// more. What was decided on it stands: a moderator's keep and a vote are their signers'
-    /// own, and answer the item's other reports as before.
+    /// Its signer took it back, or their seat ended beside it ([`left_beside`]) before its window
+    /// had closed here, and no landing had settled it: nothing is removed on it any more. What was decided on it stands: a
+    /// moderator's keep and a vote are their signers' own, and answer the item's other reports
+    /// as before.
     over: bool,
     /// The instant this node first held the proposal (the window opens
     /// there), ms.
@@ -939,11 +940,16 @@ const HEAD_PAST_LIMIT: usize = 4096;
 /// it names. `None` only where a head cannot be read (the room does not read, or the head is not
 /// held here, or waits): a caller leaves such a row's reading to wait for the head, or leaves
 /// the row out, as its kind says.
+///
+/// `about`: the row that is asked about, a report or a moderator's act. Whoever had left when it was
+/// made is not seated for it: a resignation is no head, so the row names it
+/// ([`new_report_names`]). Whoever left since is.
 async fn counting_at<D>(
     dir: &D,
     room: &GroupId32,
     heads: &[RowId],
     scopes: &[String],
+    about: Option<&RowId>,
 ) -> Option<Counting>
 where
     D: FederationDirectory + ?Sized,
@@ -966,14 +972,32 @@ where
         return Some(Counting::default());
     }
     let heads = &of_the_room;
+    let mut names = Vec::new();
+    if let Some(row) = about {
+        if let rows::Loaded::Row(p) = rows::load_row(dir, row).await.ok()? {
+            names.extend(p.names.iter().copied());
+        }
+    }
     let room_obj: Obj<RowId, Key> = Obj::Row(cr.room());
     let seated = cr.ask(|c, spec, law| {
         let g = &c.g;
-        let rows: Vec<&PRow> = c.cs().iter().map(|&i| g.row(i)).collect();
         let past = |a: &RowId, b: &RowId| match (g.idx(a), g.idx(b)) {
             (Some(a), Some(b)) => g.in_past(a, b),
             _ => false,
         };
+        // Who was seated at the heads is asked, and the crate reads a leaving with the heads
+        // wherever among the rows it is. One that came after them, and that the row asked about
+        // does not know of, is not given to it: what somebody signed as a member counts as a
+        // member's, whoever left since.
+        // (Whoever lays down a duty stays: that is read as the crate reads it.)
+        let left_since = |r: &PRow| {
+            let before = |h: &RowId| *h == r.id || past(&r.id, h);
+            r.seat.kind == SeatKind::Withdraw
+                && !ends_a_duty(c, r)
+                && !heads.iter().chain(&names).any(before)
+        };
+        let rows = c.cs().iter().map(|&i| g.row(i));
+        let rows: Vec<&PRow> = rows.filter(|r| !left_since(r)).collect();
         let mut seated: BTreeSet<Key> = BTreeSet::new();
         for sc in scopes {
             seated.extend(kseat::members_in(
@@ -991,7 +1015,8 @@ where
         // The seat is the person's (or a voice's): a key of that person, a
         // second device included, speaks for the seat. Where one person's list cannot be
         // told, the key that is seated speaks for it alone: nobody else's count waits for it.
-        match seats::person_keys_in(dir, m, Some(&seats::group_text(room))).await {
+        // One that the room has seated as an agent speaks for nobody: an agent has no vote.
+        match seats::persons_own_keys_in(dir, m, Some(&seats::group_text(room))).await {
             Ok(list) => keys.extend(list),
             Err(e) if super::key_grants::is_storage_failure(&e) => return None,
             Err(_) => {}
@@ -1007,11 +1032,11 @@ where
 /// The heads and the scopes of one [`counting_at`] ask.
 type CountingAsk = (Vec<RowId>, Vec<String>);
 
-/// [`counting_at`], read once for each distinct set of heads and scopes.
+/// [`counting_at`], read once for each distinct set of heads, scopes and row asked about.
 struct CountingCache<'a, D: ?Sized> {
     dir: &'a D,
     room: &'a GroupId32,
-    seen: std::collections::BTreeMap<CountingAsk, Option<Counting>>,
+    seen: std::collections::BTreeMap<(CountingAsk, Option<RowId>), Option<Counting>>,
 }
 
 impl<'a, D: FederationDirectory + ?Sized> CountingCache<'a, D> {
@@ -1023,12 +1048,23 @@ impl<'a, D: FederationDirectory + ?Sized> CountingCache<'a, D> {
         }
     }
 
+    /// Who holds a scope at the heads and is in the room now: [`Counting::present`] is asked.
     async fn at(&mut self, heads: &[RowId], scopes: &[String]) -> Option<Counting> {
-        let key = (heads.to_vec(), scopes.to_vec());
+        self.for_row(None, heads, scopes).await
+    }
+
+    /// Who counts for the row `about`, made at these heads.
+    async fn for_row(
+        &mut self,
+        about: Option<&RowId>,
+        heads: &[RowId],
+        scopes: &[String],
+    ) -> Option<Counting> {
+        let key = ((heads.to_vec(), scopes.to_vec()), about.copied());
         if let Some(got) = self.seen.get(&key) {
             return got.clone();
         }
-        let got = counting_at(self.dir, self.room, heads, scopes).await;
+        let got = counting_at(self.dir, self.room, heads, scopes, about).await;
         self.seen.insert(key, got.clone());
         got
     }
@@ -1179,7 +1215,7 @@ where
         None
     } else {
         CountingCache::new(dir, room)
-            .at(&proposal_heads, &scopes)
+            .for_row(Some(proposal), &proposal_heads, &scopes)
             .await
     };
     let named = rows::drop_unproven(dir, scan.naming(proposal)).await?;
@@ -1292,6 +1328,53 @@ fn standing_ballots<'c>(
     })
 }
 
+/// Whether the end `end` is of a duty, which leaves its holder a member. A withdrawal of the row that
+/// conferred it can state none, and is of what that row says then, as the Kernel reads it.
+fn ends_a_duty(c: &crate::present::k5::layers::Concluded<'_, PRow>, end: &PRow) -> bool {
+    let conferred = end.seat.target.and_then(|t| c.g.idx(&t));
+    let conferred = conferred.and_then(|t| c.g.row(t).seat.scope.as_deref());
+    matches!(
+        end.seat.scope.as_deref().or(conferred),
+        Some("moderate" | "duty")
+    )
+}
+
+/// v63.11.0 (CIRISPersist#1404; CC 3.3.4, CC 2.4.1.1; CIRISConstitution#332) — the rows that ended
+/// the seat of the member who made the report `row` beside it: such a row does not have the report
+/// in its past, nor the report that row. Nothing says then that they were a member when they made
+/// it, so it asks nobody and no item goes because nobody answered. The Kernel reads a moderator's
+/// act so (`seat::row_counts`), and a report not yet: its answer takes this one's place.
+fn left_beside(
+    c: &crate::present::k5::layers::Concluded<'_, PRow>,
+    law: &kseat::SeatLaw,
+    spec: &crate::present::seat::PersistCut<'_>,
+    row: &RowId,
+) -> Vec<RowId> {
+    let Some(x) = c.g.idx(row) else {
+        return Vec::new();
+    };
+    let report = c.g.row(x);
+    let Some(room) = report.seat.obj.clone() else {
+        return Vec::new();
+    };
+    let before = c.cs().iter().copied().filter(|&q| c.g.in_past(q, x));
+    let before: Vec<usize> = before.collect();
+    let past = Past::new(&c.g, x, &before);
+    let members = kseat::members_at(&past, law, spec, &room, &report.seat.head, "member");
+    let seats = kseat::Seats::new(c, law, spec, None);
+    let persons = kseat::persons_over(c, law, spec, &room);
+    let theirs = |m: &&Key| {
+        report.author.as_ref() == Some(*m) || kseat::same_person(&persons, &report.signer, m)
+    };
+    let ends = members
+        .iter()
+        .filter(theirs)
+        .flat_map(|m| kseat::seat_ends(c, law, &seats, &persons, m, &room));
+    let beside =
+        |e: &usize| !ends_a_duty(c, c.g.row(*e)) && !c.g.in_past(*e, x) && !c.g.in_past(x, *e);
+    ends.filter(beside).map(|e| c.g.row(e).id).collect()
+}
+
 async fn vote_of<D>(dir: &D, room: &GroupId32, proposal: &RowId) -> Result<VoteReading, AskError>
 where
     D: FederationDirectory + ?Sized,
@@ -1354,8 +1437,10 @@ where
         let author = r.author.as_ref().filter(|_| gone);
         author.map_or(of_now, person)
     };
-    let (raised, said, landings) = pres.read_windows(&tables, |c, _| {
+    let law = pres.law();
+    let (raised, left, said, landings) = pres.read_windows(&tables, |c, cut| {
         let raised = raises(c, proposal);
+        let left = left_beside(c, law, cut, proposal);
         let said: Vec<(Key, Option<String>)> = standing_ballots(c, &spec, proposal)
             .into_iter()
             .filter(|r| seated.as_ref().is_none_or(|s| is_by(r, s)))
@@ -1368,8 +1453,17 @@ where
             .filter(|r| r.win.kind == Some(KWinKind::Landing) && r.seat.of_row == Some(*proposal))
             .map(|r| r.id)
             .collect();
-        (raised, said, landings)
+        (raised, left, said, landings)
     });
+    // Where the window had closed here before such an end was held, the item had gone by then on
+    // the report of somebody who was a member as far as anybody here could tell, and nobody had
+    // answered it: it stays gone (CC 4.5.13). Both instants are this node's own, as the window is.
+    let closed = opened.map(|ms| ms.saturating_add(spec.secs));
+    let mut left_in_time = false;
+    for end in &left {
+        let held = first_held_ms(dir, end).await?;
+        left_in_time |= !matches!((held, closed), (Some(h), Some(c)) if h >= c);
+    }
     // One whose withdrawal by its own signer cannot be read yet is over as well: nobody else
     // has to wait for what that row names, and nothing is removed on a report its signer
     // does not stand by.
@@ -1395,7 +1489,7 @@ where
         vote: Vote::read(&keep, &against, counted),
         contested,
         raised,
-        over: taken_back && landings.is_empty(),
+        over: (taken_back || left_in_time) && landings.is_empty(),
         opened,
         reporter: flag.signer.clone(),
         ballots,
@@ -1582,6 +1676,10 @@ where
 /// ([`Flag::after`]). One that does not is read as answered by them, whatever has
 /// happened since.
 ///
+/// v63.11.0 (CC 3.3.4) — **and each resignation held for the room**, as a counted row names them
+/// ([`seats::counted_cites`]). Nothing else tells that somebody had left when the report was made: a
+/// resignation is no head, and whoever is seated at the report's head has a vote on it.
+///
 /// (63.7.0's `withholds_ended` gave the withdrawals alone.)
 ///
 /// # Errors
@@ -1596,8 +1694,13 @@ where
 {
     let flags = content_class_flags(dir, room, item).await?;
     let now_ms = crate::host::clock::now().timestamp_millis();
-    let read = read_item(dir, room, item, &flags, None, now_ms).await?;
-    Ok(read.decided.into_iter().collect())
+    let mut names = read_item(dir, room, item, &flags, None, now_ms)
+        .await?
+        .decided;
+    names.extend(seats::resignations_to_name(dir, room).await?);
+    let heads = seats::roster_heads(dir, room).await?.heads;
+    let names = names.into_iter().collect();
+    Ok(seats::given_to_the_room(dir, room, &heads, names).await?.0)
 }
 
 /// The class of a member's report (CC 3.3.12).
@@ -2016,7 +2119,9 @@ pub struct OpenReports {
 /// so it is not listed; nor does one raised by a key with no member's seat at the head it
 /// names. Nor is a report a duty holder answered: the item is taken down,
 /// or a moderator withheld it (whether or not the withhold still stands). Where that
-/// moderator's own seat ended since, the ballots are asked again (Kernel 0.15, R6).
+/// moderator's own seat ended since, the ballots are asked again (Kernel 0.15, R6). Nor is
+/// one by a member who was removed since, or left, by a row that does not name the report: a
+/// removal and a resignation name the open reports of the one who goes, where those are to go on.
 ///
 /// The cost grows with the flags this node holds, not with its messages.
 ///
@@ -2059,6 +2164,40 @@ where
     }
     out.open.sort_by_key(|o| (o.closes_at_ms, o.report));
     Ok(out)
+}
+
+/// v63.11.0 (CC 3.3.4, CC 4.5.13) — **the open reports of `member` that the row by which they go
+/// names**, where those are to go on: a removal of them
+/// ([`crate::ask::produce::Change::voice_entries`], beside what [`seats::counted_cites`] gives) or
+/// their own resignation ([`crate::ask::produce::ResignRefs`]). A report that it does not name asks
+/// nobody any more.
+///
+/// One that stands on a row the other members are not given is left out: a row that named it
+/// would wait for them for good, and a removal with it.
+///
+/// # Errors
+/// As [`open_reports`].
+pub async fn reports_to_name<D>(
+    dir: &D,
+    room: &GroupId32,
+    member: &Key,
+    now_ms: i64,
+) -> Result<Vec<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let here = seats::group_text(room);
+    let mut keys = match seats::person_keys_in(dir, member, Some(&here)).await {
+        Ok(keys) => keys,
+        Err(e) if super::key_grants::is_storage_failure(&e) => return Err(e),
+        Err(_) => BTreeSet::new(),
+    };
+    keys.insert(member.clone());
+    let open = open_reports(dir, room, now_ms).await?.open;
+    let theirs = open.into_iter().filter(|o| keys.contains(&o.reporter));
+    let theirs: Vec<RowId> = theirs.map(|o| o.report).collect();
+    let heads = seats::roster_heads(dir, room).await?.heads;
+    Ok(seats::given_to_the_room(dir, room, &heads, theirs).await?.0)
 }
 
 /// `report` as an [`OpenReport`], or `None` where it is settled or is a
@@ -2588,7 +2727,7 @@ where
         });
         let by_member = by_moderator
             || counting
-                .at(&heads, &both)
+                .for_row(Some(&r.id), &heads, &both)
                 .await
                 .is_some_and(|st| is_by(r, &st.seated));
         let naming: Vec<&PRow> = answer_ids
@@ -2829,7 +2968,7 @@ where
         None
     } else {
         CountingCache::new(dir, room)
-            .at(&act_heads, &["member".to_owned()])
+            .for_row(Some(act), &act_heads, &["member".to_owned()])
             .await
     };
     if let (Some(st), Some(author)) = (standing.as_mut(), signer_of(dir, act).await?) {

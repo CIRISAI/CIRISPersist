@@ -329,6 +329,7 @@ impl World {
             &self.prop_row.0,
             None,
             &RoomVoice::Private(&self.head_b.0),
+            &[],
             self.base + at,
         )
         .expect("acceptance");

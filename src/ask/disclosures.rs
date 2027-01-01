@@ -1042,8 +1042,8 @@ where
         // Rule 5: an agent's row may be withdrawn by its owner, read at the
         // withdrawal's head as `withdrawn_over` reads it.
         let target_identity = between.target.clone().unwrap_or_else(|| t.signer.clone());
-        target.agent = match crate::ask::admit::identity_types_of(dir, &target_identity).await {
-            Ok(types) => types.is_some_and(|ts| ts.iter().any(|x| x == "agent")),
+        target.agent = match crate::ask::admit::all_identity_types_of(dir, &target_identity).await {
+            Ok(types) => types.contains("agent"),
             Err(e) => {
                 first_wait.get_or_insert(DisclosureError::Person(e.to_string()));
                 continue 'withdrawals;
@@ -1120,20 +1120,20 @@ where
             // The type of the identity the key speaks for: the person's when
             // the key is a device of one (a device added the normal way has
             // only the record its person issued), else the key's own.
-            let mut types = None;
+            let mut types = BTreeSet::new();
             for who in person.get(k).into_iter().chain(std::iter::once(k)) {
-                types = match crate::ask::admit::identity_types_of(dir, who).await {
+                types = match crate::ask::admit::all_identity_types_of(dir, who).await {
                     Ok(t) => t,
                     Err(e) => {
                         first_wait.get_or_insert(DisclosureError::Person(e.to_string()));
                         continue 'withdrawals;
                     }
                 };
-                if types.is_some() {
+                if !types.is_empty() {
                     break;
                 }
             }
-            if types.is_none() && node != Some(k) {
+            if types.is_empty() && node != Some(k) {
                 first_wait.get_or_insert(DisclosureError::Person(format!(
                     "the identity record of {k} is not held"
                 )));
@@ -1141,7 +1141,7 @@ where
             }
             not_aff.insert(
                 k.clone(),
-                types.is_some_and(|ts| !ts.iter().any(|x| x == "affiliation")),
+                !types.is_empty() && !types.contains("affiliation"),
             );
         }
         // Asked in a block of its own: the closures it is asked through are

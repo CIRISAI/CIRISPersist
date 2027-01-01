@@ -234,6 +234,7 @@ async fn pair_with(dsn: &str, dsn_b: &str, general: BindingScope<'_>) -> Pair {
         &prop_row.0,
         None,
         &RoomVoice::Private(&head_b.0),
+        &[],
         1_300,
     )
     .expect("acceptance");
@@ -690,6 +691,7 @@ async fn body(dsn: &str, dsn_b: &str, which: Rows) {
         &ciris_persist::ask::produce::ResignRefs::PrivateRoom {
             head: &w.widening.0,
             voice: &occ.0,
+            cites: &[],
             trusted_through: &[],
         },
         None,

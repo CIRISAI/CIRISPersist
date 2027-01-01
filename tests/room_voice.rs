@@ -215,7 +215,8 @@ async fn every_room_act_names_one_voice(dsn: &str) {
     assert_eq!(voice_rows(&withhold), None, "public: none");
 }
 
-/// A resignation in a public room names the head of the signer's own list.
+/// A resignation in a public room names the head of the signer's own list, where the caller gives
+/// one.
 async fn a_public_resignation_names_the_voice(dsn: &str) {
     let a = person(dsn).await;
     let b = person(dsn).await;
@@ -228,15 +229,14 @@ async fn a_public_resignation_names_the_voice(dsn: &str) {
         .await
         .expect("record");
     let (group, head) = room(&a, &b).await;
-    let voice_head = head.0;
     let d = resign(
         &b.pen,
         GroupKind::Community,
         &group,
         &ResignRefs::PublicRoom {
             head: &head.0,
-            voice: &voice_head,
-            voice_cites: &[],
+            voice: Some(&head.0),
+            cites: &[],
             trusted_through: &[],
         },
         None,

@@ -1225,7 +1225,8 @@ pub(crate) async fn a_confirmation_that_comes_late(d: &dyn FederationDirectory) 
 
 /// **I3960** (CC 4.2.1.1) — another door keeps a holder's halt, and nobody asks before a
 /// bundle comes that replaces that holder. The halt had latched under the bundle they were a
-/// holder of, and stands.
+/// holder of, and stands. So it does where the latch is lost since, or reads as nothing: the
+/// row's own record says that it latched here.
 pub(crate) async fn a_halt_before_its_holder_is_replaced(d: &dyn FederationDirectory) {
     install_v2(d).await.unwrap();
     let first = bundle_v2();
@@ -1242,6 +1243,47 @@ pub(crate) async fn a_halt_before_its_holder_is_replaced(d: &dyn FederationDirec
     let f = halt_in_force(d, ACCORD, crate::host::clock::now()).await;
     let f = f.unwrap().expect("I3960: it stands");
     assert_eq!(f.standing, [row_of(&st)], "I3960");
+    let id = row_of(&st).hex();
+    for (n, latch) in [None, Some("[1]"), Some("{}")].into_iter().enumerate() {
+        d.set_active_halt(ACCORD, &id, latch).await.unwrap();
+        for ms in [1, 2] {
+            let at = reading(0x5e + u8::try_from(n).unwrap(), ms);
+            let f = checkpoint_fuse_at(d, ACCORD, at).await.unwrap();
+            let f = f.unwrap_or_else(|| panic!("I3960: {latch:?}, asked {ms} times"));
+            assert_eq!(f.standing, [row_of(&st)], "I3960: {latch:?}");
+        }
+    }
+}
+
+/// **I3966** (CC 4.2.1.3: "Once counted it stays counted") — the same of a resumption that another
+/// door kept. Two holders resume a halt, and a later bundle replaces one of them. The halt stays
+/// ended where the latch is lost since: the record of the resumption's own row says that it was
+/// counted here.
+pub(crate) async fn a_resumption_that_another_door_kept(d: &dyn FederationDirectory) {
+    install_v2(d).await.unwrap();
+    let first = bundle_v2();
+    let at = now_ms();
+    let on = |ms: u64| reading(0x70, ms);
+    let st = holder_halt(0, "i3966", 0x70, at, at + 48 * HOUR_MS);
+    let id = row_of(&st);
+    assert!(put_invocation_at(d, &st, on(0)).await.unwrap().latched);
+    for i in [0, 2] {
+        kept(d, &voice(i, "active", &id.0, "i3966", 0x71, at + 1)).await;
+    }
+    let resumed = row_of(&voice(0, "active", &id.0, "i3966", 0x71, at + 1));
+    let f = halt_in_force(d, ACCORD, crate::host::clock::now()).await;
+    assert!(f.unwrap().is_none(), "I3966: it is resumed");
+    assert!(is_noted(d, &resumed).await, "I3966: and written down");
+    let later = later_v2(first, &[1, 2, 4], &[11, 12], &[1, 2, 4]);
+    install_ceremony_v2(d, &later).await.unwrap();
+    for latch in [None, Some("[1]"), Some("{}")] {
+        d.set_active_halt(ACCORD, &id.hex(), latch).await.unwrap();
+        let f = halt_in_force(d, ACCORD, crate::host::clock::now()).await;
+        assert!(f.unwrap().is_none(), "I3966: {latch:?}");
+        let state = d.fold_state(&resumed).await.unwrap();
+        let state = state.expect("I3966: the row's own record");
+        assert_eq!(state.family, FAMILY_LIFECYCLE, "I3966");
+    }
 }
 
 /// The node of I3961, by its test seed: no holder's, and no holder's recovery key.
@@ -2099,6 +2141,11 @@ mod sqlite {
     }
 
     #[tokio::test]
+    async fn i3966_a_resumption_that_another_door_kept_sqlite() {
+        Box::pin(super::a_resumption_that_another_door_kept(&store().await)).await;
+    }
+
+    #[tokio::test]
     async fn i3961_a_halt_waits_for_no_row_of_the_owner_sqlite() {
         let b = store().await;
         b.set_node_key_id(super::identity_ref_of(super::NODE));
@@ -2296,6 +2343,12 @@ mod postgres {
     async fn i3960_a_halt_before_its_holder_is_replaced_postgres() {
         let Some(b) = store().await else { return };
         Box::pin(super::a_halt_before_its_holder_is_replaced(&b)).await;
+    }
+
+    #[tokio::test]
+    async fn i3966_a_resumption_that_another_door_kept_postgres() {
+        let Some(b) = store().await else { return };
+        Box::pin(super::a_resumption_that_another_door_kept(&b)).await;
     }
 
     #[tokio::test]

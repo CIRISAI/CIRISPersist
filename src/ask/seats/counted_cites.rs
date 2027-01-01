@@ -10,12 +10,15 @@
 //!   out of the members that are counted."
 
 use super::{
-    concluded_room, fam, group_id32, membership_leaf, rows, text_member, voice_roster_heads,
-    AskError, GroupId32, P_KEY_RECORD, P_MEMBERSHIP, P_OCCURRENCE, P_OCCURRENCE_REVOCATION,
+    concluded_room, fam, find_room, group_id32, membership_leaf, room_of_row, rows, text_member,
+    voice_roster_heads, AskError, GroupId32, RoomNames, P_KEY_RECORD, P_MEMBERSHIP, P_OCCURRENCE,
+    P_OCCURRENCE_REVOCATION,
 };
+use crate::federation::edition2::index_reads::RowSelector;
 use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
 use crate::present::{Key, PRow};
+use std::collections::BTreeSet;
 
 /// What [`counted_cites`] answers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -32,7 +35,9 @@ pub struct CountedCites {
     /// Rows that are held and cannot be read yet because their own past is not
     /// all held: of a member voice's key list, and resignations of the room.
     /// They are not in `cites`, so the change can still be drafted; ask the
-    /// signer's holder for what they name.
+    /// signer's holder for what they name. Since v63.11.0 also one that can be
+    /// read here and stands on a row that the other members are not given: a
+    /// row that named it would wait for them for good.
     pub left_out: Vec<RowId>,
 }
 
@@ -79,12 +84,7 @@ where
     D: FederationDirectory + ?Sized,
 {
     let cr = concluded_room(dir, room).await?;
-    let private = cr
-        .presented()
-        .rows()
-        .iter()
-        .find(|r| r.id == cr.room())
-        .is_some_and(|f| text_member(f, "membership").as_deref() == Some("private"));
+    let private = cr.is_private();
     let voices: Vec<_> = if private {
         cr.roster()
             .iter()
@@ -150,9 +150,89 @@ where
                         || fam(&st.row, P_OCCURRENCE)
                         || fam(&st.row, P_OCCURRENCE_REVOCATION)))
         })
-        .map(|st| st.row.id)
-        .collect();
+        .map(|st| st.row.id);
+    let mut left_out: Vec<RowId> = left_out.collect();
+    let (cites, kept_back) = given_to_the_room(dir, room, heads, cites).await?;
+    left_out.extend(kept_back);
     Ok(CountedCites { cites, left_out })
+}
+
+/// The most rows behind a named one that are looked at.
+const BEHIND_A_CITE: usize = 4096;
+
+/// v63.11.0 — **of `ids`, those that every member of `room` is given with all that stands behind
+/// them**, and the others: everything there is placed in that room or in the Commons, but for what is
+/// behind `heads` already. A row that names one of the others waits wherever that is not held. So
+/// whoever signs such a row, and hands what it names to one node alone, would have that node stall
+/// the room for everybody else.
+///
+/// # Errors
+/// Read failures.
+pub(crate) async fn given_to_the_room<D>(
+    dir: &D,
+    room: &GroupId32,
+    heads: &[RowId],
+    ids: Vec<RowId>,
+) -> Result<(Vec<RowId>, Vec<RowId>), AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if ids.is_empty() {
+        return Ok((ids, Vec::new()));
+    }
+    let founding = find_room(dir, room).await?;
+    let here = match rows::load_row(dir, &founding).await? {
+        rows::Loaded::Row(r) => RoomNames::of_founding(&founding, Some(&r)),
+        _ => RoomNames::of_founding(&founding, None),
+    };
+    let is_given = |r: &PRow| match text_member(r, "cohort_scope").as_deref() {
+        Some("federation" | "species" | "biosphere") => true,
+        Some("self") => false,
+        _ => room_of_row(r).is_some_and(|g| here.names.contains(&g)),
+    };
+    let known = rows::select(dir, &RowSelector::Past(heads.to_vec())).await?;
+    let (mut given, mut kept_back) = (Vec::new(), Vec::new());
+    for id in ids {
+        let (mut seen, mut next) = (BTreeSet::from([id]), vec![id]);
+        let mut all = true;
+        while let Some(i) = next.pop().filter(|_| all) {
+            all = seen.len() <= BEHIND_A_CITE
+                && match rows::load_row(dir, &i).await? {
+                    rows::Loaded::Row(r) => {
+                        let more = r.names.iter().filter(|n| !known.contains(n));
+                        next.extend(more.copied().filter(|n| seen.insert(*n)));
+                        is_given(&r)
+                    }
+                    _ => false,
+                };
+        }
+        if all { &mut given } else { &mut kept_back }.push(id);
+    }
+    Ok((given, kept_back))
+}
+
+/// v63.11.0 — **the resignations of `room` that a row made at its newest heads names**, a report
+/// as well as a counted one: each that concluded and is not behind those heads ([`counted_cites`]).
+///
+/// # Errors
+/// As [`counted_cites`].
+pub(crate) async fn resignations_to_name<D>(
+    dir: &D,
+    room: &GroupId32,
+) -> Result<Vec<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let heads = super::roster_heads(dir, room).await?.heads;
+    let mut theirs = Vec::new();
+    for id in counted_cites(dir, room, &heads).await?.cites {
+        if let rows::Loaded::Row(r) = rows::load_row(dir, &id).await? {
+            if resignation_of(&r, room) {
+                theirs.push(id);
+            }
+        }
+    }
+    Ok(theirs)
 }
 
 /// v63.7.0 (CC 3.1.3.2; CIRISPersist#1381) — **what a row that keeps content of

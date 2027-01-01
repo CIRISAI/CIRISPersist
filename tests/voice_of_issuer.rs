@@ -470,6 +470,7 @@ async fn join_room(
         &prop_row.0,
         None,
         &RoomVoice::Public,
+        &[],
         at + 10,
     )
     .expect("acceptance");
