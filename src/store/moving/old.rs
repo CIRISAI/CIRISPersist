@@ -12,7 +12,7 @@ use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
 use super::facts::{Fact, Given, NotRead, Piece, Table};
-use super::look::{beside, count, itself, Look, Uses, MARK};
+use super::look::{beside, count, Look, Uses, MARK};
 use super::over::{point, tables, Broken, Refused, STATEMENTS};
 use super::tables::{Class, Holds, ReadBy, TABLES};
 use crate::federation::at_rest_cascade::resolve_persisted_content_master;
@@ -93,7 +93,7 @@ fn with_zeros(path: &Path, head: u64) -> Result<Option<u64>, Refused> {
 }
 
 impl Old {
-    /// Take the file, which has to be there. Nobody else can read or write it until this goes. It writes nothing.
+    /// Take the file, which has to be there; `path` is no link to it. Nobody else can read or write it until this goes. It writes nothing.
     pub(super) fn take(path: &Path) -> Result<Self, Refused> {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let c = Connection::open_with_flags(path, flags)?;
@@ -115,7 +115,7 @@ impl Old {
         super::facts::give_functions(&c)?;
         Ok(Self {
             c: Arc::new(Mutex::new(c)),
-            file: itself(path),
+            file: path.to_owned(),
         })
     }
 

@@ -24,7 +24,7 @@ EDITS = [
     (OVER, "        Err(e) if there == Folder::Store && !matches!(version, Ok(version) if version < MARK) => {", "        Err(e) if !P(66) && there == Folder::Store && (P(67) || !matches!(version, Ok(version) if version < MARK)) => {"),
     (OVER, "        Err(e) if there == Folder::Copy && matches!(version, Ok(version) if version >= MARK) => {", "        Err(e) if !P(68) && there == Folder::Copy && matches!(version, Ok(version) if version >= MARK) => {"),
     (OLD, "        if (all - free).saturating_mul(size) > LITTLE {", "        if !P(69) && (all - free).saturating_mul(size) > LITTLE {"),
-    (OLD, "            file: itself(path),", "            file: if P(70) { path.to_owned() } else { itself(path) },"),
+    (OVER, "    let (given, old) = (old, &*itself(old));", "    let (given, old) = (old, &*(if P(70) { old.to_owned() } else { itself(old) }));"),
     (LOOK, "    let file = itself(path);\n", "    let file = if P(71) { path.to_owned() } else { itself(path) };\n"),
     (LOOK, "        FROM if number(&not_finished())? > 0 =>", "        FROM if !P(72) && number(&not_finished())? > 0 =>"),
     (ASK, "                old.retain(|row| !self.unplaced.own.contains(row));", "                old.retain(|row| P(73) || !self.unplaced.own.contains(row));"),
