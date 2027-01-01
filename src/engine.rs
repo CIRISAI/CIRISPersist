@@ -99,6 +99,9 @@ use crate::store::Error as StoreError;
 mod chunk_doors;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub mod piece_doors;
+// CIRISPersist#1389 — the doors a host takes in place of asking for a backend by name.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub mod host_doors;
 
 // v62.0.3 — the two reads about one person.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
