@@ -447,22 +447,14 @@ pub(in crate::store::ceg) fn seed_is_in_use(store: &CegStore, absence: &Absence)
     Ok(false)
 }
 
-/// [`active`] for whoever decides by it. The records of the keys are read one by one, so a change of the key that comes between can show
-/// none as the active one, or two. Anything but one is asked again under the writers' lock.
+/// [`active`] as it is at one moment: a change of the key between two records would show none as the active one, or two.
 async fn active_now(
     ceg: &CegBackend,
     function: &'static str,
 ) -> Result<Option<ActiveRow>, SecretsError> {
     let absence = ceg.absence();
-    let look = move |store: &CegStore| active(store, &absence);
-    if let Ok(Some(key)) = ceg.store(function, look.clone()).await {
-        return Ok(Some(key));
-    }
-    ceg.statements(function, move |s| {
-        let (store, _alone) = (s.store, s.lock());
-        look(store)
-    })
-    .await
+    ceg.listing(function, move |store| active(store, &absence))
+        .await
 }
 
 /// What needs the active master key, on a thread where it may take its time.
@@ -867,20 +859,6 @@ fn change_key(
     Ok((done, failures))
 }
 
-/// The newest secret of a list. If that one is damaged it is an error, and not the one before it.
-fn newest_in(store: &CegStore, list: &[u8]) -> Kept<Option<Row>> {
-    loop {
-        let first = store.facts(SECRETS.lists, list, 1)?.pop();
-        let Some(place) = first.filter(|place| place.starts_with(list)) else {
-            return Ok(None);
-        };
-        // none: it was forgotten since its place was read, and then the one before it is the newest
-        if let Some(row) = SECRETS.get(store, &place[place.len() - 32..])? {
-            return Ok(Some(row));
-        }
-    }
-}
-
 impl SecretsService for CegBackend {
     async fn store_secret(
         &self,
@@ -910,8 +888,8 @@ impl SecretsService for CegBackend {
     ) -> Result<Option<String>, SecretsError> {
         let (list, absence) = (of(OF_NAME, key.as_bytes()), self.absence());
         let found = self
-            .store("retrieve_secret", move |store| {
-                let row = newest_in(store, &list)?;
+            .listing("retrieve_secret", move |store| {
+                let row = SECRETS.first_in(store, &list)?;
                 // also where one is found: a newer one of this name may be lost
                 absence.may_lack("retrieve_secret");
                 let Some(row) = row else {
@@ -996,30 +974,35 @@ impl SecretsService for CegBackend {
         filter: SecretsListFilter,
     ) -> Result<Vec<SecretReference>, SecretsError> {
         let (limit, absence) = (limit.min(10_000), self.absence());
-        self.store("list_stored_secrets", move |store| {
+        self.listing("list_stored_secrets", move |store| {
             absence.may_lack("list_stored_secrets");
             let wants = [
-                ("source_message_id", OF_SOURCE, filter.source_message_id),
-                ("detected_pattern", OF_PATTERN, filter.pattern),
+                (
+                    "source_message_id",
+                    OF_SOURCE,
+                    filter.source_message_id.as_deref(),
+                ),
+                ("detected_pattern", OF_PATTERN, filter.pattern.as_deref()),
                 (
                     "sensitivity_level",
                     OF_SENSITIVITY,
-                    filter.sensitivity.map(|s| sensitivity_str(s).to_owned()),
+                    filter.sensitivity.map(sensitivity_str),
                 ),
             ];
             let after = filter.created_after.map(fmt_datetime);
             let before = filter.created_before.map(fmt_datetime);
             let fits = |row: &Row| {
                 let at = text_of(row, "created_at");
-                wants.iter().all(|(column, _, want)| {
-                    want.as_ref().is_none_or(|want| text_is(row, column, want))
-                }) && after.as_deref().is_none_or(|after| at >= after)
+                wants
+                    .iter()
+                    .all(|(column, _, want)| want.is_none_or(|want| text_is(row, column, want)))
+                    && after.as_deref().is_none_or(|after| at >= after)
                     && before.as_deref().is_none_or(|before| at < before)
             };
             // the list of the first thing that is asked for, from the newest that can fit to the oldest
             let asked = wants
                 .iter()
-                .find_map(|(_, list, want)| want.as_ref().map(|want| of(*list, want.as_bytes())));
+                .find_map(|(_, list, want)| want.map(|want| of(*list, want.as_bytes())));
             let list = asked.unwrap_or_else(|| vec![ALL_SECRETS]);
             let mut from = list.clone();
             if let Some(before) = before.as_deref().and_then(in_order) {
@@ -1030,7 +1013,9 @@ impl SecretsService for CegBackend {
             if limit == 0 {
                 return Ok(all);
             }
-            SECRETS.each_in(store, &list, &from, &mut |row| {
+            // one that cannot be read hides no other, for who wants to forget one needs its uuid
+            let serving = SECRETS.serving("list_stored_secrets");
+            serving.each_in(store, &list, &from, &mut |row| {
                 let at = in_order(text_of(&row, "created_at"));
                 if oldest.zip(at).is_some_and(|(oldest, at)| at < oldest) {
                     return Ok(false);
@@ -1194,14 +1179,18 @@ impl SecretsService for CegBackend {
         const NAME: &str = "get_service_stats";
         let absence = self.absence();
         let mut stats = self
-            .store(NAME, move |store| {
+            .listing(NAME, move |store| {
                 absence.may_lack("get_service_stats");
-                let mut filters = vec![];
-                FILTER.each(store, &[], &mut |row| {
-                    filters.push(row);
+                // settings and keys that cannot be read are not counted: where the master key is has to be told all the same
+                let (mut filters, serving) = (vec![], FILTER.serving("get_service_stats"));
+                walk(store, FILTER.rows, &[], &[], &mut |key| {
+                    filters.extend(serving.get(store, key)?);
                     Ok(true)
                 })?;
-                let (mut put_away, _) = keys(store)?;
+                let (mut put_away, damaged) = keys(store)?;
+                if damaged {
+                    absence.left_out("get_service_stats");
+                }
                 put_away.retain(|key| key.cell("deactivated_at").is_some());
                 // SQLite's `datetime('now', '-24 hours')`
                 let since = now() - chrono::Duration::hours(24);
@@ -1251,13 +1240,15 @@ impl SecretsService for CegBackend {
             None => vec![ALL_LOOKS],
         };
         let (limit, absence) = (limit.min(10_000), self.absence());
-        self.store("get_access_logs", move |store| {
+        self.listing("get_access_logs", move |store| {
             absence.may_lack("get_access_logs");
             let (mut all, mut wrong) = (vec![], None);
             if limit == 0 {
                 return Ok(all);
             }
-            LOOKS.each_in(store, &list, &list, &mut |row| {
+            // one that cannot be read does not hide who looked at all the others
+            let serving = LOOKS.serving("get_access_logs");
+            serving.each_in(store, &list, &list, &mut |row| {
                 match look(&row) {
                     Ok(row) => all.push(row),
                     Err(e) => wrong = Some(e),

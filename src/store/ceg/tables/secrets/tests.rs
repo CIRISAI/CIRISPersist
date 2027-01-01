@@ -1,6 +1,7 @@
 //! What needs the inside of the crate: the seal of the platform that is played here, the records as they are, the power that
 //! goes at every step. The scenes over the trait are in `tests/tables_secrets.rs`.
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 
 use ceg_store::sim::{Rng, SimFiles};
 use ciris_keyring::SecureBlobStorage as _;
@@ -1028,46 +1029,24 @@ async fn there_is_an_active_key_all_the_time() {
     }
 }
 
-/// The newest secret of a name is forgotten while it is asked for. Then the one before it is the answer, and not none.
+/// The newest secret of a name is forgotten while it is asked for, and the one before it, each only while the other is there. So there is
+/// always an answer, and never none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_one_before_it_is_found_while_the_newest_goes() {
     let ceg = Arc::new(CegBackend::open_in_memory().await.expect("a store"));
     ceg.rotate_master_key(None, me()).await.expect("a key");
     let stored = ceg.store_secret("a".into(), "one".into(), me()).await;
     stored.expect("stored");
-    let mut newer = held(&ceg, &SECRETS).await.remove(0);
-    let id = Uuid::new_v4().to_string();
+    let older = held(&ceg, &SECRETS).await.remove(0);
+    let mut newer = older.clone();
     newer
-        .set("secret_uuid", id.as_str())
+        .set("secret_uuid", Uuid::new_v4().to_string().as_str())
         .set("created_at", filled_in(now() + chrono::Duration::days(1)));
-    let is_over = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut readers = vec![];
-    for _ in 0..3 {
-        let (ceg, is_over) = (Arc::clone(&ceg), Arc::clone(&is_over));
-        readers.push(tokio::spawn(async move {
-            while !is_over.load(std::sync::atomic::Ordering::SeqCst) {
-                let found: Result<bool, SecretsError> = ceg
-                    .store("a_look", |store| {
-                        for _ in 0..100 {
-                            if newest_in(store, &of(OF_NAME, b"a"))?.is_none() {
-                                return Ok(false);
-                            }
-                        }
-                        Ok(true)
-                    })
-                    .await;
-                assert!(found.expect("a look"), "there is none");
-            }
-        }));
-    }
-    for _ in 0..1500 {
-        put(&ceg, &SECRETS, vec![newer.clone()]).await;
-        assert!(ceg.forget_secret(&id, me()).await.expect("forgotten"));
-    }
-    is_over.store(true, std::sync::atomic::Ordering::SeqCst);
-    for reader in readers {
-        reader.await.expect("one each time");
-    }
+    let look = |ceg: Arc<CegBackend>| async move {
+        let found = ceg.retrieve_secret("a", me()).await.expect("a look");
+        usize::from(found.as_deref() == Some("one"))
+    };
+    one_of_two_is_always_seen(&SECRETS, (newer, older), look, ceg, 0, 4000).await;
 }
 
 /// Many ask for the content master of a new store at one time, and hear the same. Many order new keys at one time, and one order is
@@ -1207,4 +1186,145 @@ async fn what_a_key_change_names_can_be_forgotten_by_that_name() {
         .cell("deactivated_at")
         .is_some());
     assert_eq!(texts(&ceg).await, set_of(&["one", "three", "four"]));
+}
+
+/// One record at the front of a list and one at its end, with many between: a writer puts the one and then takes the other away, over and
+/// over, so that one of the two is there at each moment. Whoever lists sees one of them each time, and all that are between.
+async fn one_of_two_is_always_seen<F>(
+    table: &'static Table,
+    (front, back): (Row, Row),
+    look: impl Fn(Arc<CegBackend>) -> F + Clone + Send + 'static,
+    ceg: Arc<CegBackend>,
+    between: usize,
+    rounds: usize,
+) where
+    F: Future<Output = usize> + Send + 'static,
+{
+    put(&ceg, table, vec![front.clone()]).await;
+    let is_over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut readers = vec![];
+    for _ in 0..3 {
+        let (ceg, is_over, look) = (Arc::clone(&ceg), Arc::clone(&is_over), look.clone());
+        readers.push(tokio::spawn(async move {
+            while !is_over.load(std::sync::atomic::Ordering::SeqCst) {
+                let seen = look(Arc::clone(&ceg)).await;
+                assert!((between + 1..=between + 2).contains(&seen), "{seen}");
+            }
+        }));
+    }
+    for _ in 0..rounds {
+        for (comes, goes) in [(&back, &front), (&front, &back)] {
+            put(&ceg, table, vec![comes.clone()]).await;
+            let key = table.key_of(goes).expect("its key");
+            let gone: Result<(), SecretsError> = ceg
+                .statements("a_forget", move |s| {
+                    let (store, _alone) = (s.store, s.lock());
+                    let mut batch = Batch::default();
+                    assert!(table.delete(store, &mut batch, &key)?);
+                    Ok(batch.write(store)?)
+                })
+                .await;
+            gone.expect("gone");
+        }
+    }
+    is_over.store(true, std::sync::atomic::Ordering::SeqCst);
+    for reader in readers {
+        reader.await.expect("one of them each time");
+    }
+}
+
+const BETWEEN: i64 = 600;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_list_of_secrets_is_of_one_moment() {
+    let ceg = Arc::new(CegBackend::open_in_memory().await.expect("a store"));
+    let secret = |minute: i64| {
+        let mut row = new_row(Uuid::new_v4(), "a", Sensitivity::Low, "p");
+        let at = now() + chrono::Duration::minutes(minute);
+        set_sealed(
+            &mut row,
+            Sealed {
+                ciphertext: vec![1; 32],
+                salt: vec![2; 16],
+                nonce: vec![3; 12],
+            },
+            "no key",
+        );
+        row.set("created_at", filled_in(at));
+        row
+    };
+    put(&ceg, &SECRETS, (1..=BETWEEN).map(secret).collect()).await;
+    let look = |ceg: Arc<CegBackend>| async move {
+        let all = ceg.list_stored_secrets(9999, Default::default()).await;
+        all.expect("a list").len()
+    };
+    let ends = (secret(BETWEEN + 1), secret(0));
+    one_of_two_is_always_seen(&SECRETS, ends, look, ceg, BETWEEN as usize, 400).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_list_of_looks_is_of_one_moment() {
+    let ceg = Arc::new(CegBackend::open_in_memory().await.expect("a store"));
+    let look_at = |n: i64| {
+        let mut row = Row::default();
+        row.set("log_id", n)
+            .set("accessor", "me")
+            .set("operation", "forget")
+            .set("success", true)
+            .set("created_at", filled_in(now()));
+        row
+    };
+    put(&ceg, &LOOKS, (2..BETWEEN + 2).map(look_at).collect()).await;
+    let look = |ceg: Arc<CegBackend>| async move {
+        let all = ceg.get_access_logs(None, 9999).await;
+        all.expect("the looks").len()
+    };
+    let ends = (look_at(BETWEEN + 2), look_at(1));
+    one_of_two_is_always_seen(&LOOKS, ends, look, ceg, BETWEEN as usize, 400).await;
+}
+
+/// A record that cannot be read hides no other from who looks at the lists and the statistics, and each such answer is counted. What
+/// decides gives the error.
+#[tokio::test]
+async fn what_a_list_lacks_is_counted() {
+    let ceg = CegBackend::open_in_memory().await.expect("a store");
+    ceg.rotate_master_key(None, me()).await.expect("a key");
+    some(&ceg).await;
+    assert!(change(&ceg).await.0);
+    let other = FilterUpdateRequest {
+        config_id: "other".into(),
+        new_config: serde_json::json!({"patterns": []}),
+    };
+    ceg.update_filter_config(other, me()).await.expect("set");
+    let given = |read| ceg.absence().given(read);
+    let stats = ceg.get_service_stats().await.expect("the statistics");
+    assert_eq!((stats.active_filters, stats.rotation_count), (2, 1));
+    let looks = ceg.get_access_logs(None, 999).await.expect("the looks");
+    assert_eq!(uuids(&ceg).await.len(), 4);
+    let reads = [
+        "list_stored_secrets",
+        "get_access_logs",
+        "get_service_stats",
+    ];
+    assert_eq!(reads.map(given), [0; 3]);
+
+    let newest = of_name(&ceg, "a name").await.remove(0);
+    damage(&ceg, &SECRETS, SECRETS.at(&[&newest])).await;
+    assert_eq!(uuids(&ceg).await.len(), 3);
+    damage(&ceg, &LOOKS, LOOKS.at_number(looks[2].log_id)).await;
+    let now = ceg.get_access_logs(None, 999).await.expect("the looks");
+    assert_eq!(now.len(), looks.len() - 1);
+    damage(&ceg, &FILTER, FILTER.at(&["other"])).await;
+    let now = ceg.get_service_stats().await.expect("the statistics");
+    assert_eq!((now.active_filters, now.total_secrets), (1, 4));
+    assert_eq!(now.master_key, MasterKeyState::Usable);
+    assert_eq!(reads.map(given), [1; 3]);
+    let keys = held(&ceg, &KEYS).await;
+    let put_away = keys.iter().find(|key| !is_active(key)).expect("the old");
+    damage(&ceg, &KEYS, KEYS.key_of(put_away).expect("its key")).await;
+    let now = ceg.get_service_stats().await.expect("the statistics");
+    assert_eq!(now.rotation_count, 0);
+    assert_eq!(given("get_service_stats"), 3);
+    let read = ceg.retrieve_secret("a name", me()).await;
+    assert!(matches!(read, Err(SecretsError::Backend(_))), "{read:?}");
 }
