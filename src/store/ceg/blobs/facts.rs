@@ -212,6 +212,22 @@ pub(in crate::store::ceg) fn under(
     }
 }
 
+/// Every record of a space, in the order of its keys, and whether a damaged one was passed over. The caller says so
+/// (`absence.left_out`), for the answer lacks it.
+pub(in crate::store::ceg) fn every<T: DeserializeOwned>(
+    store: &CegStore,
+    space: Space,
+) -> Result<(Vec<T>, bool)> {
+    let (mut records, mut passed_over) = (vec![], false);
+    for key in under(store, space, &[])? {
+        match get::<T>(store, space, &key) {
+            Err(Error::Damaged { .. }) => passed_over = true,
+            read => records.extend(read?),
+        }
+    }
+    Ok((records, passed_over))
+}
+
 /// Is there a key that begins with `prefix`? The first of them.
 pub(super) fn first_under(
     store: &CegStore,

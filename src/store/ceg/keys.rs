@@ -74,6 +74,15 @@ pub(super) fn hash(id: &str) -> [u8; 32] {
     Sha256::digest(id).into()
 }
 
+/// The line of this key in the space, read.
+fn decode_fact<T: serde::de::DeserializeOwned>(
+    store: &CegStore,
+    at: &[u8],
+) -> Result<Option<T>, StoreError> {
+    let fact = store.fact(spaces::KEYS, at)?;
+    fact.map(|f| decode(&f)).transpose()
+}
+
 fn key_of(store: &CegStore, key_id: &str) -> Result<Option<Key>, StoreError> {
     let fact = store.fact(spaces::KEYS, &hash(key_id))?;
     fact.map(|f| decode(&f)).transpose()
@@ -535,7 +544,36 @@ impl CegBackend {
         &self,
         identity_type: &str,
     ) -> Result<Vec<crate::federation::KeyRecord>, crate::federation::Error> {
-        not_yet("list_keys_by_identity_type")
+        let (identity_type, absence) = (identity_type.to_owned(), self.absence());
+        self.store("list_keys_by_identity_type", move |store| {
+            let (mut keys, mut passed_over) = (vec![], false);
+            let mut from = vec![];
+            loop {
+                let page = store.facts(spaces::KEYS, &from, 256)?;
+                let Some(last) = page.last() else { break };
+                from = just_after(last);
+                for at in page.into_iter().filter(|k| k != LAST_PLACE) {
+                    match decode_fact::<Key>(store, &at) {
+                        Ok(Some(key)) if key.identity_type == identity_type => keys.push(key),
+                        Err(StoreError::Damaged { .. }) => passed_over = true,
+                        read => {
+                            read?;
+                        }
+                    }
+                }
+            }
+            if passed_over {
+                absence.left_out("list_keys_by_identity_type");
+            }
+            absence.may_lack("list_keys_by_identity_type");
+            // SQLite's `ORDER BY key_id` compares the bytes of the texts
+            keys.sort_by(|a, b| a.key_id.cmp(&b.key_id));
+            Ok(keys
+                .into_iter()
+                .map(Key::record)
+                .collect::<Result<_, _>>()?)
+        })
+        .await
     }
 
     pub(crate) async fn lookup_role_withdrawal(

@@ -174,6 +174,14 @@ spaces! {
     /// This statement was proven a voice of its issuer. Key: the number of the rules, 8 bytes, the high byte first, then the
     /// statement's id. No value.
     VOICE_PROOF = 56;
+
+    // ---- the certificates and revoked tokens of a host's sign-in (`certs.rs`). 57 and 58 are kept for step 4.
+    /// A Wise-Authority certificate, as `wa_cert` keeps it. Key: SHA-256 of the certificate's id. The record is the value.
+    WA_CERT = 59;
+    /// Whose certificate a `jwt_kid` is, so that one is in no two. Key: SHA-256 of the kid. The value is the certificate's id.
+    WA_CERT_KID = 60;
+    /// A service token that was revoked. Key: SHA-256 of the token's hash. The record is the value.
+    REVOKED_TOKEN = 61;
 }
 
 #[cfg(test)]

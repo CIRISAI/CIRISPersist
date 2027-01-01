@@ -530,7 +530,16 @@ impl CegBackend {
         &self,
         sha256: &[u8; 32],
     ) -> Result<Option<String>, crate::federation::BlobError> {
-        not_yet("blob_cohort_scope")
+        // Nothing is counted as read: SQLite's does not mark the blob as used either.
+        let (sha, absence) = (*sha256, self.absence());
+        self.store("blob_cohort_scope", move |store| {
+            let Some(row) = work::row_of(store, &sha)? else {
+                absence.may_lack("blob_cohort_scope");
+                return Ok(None);
+            };
+            Ok(Some(row.scope))
+        })
+        .await
     }
 
     pub(crate) async fn delete_blob(
