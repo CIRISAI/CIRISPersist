@@ -3,7 +3,7 @@
 **31 December 2026.** Read this page first; it is written so that somebody who has seen nothing else can go on. `PLAN.md` beside it is the journal: every decision with its time and
 its reason, 7,000 lines, not a summary. It ends on 30 December. Where the two differ, this page holds.
 
-A word used all over: **the hash** is the one commit of step 1 on which every check has run and which everybody then builds on.
+A word used all over: **the hash** is the one commit of step 1 on which every check has run and which everybody then builds on. It is `b42591d82`; the tests and texts were corrected after it, the source was not.
 
 ## In short
 

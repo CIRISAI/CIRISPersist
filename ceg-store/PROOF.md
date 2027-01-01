@@ -2,14 +2,13 @@
 
 ## What stands on this head (2026-12-31): read this first
 
-**The candidate for the hash is `b42591d82`; what follows it changes tests, planted mistakes and texts alone.** `src`, the Cargo files and `tests/store_common` are byte for byte those of `21a252069`. **No hash is
-named yet**: what is owed is under "What is NOT run on this `src`".
-The rest of this page is older in many places; each number there names the commit it was made on and says nothing of a later one. `src` is closed until the round for size.
+**The hash is `b42591d82`: the source on which every check has run.** What follows it changes tests, planted mistakes and texts alone. `src`, the Cargo files and `tests/store_common` are byte for byte those of `21a252069`.
+What did not run is under "What is NOT run on this `src`". The rest of this page is older in many places; each number there names the commit it was made on and says nothing of a later one. What changes the source next is in `OPEN.md`.
 
 ### What was run, on what, and by whom
 
 "The owner's machine" is Linux, 32 processors, a build with optimisation. "The fork" is a copy of this repository outside the organisation, on GitHub's machines: 4 processors, Linux unless another is named. The work
-went on in both on 31 December, after the cloud sessions of the parts had been stopped. Each commit named has the same `src`, Cargo files and `tests/store_common` as the candidate.
+went on in both on 31 December, after the cloud sessions of the parts had been stopped. Each commit named has the same `src`, Cargo files and `tests/store_common` as the hash.
 
 | What | On | Result | By |
 |---|---|---|---|
@@ -90,7 +89,11 @@ The tests that were corrected after the round of sixteen (`log_reserve_short`, `
 
 ### On macOS and Windows
 
-THREE_SYSTEMS
+Run 53047036045 of the fork, on 4a02bcca5: macOS on both processors and Windows, each in two halves, every job green. Nothing is red in the whole suite: half A 523 tests on each Mac and 520 on
+Windows, half B 211 and 206, then the six mistakes and Clippy. The library's own tests are in both halves, and what Windows has less is for Unix only. On macOS and Windows no mistake was planted: that was on Linux.
+
+One step more only measures, and may be red: whether each reader passes a writer twice at most before its turn. It was red on all three, with 9 and 10 reads. Promised are 8 for a writer that
+sleeps, and the test of that is green on all three.
 
 ### What is only read, and shown by no test
 
