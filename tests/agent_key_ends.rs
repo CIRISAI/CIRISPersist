@@ -5,6 +5,8 @@
 
 #[path = "common/agent_scene.rs"]
 mod agent_scene;
+#[path = "common/big_stack.rs"]
+mod big_stack;
 #[path = "common/erase_scene.rs"]
 mod erase_scene;
 
@@ -339,15 +341,15 @@ async fn a_key_ends_itself() {
 /// A new owner: the keys the old one added do not count, the old one has no more
 /// say, and the new one cannot add them again, which would hold good what they
 /// signed in between. A new key the new owner adds counts.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_new_owner_adds_new_keys() {
-    new_owner().await;
+#[test]
+fn a_new_owner_adds_new_keys() {
+    big_stack::big(new_owner);
 }
 
 /// The same with each binding of the agent by the agent's own leaf.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_new_owner_adds_new_keys_by_the_agents_leaf() {
-    with_the_agents_leaf(new_owner()).await;
+#[test]
+fn a_new_owner_adds_new_keys_by_the_agents_leaf() {
+    big_stack::big(|| with_the_agents_leaf(new_owner()));
 }
 
 async fn new_owner() {

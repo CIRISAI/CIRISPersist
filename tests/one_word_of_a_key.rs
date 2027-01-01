@@ -536,6 +536,18 @@ async fn an_agent_leaves_twice(dsn: &str) {
     }
 }
 
+/// Whether the node keeps this statement and reads it as no word of whom it names (CC 4.5.4).
+async fn is_kept_and_nobodys(w: &World, statement: &[u8]) -> bool {
+    let kept = w.engine().put_edition2_statement(statement, None).await;
+    kept.expect("no row is refused for what another says");
+    let dir = w.engine().federation_directory();
+    let row = id(statement);
+    let voices = dir.edition2_voices(&row).await.expect("its voices");
+    assert_eq!(voices, [statement]);
+    let read = load_row(dir.as_ref(), &row).await.expect("read");
+    !matches!(read, Loaded::Row(_))
+}
+
 /// What an agent wrote as the person is not theirs, in whichever order the rows come: also where the
 /// node had read the message before it held the agent's word, or a voice of its admission. Two
 /// stores.
@@ -554,8 +566,7 @@ async fn a_statement_before_what_it_stands_on(dsn: &str) {
         .invites_by_a_key(&w.ra, &others, &g, &named, &[h1], T0 + 300)
         .await;
     let said = says(&w, &g, p, &h2, None, T0 + 400).await;
-    let here = w.engine().put_edition2_statement(&said, None).await;
-    assert!(here.is_err(), "here it comes after, and is refused");
+    assert!(is_kept_and_nobodys(&w, &said).await, "here it comes after");
     let voices = w.engine().federation_directory().edition2_voices(&h2).await;
     let one = voices.expect("its voices").pop().expect("a voice");
     for (what, lacks) in [("all", &[][..]), ("G's word", &word), ("a voice", &one)] {
@@ -824,8 +835,8 @@ async fn an_agent_writes_as_the_person(dsn: &str) {
         let room = w.room().await.expect("the room");
         assert!(room.contains(&g.pen.iss), "G is in");
         let said = says(&w, &g, p, &h2, None, T0 + 400).await;
-        let kept = w.engine().put_edition2_statement(&said, None).await;
-        assert!(kept.is_err(), "named {named}, by a phone {by_a_phone}");
+        let what = format!("named {named}, by a phone {by_a_phone}");
+        assert!(is_kept_and_nobodys(&w, &said).await, "{what}");
     }
 }
 
