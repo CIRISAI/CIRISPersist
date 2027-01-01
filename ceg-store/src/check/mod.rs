@@ -33,7 +33,7 @@ use crate::{
     files::Files,
     index::{Index, Line, MemoryIndex, Table, Walk},
     log::{Damage, Log},
-    types::{At, Entry, Held, Id, Number, Reading, Rule},
+    types::{At, Entry, Held, Id, NoRule, Number, Reading, Rule},
     Error, Result,
 };
 use std::{
@@ -179,18 +179,6 @@ pub struct Answer {
     pub by_rule: bool,
     /// The index gave an error, and the comparison ended there.
     pub broke_off: Option<Error>,
-}
-
-/// Nobody's rule.
-struct NoRule;
-
-impl Rule for NoRule {
-    fn version(&self) -> u64 {
-        0
-    }
-    fn read(&self, _: &[u8]) -> Reading {
-        Reading::default()
-    }
 }
 
 fn hex(b: &[u8]) -> String {

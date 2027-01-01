@@ -1091,6 +1091,34 @@ fn a_log_that_is_lost_whole_twice_counts_twice() {
     }
 }
 
+/// Whoever judges the loss of a log has heard of it: no later open tells it, also if the host wrote nothing and closed nothing.
+#[test]
+fn a_loss_that_was_judged_is_told_no_more() {
+    let told = |o: &Opening| o.damage.iter().any(|d| d.kind == Harm::BegunAnew);
+    for (which, begins) in [(Which::Statements, "log-"), (Which::Facts, "own-")] {
+        for closed in [false, true] {
+            let (disk, ..) = filled(settings(), true);
+            let files = SimFiles::from_disk(disk, false);
+            let mut anew = settings();
+            anew.log.begin_lost_anew = true;
+            for name in files.disk().0.keys().filter(|n| n.starts_with(begins)) {
+                ceg_store::files::Files::delete(&files, name).unwrap();
+            }
+            for _ in 0..3 {
+                let (_, opening) = open_as(&files, 1, anew).unwrap();
+                assert!(told(&opening), "{begins}: {opening:?}");
+            }
+            let (s, _) = open_as(&files, 1, anew).unwrap();
+            s.remove_aside(which).unwrap();
+            if closed {
+                s.close().unwrap();
+            }
+            let (_, opening) = open_as(&files, 1, anew).unwrap();
+            assert!(!told(&opening), "{begins}, closed: {closed}: {opening:?}");
+        }
+    }
+}
+
 /// A commit that cannot write how far the log is confirmed is safe, and the door for losses says so until it is written.
 #[test]
 fn a_word_that_was_missed_is_told() {

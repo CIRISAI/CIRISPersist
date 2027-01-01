@@ -1362,15 +1362,15 @@ fn a_read_that_fails_is_not_taken_for_nothing() {
 
 /// A host goes by the number of losses: a higher one than it saw means that more was lost. So the number must not rise by itself. The end of a log is lost, only the
 /// word of the close knows it, and an open was killed at any place, met an error, or had so little room that a part of a header got into the file: then the
-/// end is at another place than before. Whatever the first open that succeeds says, those after it say the same: closed or not, with the index and without.
-///
-/// How many it says first is not asked to be the same: after 88 of 6,248 of these stops one loss counted once more than undisturbed (4 and not 3).
+/// end is at another place than before. The first open that succeeds says the number that an undisturbed one says, and those after it the same: closed or not, with
+/// the index and without.
 #[test]
 fn the_number_of_losses_does_not_rise_by_itself() {
     for (of_facts, index) in [(true, true), (false, true), (true, false)] {
         let (disk, set) = only_the_close_knows(of_facts, index);
         let whole = SimFiles::from_disk(disk.clone(), true);
-        drop(open_where(&whole, false, set).unwrap());
+        let right = open_where(&whole, false, set).unwrap().1.counts;
+        let right = (right.facts, right.statements);
         let (record, operations) = (whole.record(), whole.operations());
         let mut stopped: Vec<_> = (0..=record.len()).step_by(3).map(|n| record.killed(n).disk()).collect();
         for n in (0..operations * 3).step_by(7) {
@@ -1415,6 +1415,9 @@ fn the_number_of_losses_does_not_rise_by_itself() {
             }
         }
         println!("facts {of_facts}, index {index}: {} stops, first numbers {firsts:?}", stopped.len());
-        assert!(stopped.len() > 80 && firsts.len() < 3 && firsts.keys().all(|(f, s)| f + s > 0), "{firsts:?}");
+        assert!(
+            stopped.len() > 80 && right.0 + right.1 > 0 && firsts.keys().all(|n| *n == right),
+            "{firsts:?}, and not {right:?}"
+        );
     }
 }

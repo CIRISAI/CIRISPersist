@@ -45,7 +45,7 @@ fn told(damage: &[Damage]) -> Told {
 
 /// `said`: after how many operations it was told to `say`.
 fn look(files: &SimFiles, index: &Model, said: &mut Vec<(usize, Told)>) -> Result<Looked> {
-    let (log, o) = Log::open_saying(Arc::new(files.clone()), SETTINGS, index.covers, &mut |damage| {
+    let (log, o) = Log::open_saying(Arc::new(files.clone()), SETTINGS, index.covers, &TestRule, &mut |damage| {
         said.push((files.record().len(), told(damage)));
         Ok(())
     })?;

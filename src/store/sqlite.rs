@@ -965,7 +965,10 @@ impl SqliteBackend {
     /// The writer connection: open the file, then the profile's pragma
     /// block, with nothing prepared in between (under `SingleProcess` the
     /// block's first statement must be the connection's first).
-    fn open_writer(path: &str, host: crate::store::HostStoreProfile) -> Result<Connection, Error> {
+    pub(crate) fn open_writer(
+        path: &str,
+        host: crate::store::HostStoreProfile,
+    ) -> Result<Connection, Error> {
         #[cfg_attr(not(test), allow(unused_mut))]
         let mut writer =
             Connection::open(path).map_err(|e| Error::Backend(format!("sqlite open: {e}")))?;
@@ -1112,6 +1115,22 @@ pub(crate) fn migrate_in_pieces(
     }
     versions.extend(run_sqlite(conn, &all, None, now)?.versions());
     Ok(versions)
+}
+
+/// Bring a store of an earlier release to V320, with what its open adds to the rows that were there before. For the move of it
+/// (`store::moving`): what only the columns and the indexes of SQLite's store need is left out.
+#[cfg(feature = "ceg")]
+pub(crate) fn bring_up(conn: &mut Connection) -> Result<(), Error> {
+    use crate::federation::edition2::index_reads;
+    crate::store::sqlite_temp::use_a_temporary_directory(conn);
+    let failed = |what: &str, e: &dyn std::fmt::Display| Error::Migration {
+        sqlstate: None,
+        detail: format!("{what}: {e}"),
+    };
+    migrate_in_pieces(conn).map_err(|e| failed("sqlite migrations", &e))?;
+    index_reads::backfill_sqlite(conn).map_err(|e| failed("V309 scan-column backfill", &e))?;
+    index_reads::fill_room_rows_sqlite(conn).map_err(|e| failed("V318 room-row fill", &e))?;
+    Ok(())
 }
 
 /// Whether migration `version` is in the store's history.

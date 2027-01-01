@@ -10,12 +10,12 @@ use ciris_persist::federation::edition2::store::put_row_sqlite;
 use ciris_persist::federation::steward_purge::{PurgeExecution, PurgePlane, PurgeTombstone};
 use ciris_persist::federation::{BlobStorage, FederationDirectory};
 use ciris_persist::store::ceg::on_sim::{put_disk, take_disk};
-use ciris_persist::store::moving::look::{look, Left, Stop, Uses};
+use ciris_persist::store::moving::look::{look, Stop};
 use ciris_persist::store::moving::over::{
-    at_each_point, before_a_new_one, before_it_is_used, folder_of, move_store, move_store_async,
-    At, Broken, How, Kind, Outcome, Refused,
+    at_each_point, before_it_is_used, folder_of, move_store, rehearse, At, Broken, How, Kind,
+    OldFile, Outcome, Refused,
 };
-use ciris_persist::store::moving::tables::{Class, Group};
+use ciris_persist::store::moving::tables::Class;
 use ciris_persist::store::{
     ceg::{CegBackend, Signal},
     sqlite::SqliteBackend,
@@ -314,7 +314,7 @@ fn moves_on(path: &Path) -> (Result<Outcome, Refused>, bool) {
     let (mut last, mut again) = ((0, 0), false);
     let done = move_store(path, &How::default(), &mut |at| {
         let now = match at {
-            At::Looking => (0, 0),
+            At::Beginning | At::Looking => (0, 0),
             At::Statements(n, _) => (1, n),
             At::Facts(n, _) => (2, n),
             At::Asked(n) => (3, n),
@@ -328,12 +328,25 @@ fn moves_on(path: &Path) -> (Result<Outcome, Refused>, bool) {
     (done, again)
 }
 
+fn in_use(path: &Path, old: OldFile) -> Outcome {
+    let folder = folder_of(path);
+    Outcome::New { folder, old }
+}
+
+/// What the start says that moves it: all is in the old file still.
 fn moved(path: &Path) -> Outcome {
-    Outcome::New {
-        folder: folder_of(path),
-        old_still_holds: None,
-        left: vec![],
-    }
+    in_use(path, OldFile::Whole)
+}
+
+/// What the next one says, and every one after it.
+fn emptied(path: &Path) -> Outcome {
+    in_use(path, OldFile::Empty)
+}
+
+/// The next start: it reads all of the new store and empties the old file.
+fn starts_again(path: &Path) {
+    assert_eq!(moves(path).expect("it is in use"), emptied(path));
+    is_emptied(path);
 }
 
 /// The names of all files in this folder and those in it.
@@ -437,7 +450,7 @@ async fn beside_the_old_store(is_a_link: bool) {
         std::os::unix::fs::symlink(&killed, &link).expect("a link");
         killed = link;
     }
-    let l = look(&killed, &Uses::default()).expect("look");
+    let l = look(&killed).expect("look");
     assert_eq!(l.beside_bytes, [wal.len() as u64, 45_000]);
     assert!(l.to_string().contains("beside it -shm, 45000 bytes"), "{l}");
     let how = How {
@@ -456,7 +469,7 @@ async fn beside_the_old_store(is_a_link: bool) {
     assert_eq!(zeros.load(Relaxed), 1);
     assert!(!beside("-shm").exists());
     assert_eq!(std::fs::metadata(beside("-wal")).map_or(0, |m| m.len()), 0);
-    let l = look(&killed, &Uses::default()).expect("look");
+    let l = look(&killed).expect("look");
     assert_eq!((l.beside_bytes, l.stops), ([0, 0], vec![]));
     assert_eq!(of_old(&killed).await, before);
 }
@@ -468,18 +481,27 @@ async fn a_moved_store_answers_as_before_and_the_old_file_is_empty() {
     let before = of_old(&path).await;
     assert!(before.len() > ROWS as usize);
     assert!(is_in(home.path(), WORD));
-    let zeros = the_wal_is_zeros_before_it_is_cut(&path);
     assert_eq!(moves(&path).expect("moved"), moved(&path));
+    // all of it is in the old file until the next start
+    let old = std::fs::read(&path).expect("read");
+    assert!(old.windows(WORD.len()).any(|w| w == WORD));
+    let (zeros, mut at) = (the_wal_is_zeros_before_it_is_cut(&path), vec![]);
+    let next = move_store(&path, &How::default(), &mut |now| {
+        at.push(now);
+        ControlFlow::Continue(())
+    });
     at_each_point(|_| ());
-    // the mark, and each step of the emptying that writes
+    assert_eq!(next.expect("it is in use"), emptied(&path));
+    assert_eq!(at, [At::Looking, At::Emptying]);
+    // each step of the emptying that writes
     assert!(zeros.load(Relaxed) > 10);
-    assert_eq!(of_new(&path).await, before);
     is_emptied(&path);
+    assert_eq!(of_new(&path).await, before);
     // a reader after a power cut can leave a piece of its memory there
     let shm = PathBuf::from(format!("{}-shm", path.display()));
     std::fs::write(&shm, WORD.repeat(3000)).expect("write");
     // it is said again, and changes nothing
-    assert_eq!(moves(&path).expect("moved"), moved(&path));
+    assert_eq!(moves(&path).expect("moved"), emptied(&path));
     assert_eq!(of_new(&path).await, before);
     assert!(!shm.exists(), "it is still there");
     // the release that it follows, which knows nothing of a move, does not take the old file for a new node. It reads the line of the mark as one of its migrations
@@ -494,7 +516,7 @@ async fn a_moved_store_answers_as_before_and_the_old_file_is_empty() {
     drop(old);
     // and without the old file the new store is in use
     std::fs::remove_file(&path).expect("remove");
-    assert_eq!(moves(&path).expect("moved"), moved(&path));
+    assert_eq!(moves(&path).expect("moved"), emptied(&path));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -502,11 +524,7 @@ async fn a_rehearsal_leaves_everything_as_it_was() {
     let home = tempfile::tempdir().expect("tempdir");
     let path = old_store(home.path()).await;
     let before = of_old(&path).await;
-    let how = How {
-        rehearse: true,
-        ..How::default()
-    };
-    match move_store(&path, &how, &mut go).expect("rehearsed") {
+    match rehearse(&path, &mut go).expect("rehearsed") {
         Outcome::Rehearsed {
             statements,
             rows,
@@ -536,7 +554,7 @@ async fn a_rehearsal_leaves_everything_as_it_was() {
     // a file of the host's in that folder is no store, and stops nothing
     let note = folder_of(&path).join("notes.txt");
     std::fs::write(&note, "mine").expect("write");
-    let again = move_store(&path, &how, &mut go);
+    let again = rehearse(&path, &mut go);
     assert!(matches!(again, Ok(Outcome::Rehearsed { .. })), "{again:?}");
     assert_eq!(std::fs::read(&note).expect("it is there"), b"mine");
     assert_eq!(moves(&path).expect("moved"), moved(&path));
@@ -563,11 +581,6 @@ async fn which_store_is_in_use() {
     let stopped = move_store(&path, &How::default(), &mut first);
     assert!(matches!(stopped, Err(Refused::Stopped)), "{stopped:?}");
     assert!(is_in(&folder, WORD));
-    let e = CegBackend::open(&folder)
-        .await
-        .err()
-        .expect("a copy is refused");
-    assert!(e.to_string().contains("not moved to its end"), "{e}");
     before_it_is_used(&path).expect("wiped");
     assert!(!is_in(&folder, WORD));
     assert_eq!(of_old(&path).await, before);
@@ -583,15 +596,16 @@ async fn which_store_is_in_use() {
     // moved, and then an old file is put back
     std::fs::copy(&path, &away).expect("a copy of the old file");
     assert_eq!(moves(&path).expect("moved"), moved(&path));
-    let emptied = home.path().join("emptied.db");
-    std::fs::rename(&path, &emptied).expect("away");
+    starts_again(&path);
+    let empty = home.path().join("empty.db");
+    std::fs::rename(&path, &empty).expect("away");
     std::fs::copy(&away, &path).expect("put back");
     assert!(matches!(moves(&path), Err(Refused::Unclear(_))));
     // nor is it opened by somebody who does not ask the move, as if it were the store
     assert!(matches!(before_it_is_used(&path), Err(Refused::Unclear(_))));
     std::fs::remove_file(&path).expect("remove");
     assert!(matches!(before_it_is_used(&path), Err(Refused::Unclear(_))));
-    assert_eq!(moves(&path).expect("moved"), moved(&path));
+    assert_eq!(moves(&path).expect("moved"), emptied(&path));
     std::fs::copy(&away, &path).expect("put back");
     // the same where a power cut brought back the file that said "a copy", with what was synced in it before it went. Also where the new store does not open: an error is no
     // "it is not in use", and nothing of it is wiped
@@ -638,11 +652,12 @@ async fn which_store_is_in_use() {
             "{name}: {opened}"
         );
     }
+    std::fs::remove_file(&path).expect("remove");
     assert_eq!(of_new(&path).await, before, "nothing of it was wiped");
 
     // the mark, and no new store
-    std::fs::rename(&emptied, &path).expect("back");
-    assert_eq!(moves(&path).expect("moved"), moved(&path));
+    std::fs::rename(&empty, &path).expect("back");
+    assert_eq!(moves(&path).expect("moved"), emptied(&path));
     assert!(!folder.join("copy").exists());
     std::fs::rename(&folder, home.path().join("gone")).expect("away");
     assert!(matches!(moves(&path), Err(Refused::Unclear(_))));
@@ -705,6 +720,7 @@ async fn a_stopped_move_goes_on_and_a_copy_of_another_state_does_not() {
     assert!(is_in(&folder_of(&path), signature));
     assert_ne!(now, before);
     assert_eq!(moves(&path).expect("moved"), moved(&path));
+    starts_again(&path);
     assert!(
         !is_in(home.path(), signature),
         "what was dropped is in a file"
@@ -712,8 +728,9 @@ async fn a_stopped_move_goes_on_and_a_copy_of_another_state_does_not() {
     assert_eq!(of_new(&path).await, now);
 }
 
+/// A few damaged rows stop no move: they are left out, and the new store names them at each open.
 #[tokio::test(flavor = "multi_thread")]
-async fn damaged_rows_stop_it_and_are_left_out_only_by_name() {
+async fn a_few_damaged_rows_are_left_out_and_named() {
     let home = tempfile::tempdir().expect("tempdir");
     let path = old_store(home.path()).await;
     let whole = home.path().join("whole.db");
@@ -779,52 +796,22 @@ async fn damaged_rows_stop_it_and_are_left_out_only_by_name() {
         broken(2, Kind::Row),
         broken(4, Kind::Unreadable),
     );
-    let without = |names: &[&Broken]| How {
-        without: names
-            .iter()
-            .map(|b| (b.table.to_owned(), b.key.clone()))
-            .collect(),
-        ..How::default()
-    };
-    // all are told at once, and only those that were not named
-    for (how, told) in [
-        (How::default(), vec![&first, &unreadable, &its, &bytes]),
-        (without(&[&bytes, &its]), vec![&first, &unreadable]),
-        (without(&[&unreadable, &first]), vec![&its, &bytes]),
-    ] {
-        match move_store(&path, &how, &mut go) {
-            Err(Refused::Damaged(rows)) => assert_eq!(rows.iter().collect::<Vec<_>>(), told),
-            other => panic!("{other:?}"),
-        }
-        assert!(!folder_of(&path).exists(), "something was written");
-        let l = look(&path, &Uses::default()).expect("look");
-        assert_eq!(l.stops, [], "nothing was marked");
-    }
-    // by name it goes on without them, and a whole row that was named too is not left out
-    let mut how = without(&[&bytes, &unreadable, &its, &first, &broken(3, Kind::Bytes)]);
-    how.rehearse = true;
-    match move_store(&path, &how, &mut go).expect("rehearsed") {
+    let told = [&first, &unreadable, &its, &bytes].map(Clone::clone);
+    match rehearse(&path, &mut go).expect("rehearsed") {
         Outcome::Rehearsed {
             statements,
             without,
             ..
         } => {
             assert_eq!(statements, ROWS - 5);
-            let told = [
-                first.clone(),
-                unreadable.clone(),
-                its.clone(),
-                bytes.clone(),
-            ];
             assert_eq!(without, told);
         }
         other => panic!("{other:?}"),
     }
-    how.rehearse = false;
     // Stopped when the names are written already. Then one row is whole again, and it is not left out either. And after a second stop one was
     // erased in the old store, and it is nobody's loss any more.
     for change in 0..2 {
-        let stopped = move_store(&path, &how, &mut |at| match at {
+        let stopped = move_store(&path, &How::default(), &mut |at| match at {
             At::Compared(..) => ControlFlow::Break(()),
             _ => ControlFlow::Continue(()),
         });
@@ -837,10 +824,7 @@ async fn damaged_rows_stop_it_and_are_left_out_only_by_name() {
             assert_eq!(c.execute(erase, [&ids[1]]).expect("erase"), 1);
         }
     }
-    assert_eq!(
-        move_store(&path, &how, &mut go).expect("moved"),
-        moved(&path)
-    );
+    assert_eq!(moves(&path).expect("moved"), moved(&path));
     // it answers as the store that never had these three
     let c = Connection::open(&whole).expect("open");
     for id in [&ids[0], &ids[1], &ids[4]] {
@@ -857,8 +841,8 @@ async fn damaged_rows_stop_it_and_are_left_out_only_by_name() {
         }
     }
     drop(c);
+    starts_again(&path);
     assert_eq!(of_new(&path).await, of_old(&whole).await);
-    is_emptied(&path);
     // and says at each open what is lost, until somebody offers it again
     let again = decode_statement(&its_bytes).expect("decode");
     let mut both = vec![&bytes, &first];
@@ -885,6 +869,49 @@ async fn damaged_rows_stop_it_and_are_left_out_only_by_name() {
     }
 }
 
+/// Where more of a table is damaged it may be this program that cannot read it, so nothing is done before somebody has said that it is to go on.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_damaged_rows_stop_it() {
+    ask_few();
+    let home = tempfile::tempdir().expect("tempdir");
+    let path = old_store_of(home.path(), 40).await;
+    let hurt = |n: i64| {
+        let c = Connection::open(&path).expect("open");
+        let set = "UPDATE ceg_statements SET bytes = 'no bytes' WHERE statement_id IN \
+                   (SELECT statement_id FROM ceg_statements WHERE typeof(bytes) = 'blob' ORDER BY first_held_us LIMIT ?1)";
+        assert_eq!(c.execute(set, [n]).expect("damage"), n as usize);
+    };
+    hurt(3);
+    let rehearsed = rehearse(&path, &mut go);
+    assert!(matches!(rehearsed, Ok(Outcome::Rehearsed { ref without, .. }) if without.len() == 3));
+    hurt(1);
+    std::fs::remove_dir_all(folder_of(&path)).expect("remove");
+    match moves(&path) {
+        Err(Refused::Damaged(rows)) => {
+            assert!(rows.len() == 4 && rows.iter().all(|b| b.table == "ceg_statements"));
+            let said = Refused::Damaged(rows).to_string();
+            assert!(
+                said.contains("4 rows") && said.contains("unreadable"),
+                "{said}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!folder_of(&path).exists(), "something was written");
+    assert_eq!(look(&path).expect("look").stops, [], "something was marked");
+    let how = How {
+        without_damaged: true,
+        ..How::default()
+    };
+    assert_eq!(
+        move_store(&path, &how, &mut go).expect("moved"),
+        moved(&path)
+    );
+    starts_again(&path);
+    let new = CegBackend::open(folder_of(&path)).await.expect("open");
+    assert_eq!(new.news().left_at_move.len(), 4);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn somebody_else_has_it() {
     let home = tempfile::tempdir().expect("tempdir");
@@ -898,7 +925,11 @@ async fn somebody_else_has_it() {
     drop(other);
     // while it runs nobody else reads or writes, and a second move is told so
     let mut asked = 0;
-    let done = move_store(&path, &How::default(), &mut |_| {
+    let done = move_store(&path, &How::default(), &mut |at| {
+        if at == At::Beginning {
+            // it is not held yet, and every start does the same to it
+            return ControlFlow::Continue(());
+        }
         if asked == 0 {
             let c = Connection::open(&path).expect("open");
             c.execute_batch("PRAGMA busy_timeout = 0").expect("pragma");
@@ -927,8 +958,7 @@ async fn the_host_itself_has_it_open() {
         .await
         .expect("open");
     assert_eq!(answers(&node).await, before);
-    let moves = || move_store_async(path.clone(), How::default(), |_| ControlFlow::Continue(()));
-    let said = moves().await;
+    let said = moves(&path);
     assert!(matches!(said, Err(Refused::InUse)), "{said:?}");
     assert!(!folder_of(&path).exists(), "something was made");
     // it reads and writes as before
@@ -937,14 +967,14 @@ async fn the_host_itself_has_it_open() {
     assert!(node.put_edition2_statement(&one).await.expect("put"));
     let before = answers(&node).await;
     drop(node);
-    assert_eq!(moves().await.expect("moved"), moved(&path));
+    assert_eq!(moves(&path).expect("moved"), moved(&path));
     assert_eq!(of_new(&path).await, before);
 }
 
-/// A damaged fact and damaged bytes stop it by name as a damaged statement does, and nothing of them comes into the new store. It says from then on that records
+/// A damaged fact and damaged bytes are left out as a damaged statement is, and nothing of them comes into the new store. It says from then on that records
 /// are lost, for nobody can offer them again.
 #[tokio::test(flavor = "multi_thread")]
-async fn damaged_facts_stop_it_and_are_left_out_only_by_name() {
+async fn damaged_facts_are_left_out_and_named() {
     let home = tempfile::tempdir().expect("tempdir");
     let path = old_store(home.path()).await;
     let c = Connection::open(&path).expect("open");
@@ -972,23 +1002,12 @@ async fn damaged_facts_stop_it_and_are_left_out_only_by_name() {
     ];
     all.sort_by(|a, b| a.key.cmp(&b.key));
     all.push(broken("local_removal_acks", &request, Kind::Unreadable));
-    match moves(&path) {
-        Err(Refused::Damaged(rows)) => assert_eq!(rows, all),
+    match rehearse(&path, &mut go).expect("rehearsed") {
+        Outcome::Rehearsed { without, .. } => assert_eq!(without, all),
         other => panic!("{other:?}"),
     }
-    assert!(!folder_of(&path).exists(), "something was written");
-    let how = How {
-        without: all
-            .iter()
-            .map(|b| (b.table.to_owned(), b.key.clone()))
-            .collect(),
-        ..How::default()
-    };
-    assert_eq!(
-        move_store(&path, &how, &mut go).expect("moved"),
-        moved(&path)
-    );
-    is_emptied(&path);
+    assert_eq!(moves(&path).expect("moved"), moved(&path));
+    starts_again(&path);
     let new = CegBackend::open(folder_of(&path)).await.expect("open");
     for (n, is_held) in [(0, false), (1, false), (2, true)] {
         let held = new.holds_blob(&sha(&blob(n))).await.expect("held");
@@ -1004,7 +1023,7 @@ async fn damaged_facts_stop_it_and_are_left_out_only_by_name() {
     assert!(news.records_lost, "a \"no\" is believed");
 }
 
-/// A text that is no text is damage like any other: it is told with the name of its row, and the host can go on without that row. That is so also where it stands in the key
+/// A text that is no text is damage like any other: it is told with the name of its row, and the move goes on without that row. That is so also where it stands in the key
 /// of a line, or beside the bytes of a statement that are whole themselves.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_text_that_is_none_is_damage_that_can_be_named() {
@@ -1037,91 +1056,113 @@ async fn a_text_that_is_none_is_damage_that_can_be_named() {
         assert_eq!(c.execute(sql, [key]).expect(table), 1, "{table}");
     }
     drop(c);
-    let (mut without, mut told) = (How::default(), vec![]);
-    match moves(&path) {
-        Err(Refused::Damaged(rows)) => {
-            for b in &rows {
-                without.without.insert((b.table.to_owned(), b.key.clone()));
-                told.push((b.table, b.kind));
-            }
+    let mut told = match rehearse(&path, &mut go).expect("rehearsed") {
+        Outcome::Rehearsed { without, .. } => {
+            let told = without.iter().map(|b| (b.table, b.kind));
+            told.collect::<Vec<_>>()
         }
         other => panic!("{other:?}"),
-    }
+    };
     let mut known: Vec<_> = hurts.iter().map(|h| (h.0, h.2)).collect();
     known.sort_by_key(|k| k.0);
     told.sort_by_key(|k| k.0);
     assert_eq!(told, known);
-    assert!(!folder_of(&path).exists(), "something was written");
-    assert_eq!(
-        move_store(&path, &without, &mut go).expect("moved"),
-        moved(&path)
-    );
-    is_emptied(&path);
+    assert_eq!(moves(&path).expect("moved"), moved(&path));
+    starts_again(&path);
     let new = CegBackend::open(folder_of(&path)).await.expect("open");
     assert_eq!(new.news().left_at_move.len(), 6);
 }
 
-/// A table of an earlier form that this release still reads stops the move, until the host says that it does without what it answers.
+/// Nodes of an agent's graph, and whether each is carried over: its measurements, their sums and the second copy of its audit are not.
+#[cfg(feature = "cirisgraph")]
+const NODES: [(&str, &str, &str, bool); 7] = [
+    ("metric_1", "LOCAL", "tsdb_data", false),
+    ("another_1", "LOCAL", "tsdb_data", true),
+    ("day_1", "ENVIRONMENT", "task_summary", false),
+    ("audit_1", "LOCAL", "audit_entry", false),
+    ("incident_1", "LOCAL", "audit_entry", false),
+    ("consent_audit/1", "IDENTITY", "audit_entry", true),
+    ("audit_2", "LOCAL", "concept", true),
+];
+
+/// Rows that are not carried over stop nothing and go with the content of the old file: of a table of an earlier form, of one that holds what is made again, and rows of a moved
+/// table that the new store has no place for. A table that somebody else made stays there, and nothing touches it.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_host_can_do_without_a_table_that_is_still_read() {
+async fn what_is_not_carried_over_goes_with_the_old_content() {
     ask_few();
-    for left in [Left::Delete, Left::Keep] {
-        let home = tempfile::tempdir().expect("tempdir");
-        let path = old_store_of(home.path(), 12).await;
-        let c = Connection::open(&path).expect("open");
-        c.execute_batch("PRAGMA foreign_keys = OFF").expect("off");
-        let (earlier, peers) = ("canonical_role_withdrawal", "federation_peer_metadata");
-        c.execute_batch(
-            "INSERT INTO canonical_role_withdrawal VALUES ('key-a', '2026-12-01T00:00:00Z', 'd', NULL, 'h'); \
-             INSERT INTO federation_peer_metadata (key_id, alias, persist_row_hash) VALUES ('key-b', 'KEPT-WORDS', 'h')",
-        )
-        .expect("rows");
-        drop(c);
-        match moves(&path) {
-            Err(Refused::Stops(l)) => assert_eq!(
-                l.stops,
-                [Stop::StillRead(earlier, 1), Stop::StillRead(peers, 1)]
-            ),
-            other => panic!("{other:?}"),
-        }
-        let mut how = How::default();
-        // a word for one of them is none for the other
-        how.uses.still_read = vec![(earlier.into(), left)];
-        match move_store(&path, &how, &mut go) {
-            Err(Refused::Stops(l)) => assert_eq!(l.stops, [Stop::StillRead(peers, 1)]),
-            other => panic!("{other:?}"),
-        }
-        how.uses.still_read.push((peers.into(), left));
-        // also the one that holds no text: it is still read, and some of these hold keys
-        let kept = if left == Left::Keep {
-            vec![(earlier, 1), (peers, 1)]
-        } else {
-            vec![]
-        };
-        match move_store(&path, &how, &mut go).expect("moved") {
-            Outcome::New {
-                old_still_holds: None,
-                left,
-                ..
-            } => assert_eq!(left, kept),
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(
-            is_in(home.path(), b"KEPT-WORDS"),
-            left == Left::Keep,
-            "{left:?}"
-        );
-        // and what was kept can go later
-        for (_, left) in &mut how.uses.still_read {
-            *left = Left::Delete;
-        }
-        let done = move_store(&path, &how, &mut go).expect("moved");
-        assert_eq!(done, moved(&path), "{left:?}");
-        assert!(!is_in(home.path(), b"KEPT-WORDS"), "{left:?}");
+    let home = tempfile::tempdir().expect("tempdir");
+    let path = old_store_of(home.path(), 12).await;
+    old_free_pages(&path);
+    let c = Connection::open(&path).expect("open");
+    #[cfg(feature = "cirisgraph")]
+    for (id, scope, kind, _) in NODES {
+        let node = "INSERT INTO cirisgraph_nodes (node_id, scope, node_type, attributes, updated_by) VALUES (?1, ?2, ?3, '{\"w\":\"LEFT-WORDS\"}', 'me')";
+        c.execute(node, [id, scope, kind]).expect("a node");
+        let edge = "INSERT INTO cirisgraph_edges (edge_id, source_node_id, target_node_id, scope, relationship) VALUES ('of ' || ?1, ?1, ?1, ?2, 'r')";
+        c.execute(edge, [id, scope]).expect("an edge");
     }
+    c.execute_batch(
+        "PRAGMA foreign_keys = OFF; \
+         INSERT INTO canonical_role_withdrawal VALUES ('key-a', '2026-12-01T00:00:00Z', 'd', NULL, 'h'); \
+         INSERT INTO federation_peer_metadata (key_id, alias, persist_row_hash) VALUES ('key-b', 'LEFT-WORDS', 'h'); \
+         INSERT INTO cirislens_maintenance_locks (lock_key, locked_by, locked_at) VALUES ('LEFT-WORDS', 'x', 'y'); \
+         INSERT INTO federation_group_tips VALUES ('family', 'b', 'c', 'd', '\"LEFT-WORDS\"', NULL, 'g'); \
+         CREATE TABLE the_hosts_own (words TEXT); INSERT INTO the_hosts_own VALUES ('THE-HOSTS-WORDS');",
+    )
+    .expect("rows");
+    drop(c);
+    let l = look(&path).expect("look");
+    #[cfg(feature = "cirisgraph")]
+    assert!(
+        matches!(l.no_place[..], [("cirisgraph_nodes", _, 4)]),
+        "{:?}",
+        l.no_place
+    );
+    assert_eq!(
+        (l.stops, l.others),
+        (vec![], vec![("the_hosts_own".into(), 1)])
+    );
+    assert_eq!(moves(&path).expect("moved"), moved(&path));
+    assert!(is_in(home.path(), b"LEFT-WORDS"));
+    starts_again(&path);
+    #[cfg(feature = "cirisgraph")]
+    {
+        use ciris_persist::graph::types::{EdgeDirection, GraphScope};
+        use ciris_persist::graph::GraphService as _;
+        let new = CegBackend::open(folder_of(&path)).await.expect("open");
+        for (id, scope, _, is_there) in NODES {
+            let scope = match scope {
+                "LOCAL" => GraphScope::Local,
+                "IDENTITY" => GraphScope::Identity,
+                _ => GraphScope::Environment,
+            };
+            let node = new.get_node(id, scope).await.expect("read");
+            assert_eq!(node.is_some(), is_there, "{id}");
+            let edges = new
+                .get_edges_for_node(id, scope, EdgeDirection::Both, None)
+                .await
+                .expect("read");
+            assert_eq!(edges.len(), usize::from(is_there), "{id}");
+        }
+    }
+    let old = std::fs::read(&path).expect("read");
+    assert!(!old.windows(10).any(|w| w == b"LEFT-WORDS"));
+    let c = Connection::open(&path).expect("open");
+    let words: String = c
+        .query_row("SELECT words FROM the_hosts_own", [], |r| r.get(0))
+        .expect("it stays");
+    assert_eq!(words, "THE-HOSTS-WORDS");
+    let tables: i64 = c
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("a number");
+    assert_eq!(tables, 2, "the history and the host's");
 }
 
-/// The names of a graph are made with the device's content master. Without one the move says so, and it makes none.
+/// The names of a graph are made with the device's content master. Where there is none one is made, as by its first use; one that cannot be had is no reason to make another.
 #[cfg(feature = "cirisgraph")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_graph_needs_the_content_master() {
@@ -1140,11 +1181,19 @@ async fn a_graph_needs_the_content_master() {
         Err(Refused::Stops(l)) => l.stops,
         other => panic!("{other:?}"),
     };
-    let without = stops(moves(&path));
-    assert!(
-        matches!(&without[..], [Stop::NoMaster("cirisgraph_nodes", 1, why)] if why.contains("none yet")),
-        "{without:?}"
-    );
+    // none yet: it is made in the old store, so that a move that is stopped goes on with the same one
+    let without = home.path().join("without.db");
+    std::fs::copy(&path, &without).expect("copy");
+    let made = || -> String {
+        let c = Connection::open(&without).expect("open");
+        let sql = "SELECT coalesce(master_key_b64, key_kind) FROM federation_content_master";
+        c.query_row(sql, [], |r| r.get(0)).expect("it is made")
+    };
+    let stopped = move_store(&without, &How::default(), &mut |_| ControlFlow::Break(()));
+    assert!(matches!(stopped, Err(Refused::Stopped)), "{stopped:?}");
+    let master = made();
+    assert_eq!(moves(&without).expect("moved"), moved(&without));
+    assert_eq!(made(), master);
     // one that cannot be read is no reason to make another
     let master = "INSERT INTO federation_content_master (id, key_kind, master_key_b64, descriptor) VALUES (0, 'software', ?1, 'a test')";
     set(master, &["no key".into()]);
@@ -1160,14 +1209,16 @@ async fn a_graph_needs_the_content_master() {
         &[key],
     );
     assert_eq!(moves(&path).expect("moved"), moved(&path));
-    is_emptied(&path);
     use ciris_persist::graph::{types::GraphScope, GraphService as _};
-    let new = CegBackend::open(folder_of(&path)).await.expect("open");
-    let node = new
-        .get_node(&word(), GraphScope::Local)
-        .await
-        .expect("read");
-    assert_eq!(node.expect("it is there").attributes["words"], word());
+    for path in [&path, &without] {
+        starts_again(path);
+        let new = CegBackend::open(folder_of(path)).await.expect("open");
+        let node = new
+            .get_node(&word(), GraphScope::Local)
+            .await
+            .expect("read");
+        assert_eq!(node.expect("it is there").attributes["words"], word());
+    }
 }
 
 /// Facts changed in the old store while a part of the copy was there: by a program that knows nothing of a move. The copy is made anew, and what was taken away is in
@@ -1280,83 +1331,19 @@ fn old_free_pages(path: &Path) {
     assert!(free > 1000);
 }
 
-/// Left-over rows with a text: the host says that they go or that they stay, and what stays is named at every call.
-#[tokio::test(flavor = "multi_thread")]
-async fn what_is_left_over_goes_or_is_named_each_time() {
-    let home = tempfile::tempdir().expect("tempdir");
-    let path = old_store(home.path()).await;
-    old_free_pages(&path);
-    let c = Connection::open(&path).expect("open");
-    c.execute_batch(
-        "PRAGMA foreign_keys = OFF; \
-         INSERT INTO cirislens_revoked_service_tokens VALUES ('SOMEBODYS-WORDS', 'x', 'y', 'z'); \
-         INSERT INTO cirislens_maintenance_locks (lock_key, locked_by, locked_at) VALUES ('KEPT-WORDS', 'x', 'y'); \
-         INSERT INTO federation_group_tips VALUES ('family', 'b', 'c', 'd', '\"SOMEBODYS-WORDS\"', NULL, 'g');",
-    )
-    .expect("three rows");
-    drop(c);
-    let mut how = How::default();
-    let stops = |r| match r {
-        Err(Refused::Stops(l)) => l.stops.len(),
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(
-        stops(move_store(&path, &how, &mut go)),
-        3,
-        "there is no default"
-    );
-    how.uses.delete = vec![Group::TokenRevocations];
-    how.uses.keep = vec![Group::Work];
-    assert_eq!(stops(move_store(&path, &how, &mut go)), 1);
-    how.uses.earlier = Some(Left::Delete);
-    let with = |left: &[(&'static str, u64)]| Outcome::New {
-        folder: folder_of(&path),
-        old_still_holds: None,
-        left: left.to_vec(),
-    };
-    let kept = with(&[("cirislens_maintenance_locks", 1)]);
-    assert_eq!(move_store(&path, &how, &mut go).expect("moved"), kept);
-    is_emptied(&path);
-    let old = std::fs::read(&path).expect("read");
-    assert!(
-        old.windows(10).any(|w| w == b"KEPT-WORDS"),
-        "what is kept is not there"
-    );
-    // also when the host says nothing any more
-    assert_eq!(moves(&path).expect("moved"), kept);
-    // and it can let it go later
-    how.uses.keep = vec![];
-    how.uses.delete = vec![Group::Work];
-    assert_eq!(move_store(&path, &how, &mut go).expect("moved"), with(&[]));
-    let old = std::fs::read(&path).expect("read");
-    assert!(!old.windows(10).any(|w| w == b"KEPT-WORDS"));
-}
-
-/// What is left of the old file stops no node that was moved: a reader of what the host keeps there, or damage. The host is told, and the next call looks again.
+/// What is left of the old file stops no node that was moved: a reader of it, or damage. The host is told, and the next start looks again.
 #[tokio::test(flavor = "multi_thread")]
 async fn trouble_with_the_old_file_stops_no_moved_node() {
     let home = tempfile::tempdir().expect("tempdir");
     let path = old_store(home.path()).await;
     let away = home.path().join("away.db");
-    let c = Connection::open(&path).expect("open");
-    c.execute_batch("INSERT INTO cirislens_maintenance_locks (lock_key, locked_by, locked_at) VALUES ('KEPT-WORDS', 'x', 'y')")
-        .expect("a row");
-    drop(c);
     std::fs::copy(&path, &away).expect("a copy of the old file");
-    let mut how = How::default();
-    how.uses.keep = vec![Group::Work];
-    let with = |left: &[(&'static str, u64)]| Outcome::New {
-        folder: folder_of(&path),
-        old_still_holds: None,
-        left: left.to_vec(),
-    };
-    let kept = with(&[("cirislens_maintenance_locks", 1)]);
-    assert_eq!(move_store(&path, &how, &mut go).expect("moved"), kept);
-    let before = of_new(&path).await;
+    let before = of_old(&path).await;
+    assert_eq!(moves(&path).expect("moved"), moved(&path));
     let reads = |path: &Path| {
         let c = Connection::open(path).expect("open");
         let n: rusqlite::Result<i64> = c.query_row(
-            "SELECT count(*) FROM cirislens_maintenance_locks",
+            "SELECT count(*) > 0 FROM refinery_schema_history",
             [],
             |r| r.get(0),
         );
@@ -1365,16 +1352,24 @@ async fn trouble_with_the_old_file_stops_no_moved_node() {
     let could_not_look = |said: Result<Outcome, Refused>| match said {
         Ok(Outcome::New {
             folder,
-            old_still_holds: Some(_),
-            left,
-        }) => folder == folder_of(&path) && left.is_empty(),
+            old: OldFile::Holds(_),
+        }) => folder == folder_of(&path),
         other => panic!("{other:?}"),
     };
-    let (reader, n) = reads(&path);
-    assert_eq!(n, Ok(1));
-    assert!(could_not_look(moves(&path)));
-    drop(reader);
-    assert_eq!(moves(&path).expect("moved"), kept);
+    // also before it was emptied: then all stays as it is
+    for is_empty in [false, true] {
+        let (reader, n) = reads(&path);
+        assert_eq!(n, Ok(1));
+        assert!(could_not_look(moves(&path)));
+        let new = CegBackend::open(folder_of(&path)).await.expect("it opens");
+        assert!(matches!(new.news().old_file, OldFile::Holds(_)) && !new.news().is_well());
+        assert_eq!(answers(&new).await, before);
+        drop((new, reader));
+        if !is_empty {
+            starts_again(&path);
+        }
+    }
+    assert_eq!(moves(&path).expect("moved"), emptied(&path));
     // the page with the names of all tables
     let whole = std::fs::read(&path).expect("read");
     let mut hurt = whole.clone();
@@ -1390,34 +1385,27 @@ async fn trouble_with_the_old_file_stops_no_moved_node() {
     drop(reader);
     assert!(matches!(moves(&path), Err(Refused::Unclear(_))));
     std::fs::write(&path, &whole).expect("write");
-    assert_eq!(moves(&path).expect("moved"), kept);
+    assert_eq!(moves(&path).expect("moved"), emptied(&path));
 }
 
-/// SQLite builds all that stays in the file anew in memory to make it shorter. So with much in it the file keeps its length, and nothing of what was moved is in it.
+/// SQLite builds all that stays in the file anew in memory to make it shorter. So with much in it that is somebody else's the file keeps its length, and nothing of what was moved
+/// is in it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_file_with_much_that_is_kept_keeps_its_length() {
+async fn a_file_with_much_that_is_somebody_elses_keeps_its_length() {
     let home = tempfile::tempdir().expect("tempdir");
     let path = old_store(home.path()).await;
     let c = Connection::open(&path).expect("open");
     c.execute_batch(
-        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20) \
-         INSERT INTO cirislens_maintenance_locks (lock_key, locked_by, locked_at) SELECT 'KEPT-WORDS' || i, hex(zeroblob(500000)), 'y' FROM n; \
+        "CREATE TABLE the_hosts_own (name TEXT, words TEXT); \
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20) \
+         INSERT INTO the_hosts_own SELECT 'KEPT-WORDS' || i, hex(zeroblob(500000)) FROM n; \
          PRAGMA wal_checkpoint(TRUNCATE);",
     )
     .expect("twenty rows of a megabyte");
     drop(c);
     let long = std::fs::metadata(&path).expect("it is there").len();
-    let mut how = How::default();
-    how.uses.keep = vec![Group::Work];
-    let left = |done: Result<Outcome, Refused>| match done {
-        Ok(Outcome::New {
-            old_still_holds: None,
-            left,
-            ..
-        }) => left.iter().map(|(_, n)| n).sum::<u64>(),
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(left(move_store(&path, &how, &mut go)), 20);
+    assert_eq!(moves(&path).expect("moved"), moved(&path));
+    assert_eq!(moves(&path).expect("it is in use"), emptied(&path));
     let is_there = |word: &[u8]| {
         let old = std::fs::read(&path).expect("read");
         old.windows(word.len()).any(|w| w == word)
@@ -1426,18 +1414,12 @@ async fn a_file_with_much_that_is_kept_keeps_its_length() {
     let now = std::fs::metadata(&path).expect("it is there").len();
     assert!(now >= long, "{now} of {long}");
     // it is done, and is not done again
-    let mut emptied = 0;
-    let done = move_store(&path, &how, &mut |at| {
-        emptied += usize::from(at == At::Emptying);
+    let mut at = vec![];
+    let done = move_store(&path, &How::default(), &mut |now| {
+        at.push(now);
         ControlFlow::Continue(())
     });
-    assert_eq!((left(done), emptied), (20, 0));
-    // when the host lets it go the file gets short
-    how.uses.keep = vec![];
-    how.uses.delete = vec![Group::Work];
-    assert_eq!(left(move_store(&path, &how, &mut go)), 0);
-    assert!(!is_there(b"KEPT-WORDS"));
-    is_emptied(&path);
+    assert_eq!((done.expect("it is in use"), at), (emptied(&path), vec![]));
 }
 
 /// Rows that the store held before v62.0.3. SQLite's columns for the place that a row states and for whom it is came later and are empty for them, so its two answers
@@ -1514,7 +1496,7 @@ async fn rows_that_are_older_than_their_columns() {
     }
 }
 
-/// The old store's own open adds something to the rows that were there before an update. If it was killed there, the move waits for the next open.
+/// The old store's own open adds something to the rows that were there before an update. If it was killed there, the move does the rest first.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_update_that_was_not_finished_is_finished_first() {
     let home = tempfile::tempdir().expect("tempdir");
@@ -1531,16 +1513,64 @@ async fn an_update_that_was_not_finished_is_finished_first() {
         let c = Connection::open(&path).expect("open");
         assert_eq!(c.execute(not_yet, []).expect("one row"), 1);
         drop(c);
-        match moves(&path) {
-            Err(Refused::Stops(l)) => assert_eq!(l.stops, [Stop::NotOpenedToTheEnd], "{not_yet}"),
-            other => panic!("{not_yet}: {other:?}"),
-        }
-        assert!(!folder_of(&path).exists());
-        let _ = of_old(&path).await;
-        let l = look(&path, &Uses::default()).expect("look");
-        assert_eq!(l.stops, [], "{not_yet}");
+        let l = look(&path).expect("look");
+        assert_eq!(l.stops, [Stop::NotOpenedToTheEnd], "{not_yet}");
+        let mut at = vec![];
+        let done = rehearse(&path, &mut |now| {
+            at.push(now);
+            ControlFlow::Continue(())
+        });
+        assert!(matches!(done, Ok(Outcome::Rehearsed { .. })), "{done:?}");
+        assert_eq!(at[0], At::Beginning, "{not_yet}");
+        assert_eq!(look(&path).expect("look").stops, [], "{not_yet}");
     }
     assert_eq!(moves(&path).expect("moved"), moved(&path));
+}
+
+/// What is at the path and is no store of an older release: nothing of SQLite at all begins a new node, an empty file as well, and a file of somebody else is left alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_is_no_store() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let path = home.path().join("old.db");
+    std::fs::write(&path, b"").expect("an empty file");
+    assert_eq!(moves(&path).expect("fresh"), Outcome::Fresh);
+    assert_eq!(std::fs::metadata(&path).expect("it stays").len(), 0);
+    let c = Connection::open(&path).expect("open");
+    c.execute_batch("CREATE TABLE somebodys (words TEXT); INSERT INTO somebodys VALUES ('theirs')")
+        .expect("another program's");
+    drop(c);
+    let theirs = std::fs::read(&path).expect("read");
+    for _ in 0..2 {
+        let said = moves(&path).expect_err("refused");
+        assert!(matches!(said, Refused::Old(_)), "{said:?}");
+        assert!(
+            said.to_string().contains("persist did not create"),
+            "{said}"
+        );
+    }
+    let opened = CegBackend::open(folder_of(&path)).await.err();
+    let said = opened.expect("refused").to_string();
+    assert!(said.contains("persist did not create"), "{said}");
+    assert!(
+        std::fs::read(&path).expect("read") == theirs,
+        "it was changed"
+    );
+    // one of an agent from before 2.9 is told as that, for the agent to put it aside
+    std::fs::remove_file(&path).expect("remove");
+    let c = Connection::open(&path).expect("open");
+    c.execute_batch(
+        "CREATE TABLE tasks (a); CREATE TABLE thoughts (a); CREATE TABLE graph_nodes (a)",
+    )
+    .expect("an old agent's");
+    drop(c);
+    let said = moves(&path).expect_err("refused").to_string();
+    assert!(
+        said.contains("persist did not create")
+            && said.contains("an agent from before 2.9 made it"),
+        "{said}"
+    );
+    std::fs::write(&path, b"no database, whoever wrote it").expect("write");
+    assert!(CegBackend::open(folder_of(&path)).await.is_err());
 }
 
 /// It was stopped between the mark and the word for it in the new store, and at the next start somebody has the old file open. The change was made, and the host
@@ -1598,6 +1628,8 @@ async fn cuts_under(rows: u64, every: usize) {
         .expect("checkpoint");
     let disk = SimFiles::from_disk(Disk::default(), true);
     put_disk(&folder_of(&path).display().to_string(), &disk);
+    let moved_or_emptied =
+        |path: &Path, done: &Outcome| [moved(path), emptied(path)].contains(done);
     // the old file at the mark, and how many operations there were then
     let marks: Arc<Mutex<Vec<(usize, PathBuf)>>> = Arc::default();
     let look = (marks.clone(), disk.clone(), path.clone());
@@ -1666,8 +1698,10 @@ async fn cuts_under(rows: u64, every: usize) {
                     }
                     let (done, again) = moves_on(&path);
                     let done = done.unwrap_or_else(|e| panic!("{what}: {e}"));
-                    assert_eq!(done, moved(&path), "{what}");
+                    // where the new store knew already that it is in use, this was the next start
+                    assert!(moved_or_emptied(&path, &done), "{what}: {done:?}");
                     assert!(!again, "{what}: it threw away what was done");
+                    starts_again(&path);
                     assert_eq!(of_new(&path).await, before, "{what}");
                     take_disk(&name);
                 }
@@ -1744,7 +1778,6 @@ async fn what_is_lost_behind_the_mark_is_made_anew() {
         hurt(&folder_of(&path));
         // neither store is to be used before the move has looked
         assert!(before_it_is_used(&path).is_err(), "{what}");
-        assert!(CegBackend::open(folder_of(&path)).await.is_err(), "{what}");
         // also where the process ends just when the lost one is wiped: the folder says what it is at every moment
         // (an empty store has nothing to wipe: it is filled as it is)
         if !matches!(what, "nothing" | "all but its word") {
@@ -1768,66 +1801,202 @@ async fn what_is_lost_behind_the_mark_is_made_anew() {
     }
 }
 
-/// The same where the new store was in use already and only the emptying was still to come: then it cannot be made anew. Nothing goes out of the old file, which may have
-/// what is lost, and the host is told at each start.
+/// The same where the new store was in use already. Its statements and bytes come back from the old file, which has all of them. That file stays from then on, for a record of
+/// this device may be lost too, and nobody can say which: the new store can look whole at the next start.
 #[tokio::test(flavor = "multi_thread")]
-async fn nothing_goes_out_of_the_old_file_while_the_new_store_is_hurt() {
+async fn what_the_new_store_has_lost_comes_back_from_the_old_file() {
     ask_few();
     let home = tempfile::tempdir().expect("tempdir");
-    let path = old_store_of(home.path(), FEW_ROWS).await;
-    let before = of_old(&path).await;
-    assert!(!comes_to_its_end(&path, "it is told"), "it was not ended");
-    assert_eq!(of_new(&path).await, before);
-    let log = folder_of(&path).join("log-00000001");
-    let whole = std::fs::read(&log).expect("read");
-    let mut hurt = whole.clone();
-    let end = hurt.iter().rposition(|b| *b != 0).expect("something");
-    hurt[end / 2..end / 2 + 64].fill(0xA5);
-    std::fs::write(&log, hurt).expect("write");
-    let old = std::fs::read(&path).expect("read");
-    for _ in 0..2 {
-        match moves(&path).expect("the new store is in use") {
-            Outcome::New {
-                folder,
-                old_still_holds: Some(why),
-                ..
-            } => {
-                assert_eq!(folder, folder_of(&path));
-                assert!(why.contains("not whole"), "{why}");
-            }
-            other => panic!("{other:?}"),
-        }
-        assert!(
-            std::fs::read(&path).expect("read") == old,
-            "the old file was changed"
-        );
+    let first = home.path().join("first").join("old.db");
+    old_store_of(first.parent().expect("a folder"), FEW_ROWS).await;
+    async fn held<D: FederationDirectory>(d: &D) -> std::collections::BTreeSet<Vec<u8>> {
+        let page = d.edition2_statements_since(None, 1000).await;
+        page.expect("the feed")
+            .into_iter()
+            .map(|s| s.bytes)
+            .collect()
     }
-    std::fs::write(&log, whole).expect("write");
-    // of a store without its files but one that says nothing, no open finds that it lost something: it begins as an empty one
-    let (folder, away) = (folder_of(&path), home.path().join("away"));
-    copy_folder(&folder, &away);
-    for file in std::fs::read_dir(&folder).expect("list") {
-        let file = file.expect("entry").path();
-        if file.is_file() && !file.ends_with("reserve") {
-            std::fs::remove_file(file).expect("remove");
-        }
-    }
-    assert!(has_a_file(&folder), "it has no reserve");
-    match moves(&path).expect("the new store is in use") {
+    let statements = {
+        let old = SqliteBackend::open(first.display().to_string()).await;
+        held(&old.expect("open")).await
+    };
+    assert_eq!(statements.len() as u64, FEW_ROWS - 1);
+    assert_eq!(moves(&first).expect("moved"), moved(&first));
+    let tables = look(&first).expect("look").tables;
+    let holds = |path: &Path| match moves(path).expect("the new store is in use") {
         Outcome::New {
-            old_still_holds: Some(why),
-            ..
-        } => assert!(why.contains("knows nothing of the statement"), "{why}"),
+            folder,
+            old: OldFile::Holds(why),
+        } => {
+            assert_eq!(folder, folder_of(path));
+            why
+        }
+        other => panic!("{other:?}"),
+    };
+    // (what was lost, what is said of it)
+    for (what, said) in [
+        ("some of it", "not whole"),
+        ("all of it", "knows nothing of the statement"),
+    ] {
+        let path = home.path().join(what).join("old.db");
+        copy_folder(
+            first.parent().expect("a folder"),
+            path.parent().expect("a folder"),
+        );
+        let folder = folder_of(&path);
+        if what == "some of it" {
+            // a statement in the middle does not read any more, and the bytes of a blob are others
+            let log = folder.join("log-00000001");
+            let mut hurt = std::fs::read(&log).expect("read");
+            let end = hurt.iter().rposition(|b| *b != 0).expect("something");
+            hurt[end / 2..end / 2 + 64].fill(0xA5);
+            std::fs::write(&log, hurt).expect("write");
+            let pieces = std::fs::read_dir(folder.join("bytes")).expect("list");
+            let pieces =
+                pieces.flat_map(|e| std::fs::read_dir(e.expect("entry").path()).expect("list"));
+            let piece = pieces.last().expect("a blob").expect("entry").path();
+            std::fs::write(&piece, b"other bytes").expect("write");
+        } else {
+            // without its files but one that says nothing, no open finds that it lost something: it begins as an empty one
+            for file in std::fs::read_dir(&folder).expect("list") {
+                let file = file.expect("entry").path();
+                if file.is_file() && !file.ends_with("reserve") {
+                    std::fs::remove_file(file).expect("remove");
+                }
+            }
+            assert!(has_a_file(&folder), "it has no reserve");
+        }
+        let why = holds(&path);
+        assert!(why.contains(said), "{what}: {why}");
+        for start in 0..2 {
+            let new = CegBackend::open(&folder).await.expect("open");
+            assert!(
+                matches!(new.news().old_file, OldFile::Holds(_)),
+                "{what}, {start}"
+            );
+            assert!(
+                held(&new).await == statements,
+                "{what}: a statement is missing"
+            );
+            // the record that names some bytes is one of this device's, so behind a whole loss they are there and nobody asks for them
+            for n in (0..some(FEW_ROWS)).filter(|_| what == "some of it") {
+                let bytes = new.get_blob(&sha(&blob(n))).await.expect("read");
+                assert!(bytes.is_some(), "{what}: the bytes of {n} are missing");
+            }
+            drop(new);
+            let now = look(&path).expect("look").tables;
+            assert_eq!(
+                now, tables,
+                "{what}, {start}: something went out of the old file"
+            );
+        }
+    }
+}
+
+/// The row that is the `n`-th of this old store, and the one behind it, which names it as its target.
+fn a_row_and_its_namer(path: &Path, n: i64) -> [RowId; 2] {
+    let c = Connection::open(path).expect("open");
+    let sql = "SELECT row_id FROM ceg_statements ORDER BY first_held_us LIMIT 1 OFFSET ?1";
+    [n, n + 1].map(|n| {
+        let row: Vec<u8> = c.query_row(sql, [n], |r| r.get(0)).expect("one");
+        RowId(row.try_into().expect("an id"))
+    })
+}
+
+/// **What is erased is gone from the old file too**, before the next start would have emptied it. What came after the move is in no old file, and its erasure leaves it alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_erasure_empties_the_old_file_first() {
+    ask_few();
+    for erases in ["a row", "bytes"] {
+        let home = tempfile::tempdir().expect("tempdir");
+        let path = old_store_of(home.path(), 12).await;
+        let (of_old, bytes) = (a_row_and_its_namer(&path, 3), blob(0));
+        // the open moves it, and the store holds the old file from then on
+        let new = CegBackend::open(folder_of(&path))
+            .await
+            .expect("it is moved");
+        assert_eq!(new.news().old_file, OldFile::Whole);
+        assert!(new.news().is_well(), "{:?}", new.news());
+        let has = || {
+            let old = std::fs::read(&path).unwrap_or_default();
+            old.windows(WORD.len()).any(|w| w == WORD)
+        };
+        assert!(has(), "{erases}");
+        let drops = |[row, namer]: [RowId; 2]| {
+            let new = &new;
+            async move { new.drop_erased_row(&row, &namer, "{}").await }
+        };
+        let later = decode_statement(&statement(99, None)).expect("decode");
+        let namer = decode_statement(&statement(100, Some(later.row_id))).expect("decode");
+        for row in [&later, &namer] {
+            assert!(new.put_edition2_statement(row).await.expect("put"));
+        }
+        let dropped = drops([later.row_id, namer.row_id]).await;
+        assert_eq!(dropped.expect("dropped"), 1);
+        assert!(
+            new.news().old_file == OldFile::Whole && has(),
+            "{erases}: it was emptied for what is not in it"
+        );
+        match erases {
+            "a row" => assert_eq!(drops(of_old).await.expect("dropped"), 1),
+            _ => assert!(new.delete_blob(&sha(&bytes)).await.expect("deleted")),
+        }
+        assert!(!has(), "{erases}: it is in the old file");
+        assert_eq!(new.news().old_file, OldFile::Empty, "{erases}");
+        let after = answers(&new).await;
+        drop(new);
+        starts_again(&path);
+        assert_eq!(of_new(&path).await, after, "{erases}");
+    }
+}
+
+/// Where the old file cannot be emptied now, nothing that is in it is erased: nobody is told that something is gone that is not. And one that was open elsewhere at the start is
+/// taken at the first erasure.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_cannot_go_from_the_old_file_is_not_erased() {
+    ask_few();
+    let home = tempfile::tempdir().expect("tempdir");
+    let path = old_store_of(home.path(), 12).await;
+    let [row, namer] = a_row_and_its_namer(&path, 3);
+    assert_eq!(moves(&path).expect("moved"), moved(&path));
+    let reader = Connection::open(&path).expect("open");
+    let _: i64 = reader
+        .query_row("SELECT count(*) FROM ceg_statements", [], |r| r.get(0))
+        .expect("read");
+    let new = CegBackend::open(folder_of(&path)).await.expect("it opens");
+    let holds = |new: &CegBackend| matches!(new.news().old_file, OldFile::Holds(_));
+    assert!(holds(&new));
+    let refused = new
+        .drop_erased_row(&row, &namer, "{}")
+        .await
+        .expect_err("it is there still");
+    assert!(
+        refused.to_string().contains("cannot be erased yet"),
+        "{refused}"
+    );
+    assert!(!new.edition2_voices(&row).await.expect("voices").is_empty());
+    assert!(holds(&new) && is_in(home.path(), WORD));
+    drop(reader);
+    let dropped = new.drop_erased_row(&row, &namer, "{}").await;
+    assert_eq!(dropped.expect("dropped"), 1);
+    assert_eq!(new.news().old_file, OldFile::Empty);
+    drop(new);
+    starts_again(&path);
+
+    // a damaged file stops no erasure: nobody can take anything out of it, and the host is told
+    let path = old_store_of(&home.path().join("second"), 12).await;
+    let [row, namer] = a_row_and_its_namer(&path, 3);
+    assert_eq!(moves(&path).expect("moved"), moved(&path));
+    let mut hurt = std::fs::read(&path).expect("read");
+    hurt[..100].fill(0xA5);
+    std::fs::write(&path, &hurt).expect("write");
+    let new = CegBackend::open(folder_of(&path)).await.expect("it opens");
+    let dropped = new.drop_erased_row(&row, &namer, "{}").await;
+    assert_eq!(dropped.expect("dropped"), 1);
+    match new.news().old_file {
+        OldFile::Holds(why) => assert!(why.contains("Remove the file"), "{why}"),
         other => panic!("{other:?}"),
     }
-    assert!(
-        std::fs::read(&path).expect("read") == old,
-        "the old file was changed"
-    );
-    std::fs::remove_dir_all(&folder).expect("remove");
-    std::fs::rename(&away, &folder).expect("back");
-    assert_eq!(moves(&path).expect("moved"), moved(&path));
-    is_emptied(&path);
 }
 
 fn has_a_file(folder: &Path) -> bool {
@@ -1835,9 +2004,10 @@ fn has_a_file(folder: &Path) -> bool {
     all.any(|e| e.expect("entry").path().is_file())
 }
 
-/// A volume that says that it does not keep syncs: nothing is copied there but by the host's word, for the old file is emptied afterwards. A rehearsal is no matter of that.
+/// A volume that says that it does not keep syncs. SQLite wrote there too, and the old file keeps all until the next start has read the new store. A rehearsal says that nothing
+/// is sure to be gone.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_volume_without_syncs_needs_the_hosts_word() {
+async fn a_volume_without_syncs() {
     ask_few();
     let home = tempfile::tempdir().expect("tempdir");
     let path = old_store_of(home.path(), 12).await;
@@ -1845,25 +2015,12 @@ async fn a_volume_without_syncs_needs_the_hosts_word() {
     let name = folder_of(&path).display().to_string();
     let disk = SimFiles::new().says_best_effort();
     put_disk(&name, &disk);
-    assert!(matches!(moves(&path), Err(Refused::NoSyncs)));
-    assert!(disk.disk().0.is_empty(), "something is left");
-    assert_eq!(of_old(&path).await, before);
-    let mut how = How {
-        rehearse: true,
-        ..How::default()
-    };
-    match move_store(&path, &how, &mut go).expect("rehearsed") {
+    match rehearse(&path, &mut go).expect("rehearsed") {
         Outcome::Rehearsed { wiped_for_good, .. } => assert!(!wiped_for_good),
         other => panic!("{other:?}"),
     }
-    how = How {
-        without_syncs: true,
-        ..How::default()
-    };
-    assert_eq!(
-        move_store(&path, &how, &mut go).expect("moved"),
-        moved(&path)
-    );
+    assert_eq!(moves(&path).expect("moved"), moved(&path));
+    starts_again(&path);
     assert_eq!(of_new(&path).await, before);
     take_disk(&name);
 }
@@ -1941,42 +2098,63 @@ async fn every_door_of_the_old_store_wipes_a_copy() {
     }
 }
 
-/// A host that has the new address and has not called the move gets no new store there, beside the old one that nobody would look for any more.
+/// **A host calls nothing**: whoever opens the folder beside an old store gets that store, moved there first. In one process it is moved once, and the next start empties the old
+/// file, whoever opens the store how often before that.
 #[tokio::test(flavor = "multi_thread")]
-async fn no_new_store_begins_beside_an_old_one() {
+async fn an_open_moves_the_store_beside_it() {
+    ask_few();
     let home = tempfile::tempdir().expect("tempdir");
     let path = old_store_of(home.path(), 12).await;
+    let before = of_old(&path).await;
     let folder = folder_of(&path);
-    assert!(before_a_new_one(&folder).is_err());
-    let seed = [0x5a; 32];
-    let signer = ciris_persist::signing::LocalSigner::from_parts(
-        ed25519_dalek::SigningKey::from_bytes(&seed),
-        "a-node".into(),
-        None,
-        None,
-    );
+    let signer = || {
+        Arc::new(ciris_persist::signing::LocalSigner::from_parts(
+            ed25519_dalek::SigningKey::from_bytes(&[0x5a; 32]),
+            "a-node".into(),
+            None,
+            None,
+        ))
+    };
     let address = format!("ceg://{}", folder.display());
-    let opened = ciris_persist::Engine::with_signer_pre_genesis(Arc::new(signer), &address).await;
-    let refused = opened.err().expect("refused").to_string();
-    assert!(refused.contains("Call the move"), "{refused}");
-    // nor by the store's own door, and whatever stands behind the name
-    for name in [
-        folder.display().to_string(),
-        format!("{}/", folder.display()),
-    ] {
-        let refused = CegBackend::open(&name)
-            .await
-            .err()
-            .expect("refused")
-            .to_string();
-        assert!(refused.contains("Call the move"), "{name}: {refused}");
+    let opens = || ciris_persist::Engine::with_signer_pre_genesis(signer(), &address);
+    // two at once, as the two engines of an app
+    let (a, b) = tokio::join!(opens(), opens());
+    let (a, b) = (a.expect("it is moved"), b.expect("the same store"));
+    let old = || {
+        let bytes = std::fs::read(&path).unwrap_or_default();
+        bytes.windows(WORD.len()).any(|w| w == WORD)
+    };
+    for engine in [&a, &b] {
+        let news = engine.store_news().expect("it is this store");
+        assert_eq!(news.old_file, OldFile::Whole);
     }
-    assert!(!folder.exists());
-    // another name, or no old store
-    before_a_new_one(&home.path().join("new.ceg")).expect("nothing there");
-    before_a_new_one(&home.path().join("old.db")).expect("no such name");
-    assert_eq!(moves(&path).expect("moved"), moved(&path));
-    before_a_new_one(&folder).expect("it is there");
+    assert!(old(), "it was emptied too early");
+    assert!(ciris_persist::store::moving::under_way().is_none());
+    // a third one, and whatever stands behind the name
+    let c = CegBackend::open(format!("{}/", folder.display()))
+        .await
+        .expect("the same store");
+    assert!(answers(&c).await.len() >= before.len());
+    assert!(old(), "it was emptied too early");
+    drop((a, b, c));
+    // the next start
+    let next = CegBackend::open(&folder).await.expect("it opens");
+    assert_eq!(next.news().old_file, OldFile::Empty);
+    is_emptied(&path);
+    drop(next);
+
+    // another name, or no old store: a new one
+    for name in ["new.ceg", "a-folder", ".ceg"] {
+        let new = CegBackend::open(home.path().join(name)).await.expect(name);
+        assert!(
+            new.edition2_statements_since(None, 1)
+                .await
+                .expect("the feed")
+                .is_empty(),
+            "{name}"
+        );
+        assert_eq!(new.news().old_file, OldFile::Empty, "{name}");
+    }
 }
 
 /// Two that start at once: what a start saw before it held the old file is not believed any more once it does.
@@ -2012,7 +2190,8 @@ async fn somebody_moves_it_in_between() {
     in_between(|path| assert_eq!(moves(path).expect("moved"), moved(path)));
     let done = moves(&path);
     at_each_point(|_| ());
-    assert_eq!(done.expect("it is in use"), moved(&path));
+    // so this one is the next start
+    assert_eq!(done.expect("it is in use"), emptied(&path));
     assert_eq!(of_new(&path).await, before);
 
     // and whoever is about to use the old store again finds that it is no more
@@ -2114,9 +2293,10 @@ async fn long_lines_go_a_few_at_a_time() {
             seen.fetch_max(len, Relaxed);
         }
     });
-    let done = moves(&path);
+    let (first, next) = (moves(&path), moves(&path));
     at_each_point(|_| ());
-    assert_eq!(done.expect("moved"), moved(&path));
+    assert_eq!(first.expect("moved"), moved(&path));
+    assert_eq!(next.expect("it is in use"), emptied(&path));
     is_emptied(&path);
     let longest = longest.load(Relaxed);
     assert!((1 << 20..10 << 20).contains(&longest), "{longest}");
@@ -2130,7 +2310,7 @@ async fn a_disk_with_too_little_room() {
     let path = old_store(home.path()).await;
     let before = of_old(&path).await;
     let name = folder_of(&path).display().to_string();
-    let need = look(&path, &Uses::default()).expect("look").need;
+    let need = look(&path).expect("look").need;
 
     let small = SimFiles::new();
     small.set_free(Some(need - 1));
@@ -2207,15 +2387,15 @@ async fn a_disk_with_too_little_room() {
         Err(Refused::AfterTheChange(why)) => assert!(matches!(*why, Refused::Full), "{why}"),
         other => panic!("{other:?}"),
     }
-    let l = look(&path, &Uses::default()).expect("look");
+    let l = look(&path).expect("look");
     assert_eq!(l.stops, [Stop::Moved]);
     assert!(
         before_it_is_used(&path).is_err(),
         "the old store is given out"
     );
-    // with room again the next call does the rest
+    // With room again the next call does the rest. The old file was emptied at once, to make room for the word that the new store is in use
     disk.set_free(None);
-    assert_eq!(moves(&path).expect("moved"), moved(&path));
+    assert_eq!(moves(&path).expect("moved"), emptied(&path));
     assert_eq!(of_new(&path).await, before);
     take_disk(&name);
 }
@@ -2237,7 +2417,7 @@ async fn make() {
 #[ignore = "a measurement"]
 fn moves_it_and_says_how_long() {
     let path = PathBuf::from(std::env::var("CIRIS_MOVE_IN").expect("a folder")).join("old.db");
-    let need = look(&path, &Uses::default()).expect("look").need;
+    let need = look(&path).expect("look").need;
     println!("the room asked for: {} MB", need / 1_000_000);
     let begun = std::time::Instant::now();
     let mut last = String::new();
@@ -2280,12 +2460,13 @@ fn child() {
     };
     match move_store(path, &how, &mut go).expect("moved") {
         Outcome::Rehearsed { .. } if how.rehearse => {}
-        done => assert_eq!(done, moved(path)),
+        // the first start, or the next one
+        done => assert!([moved(path), emptied(path)].contains(&done), "{done:?}"),
     }
 }
 
-/// The process is killed from outside, at any time. The tries are spread over the time that a move takes: half of them up to the mark and the change, the others over
-/// what comes behind it, which is most of the writing.
+/// The process is killed from outside, at any time. The tries are spread over the time that the first start takes, which moves the store, and over that of the next one,
+/// which empties the old file.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_kill_from_outside() {
@@ -2300,7 +2481,7 @@ async fn a_kill_from_outside() {
         std::fs::copy(&first, folder.join("old.db")).expect("copy");
     }
     let path = marked.join("old.db");
-    assert!(!comes_to_its_end(&path, "after the mark") && says_moved(&path));
+    assert_eq!(moves(&path).expect("moved"), moved(&path));
     let begin = |from: &Path, home: &Path| {
         copy_folder(from, home);
         let path = home.join("old.db");
@@ -2336,9 +2517,13 @@ async fn a_kill_from_outside() {
                     assert_eq!(of_old(&path).await, before, "try {n}");
                 }
             }
-            assert_eq!(moves(&path).expect("moved"), moved(&path), "try {n}");
+            let done = moves(&path).expect("it goes on");
+            assert!(
+                [moved(&path), emptied(&path)].contains(&done),
+                "try {n}: {done:?}"
+            );
+            starts_again(&path);
             assert_eq!(of_new(&path).await, before, "try {n}");
-            is_emptied(&path);
         }
     }
     println!("{in_old} killed before the mark, {in_new} behind it, {ended} had ended");
@@ -2492,7 +2677,7 @@ async fn power_cuts_in_all_files() {
                 }
                 let path = home.path().join("old.db");
                 let what = format!("after {n}, kind {variant}");
-                let l = look(&path, &Uses::default()).unwrap_or_else(|e| panic!("{what}: {e}"));
+                let l = look(&path).unwrap_or_else(|e| panic!("{what}: {e}"));
                 if l.stops.contains(&Stop::Moved) {
                     marked += 1;
                 } else if n / every % 4 != 3 {
@@ -2500,9 +2685,12 @@ async fn power_cuts_in_all_files() {
                     assert_eq!(of_old(&path).await, before, "{what}");
                 }
                 let done = moves(&path).unwrap_or_else(|e| panic!("{what}: {e}"));
-                assert_eq!(done, moved(&path), "{what}");
+                assert!(
+                    [moved(&path), emptied(&path)].contains(&done),
+                    "{what}: {done:?}"
+                );
+                starts_again(&path);
                 assert_eq!(of_new(&path).await, before, "{what}");
-                is_emptied(&path);
             }
             marked
         }));
@@ -2563,14 +2751,14 @@ fn comes_to_its_end(path: &Path, step: impl std::fmt::Display) -> bool {
 }
 
 fn says_moved(path: &Path) -> bool {
-    let l = look(path, &Uses::default()).expect("look");
+    let l = look(path).expect("look");
     l.stops.contains(&Stop::Moved)
 }
 
-/// The process ends itself at each step in turn. Then exactly one store is in use, it has every answer, and the next call ends the move.
+/// The process ends itself at each step in turn. Then exactly one store is in use, it has every answer, and the next start goes on.
 ///
-/// Up to the mark each move begins with the whole store. Behind it each goes on from what the kill at the mark left, so that not all is copied and compared once more
-/// for each step of the emptying. Of those steps the ordinary run takes every third, and all of them with `CIRIS_MOVE_CUTS=all`.
+/// First each step of the start that moves the store, from the whole old one. Then each step of the next start, which empties the old file, from what the first one left. Of
+/// those the ordinary run takes every third, and all of them with `CIRIS_MOVE_CUTS=all`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_kill_at_every_step() {
     ask_few();
@@ -2579,19 +2767,22 @@ async fn a_kill_at_every_step() {
     old_free_pages(&first);
     let before = of_old(&first).await;
     let workers = 4;
-    let to_the_mark = (0..workers).map(|w| {
+    let behind_the_mark = Arc::new(AtomicUsize::new(0));
+    let to_its_end = (0..workers).map(|w| {
         let (first, before) = (first.clone(), before.clone());
+        let behind_the_mark = behind_the_mark.clone();
         tokio::spawn(async move {
             let mut n = w + 1;
             loop {
                 let home = tempfile::tempdir().expect("tempdir");
                 let path = home.path().join("old.db");
                 std::fs::copy(&first, &path).expect("copy");
-                assert!(!comes_to_its_end(&path, n), "no step {n}, and no mark");
-                if says_moved(&path) {
-                    return (n, home);
+                if comes_to_its_end(&path, n) {
+                    return n;
                 }
-                if n % 2 == 0 {
+                let is_marked = says_moved(&path);
+                behind_the_mark.fetch_add(usize::from(is_marked), Relaxed);
+                if n % 2 == 0 && !is_marked {
                     // the old store is used first
                     before_it_is_used(&path).expect("used");
                     assert!(
@@ -2601,19 +2792,34 @@ async fn a_kill_at_every_step() {
                     assert_eq!(of_old(&path).await, before, "step {n}");
                 }
                 let (done, again) = moves_on(&path);
-                assert_eq!(done.expect("it goes on"), moved(&path), "step {n}");
+                let done = done.expect("it goes on");
+                // the last steps are behind the word for it in the new store: then this is the next start
+                assert!(
+                    [moved(&path), emptied(&path)].contains(&done),
+                    "step {n}: {done:?}"
+                );
                 assert!(!again, "step {n}: it threw away what was done");
+                starts_again(&path);
                 assert_eq!(of_new(&path).await, before, "step {n}");
-                is_emptied(&path);
                 n += workers;
             }
         })
     });
-    let mut at_the_mark = vec![];
-    for w in to_the_mark.collect::<Vec<_>>() {
-        at_the_mark.push(w.await.expect("a worker"));
+    let mut first_steps = usize::MAX;
+    for w in to_its_end.collect::<Vec<_>>() {
+        first_steps = first_steps.min(w.await.expect("a worker"));
     }
-    let (first_behind, left) = at_the_mark.iter().min_by_key(|(n, _)| n).expect("one");
+    let behind_the_mark = behind_the_mark.load(Relaxed);
+    assert!(
+        behind_the_mark > 0,
+        "no kill between the mark and the word for it"
+    );
+    let left = tempfile::tempdir().expect("tempdir");
+    std::fs::copy(&first, left.path().join("old.db")).expect("copy");
+    assert!(comes_to_its_end(
+        &left.path().join("old.db"),
+        "no such step"
+    ));
     let marked = left.path().to_owned();
 
     let every = if every_cut() { 1 } else { 3 };
@@ -2629,9 +2835,8 @@ async fn a_kill_at_every_step() {
                     return n;
                 }
                 assert!(says_moved(&path), "step {n}");
-                assert_eq!(moves(&path).expect("it goes on"), moved(&path), "step {n}");
+                starts_again(&path);
                 assert_eq!(of_new(&path).await, before, "step {n}");
-                is_emptied(&path);
                 n += every * workers;
             }
         })
@@ -2641,8 +2846,8 @@ async fn a_kill_at_every_step() {
         steps = steps.min(w.await.expect("a worker"));
     }
     println!(
-        "{} kills before the mark and {} of {} behind it",
-        first_behind - 1,
+        "{} kills at the first start, {behind_the_mark} of them behind the mark, and {} of {} at the next",
+        first_steps - 1,
         (steps - 1) / every,
         steps - 1
     );
@@ -2652,8 +2857,7 @@ async fn a_kill_at_every_step() {
     copy_folder(&marked, home.path());
     assert!(!comes_to_its_end(&path, "no page is free"));
     assert!(no_page_is_free(&path), "the free pages were not filled");
-    assert_eq!(moves(&path).expect("it goes on"), moved(&path));
+    starts_again(&path);
     assert_eq!(of_new(&path).await, before);
-    is_emptied(&path);
-    assert!(*first_behind > 5 && steps > 20, "{first_behind} {steps}");
+    assert!(first_steps > 5 && steps > 20, "{first_steps} {steps}");
 }

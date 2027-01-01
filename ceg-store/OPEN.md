@@ -26,9 +26,9 @@ it found before it mends it**, and tells it at least once. It never refuses beca
 | `own-first` | the log, when a tidying of facts gives up old segments | where the facts begin | never | told as a `Note`; written anew |
 | `closed` | `close`, **only where syncs are not kept** | so far both logs went, and the index was closed with them | the next open takes it away | the index is not believed there and is made again |
 | `not-told` | an open, before it mends | the damage with its neighbours, bytes cut off, why the index was of no use, names on their way, how many names were given, a checksum of the facts in the log when the old index was asked | the first safe change of the host, or an orderly close | what is behind a wrong item is left out |
-| `facts-lost` | an open; a new index while the store runs | facts are lost whose keys nobody knows: a mark of 8 bytes for each loss | never: nothing takes it back yet | **see "The first mend"** |
-| `facts-indexed` | the same | the index has names of which the log has no trace; if it goes and cannot be asked, that becomes `facts-lost` | never | the names are still read as damaged; if the index goes without being asked, nothing says so |
-| `statements-lost` | an open | statements are lost whose ids the index does not have | never | **see "The first mend"** |
+| `facts-lost` | an open; a new index while the store runs | facts are lost whose keys nobody knows: a mark of 8 bytes for each loss | never: nothing takes it back yet | it is in two files: "The words are in two files each" |
+| `facts-indexed` | the same | the index has names of which the log has no trace; if it goes and cannot be asked, that becomes `facts-lost` | never | the same. With both gone the names are still read as damaged; if the index goes too without being asked, nothing says so |
+| `statements-lost` | an open | statements are lost whose ids the index does not have | never | the same |
 | `reserve` | the log | nothing: room for an erasure on a full disk | | made again |
 
 A file of marks that is there and empty still says "one loss". Wrong bits in it take nothing away: that it is there says it.
@@ -56,9 +56,11 @@ The errors of an open:
 - `Error::Full`: not even the reserve had room for the notes, or the last word on a fact is lost and the rest does not fit. Nothing was mended without a note.
 - Any other error or a kill: open again. The evidence is in `not-told`.
 
-## The first mend behind the hash: a word file that goes missing (found by part S)
+## The words are in two files each
 
-**What is so today.** Something is lost and told, and the index is made without it. Then the file `statements-lost` (or `facts-lost`) goes missing too, as a second loss. Tried on a store of 60 statements and 60 facts, for the first, a middle and the last segment of each log:
+`facts-lost`, `facts-indexed` and `statements-lost` are each there twice, the second with `-2` behind its name. What is in either counts.
+
+**What they are for.** Something is lost and told, and the index is made without it. Then that word is all there is. Without it, tried on a store of 60 statements and 60 facts, for the first, a middle and the last segment of each log:
 
 | The first loss | The open after, with that index | If the index goes later |
 |---|---|---|
@@ -68,17 +70,19 @@ The errors of an open:
 
 While the index is older than the loss nothing is wrong: it has the ids, and they read as damaged.
 
-**Looking for a missing segment is not enough:** it helps the first row only, and not the first segment of the facts.
+**How it is done** (`store/lost.rs`, `Word` and `say`):
+- The first file is safe before the second is touched, so at any moment one of them is whole.
+- Every open comes by `say` for each of the three. It writes again what one of the two lacks, also if nothing new is lost.
+- **Room for one is enough.** The other waits for the next open, and takes nothing of what is kept for erasures.
+- Where they differ the marks of both count.
 
-**The mend: each of the three files twice** (`statements-lost-2` and so on), what is in either counts, and an open that finds one missing writes it again. It is `later/notes-twice.patch` (`git apply --directory=ceg-store ceg-store/later/notes-twice.patch` from the root). Written and tried, **not in `src`**:
-**Decided by the lead with parts C and D: this way, and no word in the index.** With it go: one loss is one loss when only one copy found room; a cut between the two copies, at each operation; where the two differ the one that says more counts, and the open makes them alike again; a test that takes away each file; a plant for each.
-- `lost.rs` (`both`, `is_said`, `placed`, `placed_in`, `say`, `write`), the list `NOTES` in `mod.rs`, the list of names in `files/mover.rs`. **The first version took 2,304 bytes** (`proof_size`, both measured in one folder); 10,112 are left. The one that is there now was not measured.
-- With the first version every row above says `.._lost` true at every open; 168 tests of nine files passed, 2 failed. The one that is there now: 87 of four files passed, the same 2 failed.
-  - `tool_half_said::a_loss_of_which_only_the_index_knows` takes `facts-lost` away on purpose for its scene; it has to take both.
-  - `store_full::an_error_leaves_the_word_of_a_close`: with 200 bytes free one loss counts 4 times and not 3. **It is not the patch that does it**: a part of a header gets into a file before the disk is full, so the lost end is at another place at the next open and has another mark. `src` does the same with 104 to 178 bytes free; the patch only moves
-    that window onto a number that the test asks. See "One loss counts once" below.
-- Still to do: the four things decided, their tests and plants, for nothing of that is tested yet; the tool (`src/bin/ceg-store/view.rs` names the files); the bytes; the cost of three more small files at each open. Both files gone at once stays a limit.
-- Another place for the second word would be the index itself: it is made without the records, so it could say so, and when it goes the log is read whole and says it all again. That is a change of the trait `Index`, so of the contract, and of the index's format. Not tried, and decided against: anybody may delete an index at any time, and it could not say what the log had mended itself.
+`store_words` has a test for each: one file goes, or loses its end at every fifth byte; an older one comes back; the first open is killed or fails at each operation, or the power goes there; a full disk with room for one; and one file gone without a free byte.
+
+**What stays a limit: both files of a word go at once.** Then nothing says it, as in the table.
+
+Another place for the second word would be the index: it is made without the records, so it could say so. That is a change of the trait `Index` and of its format, anybody may delete an index at any time, and it could not say what the log had mended itself. Decided against.
+
+**One lost end is one mark** (`lost::mark_of`). An end that is lost up into the header of its segment was marked at the place where the file ended, and again at 1,024 when an open had made the header whole, and once more for each place at which that was stopped. Behind the header everything is gone in each case, so all of them are the place 1,024 now.
 
 ## The list for behind the hash
 
@@ -86,12 +90,8 @@ Sizes: "measured" or not known. None of these gives a wrong value today.
 
 | What | Why | Size |
 |---|---|---|
-| The word files twice, above | a second loss makes a known loss silent | measured: 2,304 bytes |
-| A judged loss is heard: `later/judged-is-heard.patch` | after `Store::remove_aside` the next open tells of the loss once more, if the host changed nothing and closed nothing in between (found by step 2's `a_node_starts_though_a_whole_log_is_lost`) | not measured; one line |
-| Take out what has no effect: the lines after "the index was not looked at" in `open_now`, `look_through` where the index waits, `same` in place of `contains` in `open_log` | compared over 894,669 and 121,809 times three opens: none differs. The three are `NO_EFFECT` in `tests/store_breakages.py` | not measured; it gets smaller |
 | Where syncs are not kept, a loss that stays takes the index and all proofs at every open | the price only: 168 of 1,794 opens in the test. Needs a word in the index of which losses it knows | not known |
 | An index that ends in a tidied segment is called `Older` and made again at every open | the price only (PROOF.md, "Known: an index that was just made ..") | not known |
-| One loss counts once | a lost end whose place moves, for a part of a header got into the file, has a second mark: 4 and not 3 in 88 of 6,248 stopped opens of one scene. It errs to too many, and the number does not rise after a host has seen it (`store_full::the_number_of_losses_does_not_rise_by_itself`) | not known |
 | Why the index broke, if that shows only during the walk, into `not-told` | after a failed open some 66 of 1,100 did not say why | not known |
 | A read of the index that fails once is tried again before the index is given up | one failing read costs an index | not known |
 | A read that meets an erasure the index does not know (syncs not kept, the word of a close came back) | lists call such a statement "not erased" | one or two lines in `Store::voice`, and most reads would have to be asked again |

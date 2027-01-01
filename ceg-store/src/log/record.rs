@@ -1,5 +1,5 @@
 //! One record: its bytes, and nothing about files. The format is written down in `mod.rs`.
-use crate::types::{At, Id, Number, Reading, Space};
+use crate::types::{At, Id, Number, Reading, Rule, Space};
 
 /// Every record begins at a multiple of this.
 pub(super) const ALIGN: usize = 8;
@@ -207,6 +207,14 @@ impl What {
         matches!(self, What::Erase { .. } | What::EraseVoice { .. })
     }
 
+    /// The number of a statement.
+    pub fn number(&self) -> Option<Number> {
+        match self {
+            What::Statement { number, .. } => Some(*number),
+            _ => None,
+        }
+    }
+
     /// Whether this erasure is of that statement.
     pub fn erases(&self, statement: &What) -> bool {
         match (self, statement) {
@@ -383,6 +391,22 @@ impl Head {
         }
     }
 }
+
+impl Body {
+    /// What is kept of a statement with this body when it is erased. `None`: that cannot be read any more.
+    pub fn kept(&self, room: usize, rule: &dyn Rule) -> Option<Vec<u8>> {
+        match self {
+            Body::Whole(b) => Some(encode_reading_in(&rule.read(b), room)),
+            // once more: a cut may have left its mark and not all of the zeros
+            Body::Erased(kept) => kept.clone(),
+            Body::Damaged => None,
+        }
+    }
+}
+
+/// What is kept of an erased statement where nobody can say any more what was read from it. It is no reading, so every walk says that something is
+/// damaged there.
+pub(super) const NOT_KNOWN: &[u8] = &[0xFF];
 
 /// What is kept of an erased statement: what the rule read from it, so that the row keeps its place in
 /// every list also when the index is made again. An empty reading is no bytes at all.

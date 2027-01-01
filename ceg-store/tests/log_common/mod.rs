@@ -469,7 +469,8 @@ pub const SETTINGS: Settings =
 
 /// Open as the store will: with the index as it was, then what it misses.
 pub fn open<F: Files + Clone>(files: &F, settings: Settings, mut m: Model) -> Result<(Store<F>, Vec<Damage>)> {
-    let (mut log, found) = Log::open(Arc::new(files.clone()), settings, m.covers)?;
+    let files = Arc::new(files.clone());
+    let (mut log, found) = Log::open_saying(files, settings, m.covers, &TestRule, &mut |_| Ok(()))?;
     if !found.index_fits {
         m = Model::default();
     }

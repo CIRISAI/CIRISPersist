@@ -98,7 +98,11 @@ pub(super) const TABLES: &[Table] = &[
     Table {
         name: "cirisgraph_nodes",
         select: "SELECT rowid AS line, node_id, scope, node_type, attributes, version, updated_by, updated_at, created_at, signature, signing_key_id, \
-                 signature_verified, original_content_hash, persist_row_hash, consolidation_level FROM cirisgraph_nodes ORDER BY node_id, scope",
+                 signature_verified, original_content_hash, persist_row_hash, consolidation_level FROM cirisgraph_nodes \
+                 WHERE NOT (node_type = 'tsdb_data' AND node_id GLOB 'metric_*' \
+                         OR node_type IN ('tsdb_summary', 'task_summary', 'conversation_summary', 'trace_summary', 'audit_summary') \
+                         OR node_type = 'audit_entry' AND scope = 'LOCAL' AND (node_id GLOB 'audit_*' OR node_id GLOB 'incident_*')) \
+                 ORDER BY node_id, scope",
         key: &["line"],
         facts: of_a_node,
         needs_the_master: true,
@@ -107,8 +111,14 @@ pub(super) const TABLES: &[Table] = &[
     #[cfg(feature = "cirisgraph")]
     Table {
         name: "cirisgraph_edges",
+        // but for those of a node that stays behind
         select: "SELECT rowid AS line, edge_id, source_node_id, target_node_id, scope, relationship, weight, attributes, created_at \
-                 FROM cirisgraph_edges ORDER BY edge_id",
+                 FROM cirisgraph_edges WHERE NOT EXISTS (SELECT 1 FROM cirisgraph_nodes n \
+                     WHERE n.scope = cirisgraph_edges.scope AND n.node_id IN (source_node_id, target_node_id) \
+                       AND (n.node_type = 'tsdb_data' AND n.node_id GLOB 'metric_*' \
+                         OR n.node_type IN ('tsdb_summary', 'task_summary', 'conversation_summary', 'trace_summary', 'audit_summary') \
+                         OR n.node_type = 'audit_entry' AND n.scope = 'LOCAL' AND (n.node_id GLOB 'audit_*' OR n.node_id GLOB 'incident_*'))) \
+                 ORDER BY edge_id",
         key: &["line"],
         facts: of_an_edge,
         needs_the_master: true,
@@ -212,17 +222,14 @@ fn of_an_attestation(line: &Row<'_>, _: &Given) -> Result<Vec<Fact>, NotRead> {
         promoted_at: instant_or_none(line, "promoted_at")?,
         additional_scrubs: json_in(line, "additional_scrubs")?,
     };
-    // Only the hard cases are kept (DOORS-2.md): the other rows of this table are of the time before statements, and nothing reads them. One whose parts do not name
-    // one event is moved: the list of hard cases passes it over, there and here
-    if row.attestation_type != attestation_type::SCORES {
-        return Err(NotRead("attestation_type"));
-    }
+    // Only the hard cases are kept (DOORS-2.md): the other rows of this table are of the time before statements, and nothing reads them, so nothing comes of them. One
+    // whose parts do not name one event is moved: the list of hard cases passes it over, there and here
     let dimension = row.attestation_envelope.get("dimension");
-    if !dimension
-        .and_then(|d| d.as_str())
-        .is_some_and(is_hard_case_dimension)
+    let dimension = dimension.and_then(|d| d.as_str());
+    if row.attestation_type != attestation_type::SCORES
+        || !dimension.is_some_and(is_hard_case_dimension)
     {
-        return Err(NotRead("attestation_envelope"));
+        return Ok(vec![]);
     }
     Ok(vec![Fact {
         space: ATTESTATIONS,

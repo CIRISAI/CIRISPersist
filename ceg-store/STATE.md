@@ -20,7 +20,7 @@ SQLite stays what every host uses until the owner decides otherwise. No version 
 ## What has to happen next, in this order
 
 1. **Step 2's pull request.** It adds one row, `ceg`, to the organisation's CI: the whole suite on the new store, about 25 minutes. With it an issue at CIRISServer says what a host is told and what it has to do.
-2. **The first mend behind the hash:** the note of a loss in a second place (`later/notes-twice.patch`, not finished). Then the rest of that list. Each change of the source starts all counts of step 1 again, so they are done together, once.
+2. **The first mend behind the hash** is written: the words of a loss are in two files each, and one lost end is one mark (branch `ceg-store/behind-1`). Its runs and its pull request come after step 1's is in. Then the rest of that list. Each change of the source starts all counts of step 1 again, so they are done together, once.
 3. **Step 4's pull request**, and then a rehearsal of the move on a copy of a real store. Only the owner can give that.
 4. **Step 3's larger parts and step 5**, in the order of their own pages.
 
@@ -36,8 +36,8 @@ and 24 ms after a kill, with at most 15 MB of memory; and 558 planted mistakes, 
 
 The full table is at the top of `PROOF.md`. These are the ones a host should know:
 
-- **The note of a loss can itself be lost.** Records are damaged or gone, the open says so and notes it in a file, and the index is made without them. If a second damage then takes that file, a missing segment is still named, but a hole in the middle is
-  said by nothing, and the few records behind it read as if they had never been there. If the index goes later, it is said again. This is the first mend behind the hash; `OPEN.md` has the table of cases, and `later/notes-twice.patch` a mend that is not whole yet.
+- **Both notes of a loss can go at once.** Records are damaged or gone, the open says so and notes it in two files, and the index is made without them. One of the two may go: nothing is lost by it. If a further damage takes both before the next open, a
+  missing segment is still named, but a hole in the middle is said by nothing, and the few records behind it read as if they had never been there. If the index goes later, it is said again. `OPEN.md` has the table of cases.
 - **Never carry an index file from one folder to another; delete it instead.** An index of another copy whose place is by chance the end of a commit is believed.
 - An index of an older time, put back by hand, can make the open name things as lost that were removed. The open says how many names came that way
   (`Opening::facts_named`).
@@ -48,8 +48,8 @@ The full table is at the top of `PROOF.md`. These are the ones a host should kno
 
 ### The list behind the hash
 
-First the note of a loss in a second place. Then, in an order still to be settled with the sizes that the parts gave: a word of the index's last commit (this ends the
-limit on files mixed by hand); an index just made is called too old; one loss counted as one; a mark that was a false alarm can be taken away; no tidying where a volume does not keep names,
+Done on `ceg-store/behind-1`: the note of a loss in a second place, and a lost end counted as one. Then, in an order still to be settled with the sizes that the parts gave: a word of the index's last commit (this ends the
+limit on files mixed by hand); an index just made is called too old; a mark that was a false alarm can be taken away; no tidying where a volume does not keep names,
 unless the host asks; a setting "do not believe an index here"; less memory while an index of 1,000,000 facts is made (370 MB); a tool that reads facts out of files set
 aside. The parts' own lists, with reasons and sizes: `PROOF.md` ("The log: what is behind the hash") and `INDEX.md`.
 
