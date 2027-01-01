@@ -339,8 +339,10 @@ pub struct RotationResult {
     pub success: bool,
     /// Count of secrets re-encrypted under the new master key.
     pub secrets_reencrypted: u64,
-    /// UUIDs that failed to re-encrypt (corrupt rows / missing
-    /// keys). Empty list when `success = true`.
+    /// What failed to re-encrypt (corrupt rows / missing keys): UUIDs,
+    /// or for a record that cannot be read its key (64 hex digits),
+    /// which [`SecretsService::forget_secret`](crate::secrets::SecretsService::forget_secret)
+    /// takes too. Empty list when `success = true`.
     pub failures: Vec<String>,
     /// Wall-clock duration of the rotation pass (milliseconds).
     pub duration_ms: u64,

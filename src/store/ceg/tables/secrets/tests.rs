@@ -1147,3 +1147,64 @@ async fn each_writing_of_the_settings_counts() {
     let config = ceg.get_filter_config().await.expect("the settings");
     assert_eq!(config.version, 4 * EACH);
 }
+
+/// **A secret that cannot be read is no dead end**: a change of the key names it, that name forgets it, and then the change goes through.
+#[tokio::test]
+async fn what_a_key_change_names_can_be_forgotten_by_that_name() {
+    let ceg = CegBackend::open_in_memory().await.expect("a store");
+    let old = ceg.rotate_master_key(None, me()).await.expect("a key");
+    some(&ceg).await;
+    let lost = of_name(&ceg, "a name").await.remove(0);
+    let key = SECRETS.at(&[&lost]);
+    damage(&ceg, &SECRETS, key.clone()).await;
+    let new = ceg.rotate_master_key(None, me()).await.expect("a key");
+    let done = ceg.reencrypt_all(new.clone(), me()).await;
+    let named = done.expect("an answer").failures.remove(0);
+    assert_eq!(active_keys(&ceg).await, [key_ref_of(&old)]);
+
+    // the name of one that can be read is refused, and nothing is done or noted
+    let looks = held(&ceg, &LOOKS).await.len();
+    let readable = hex::encode(SECRETS.at(&[ID]));
+    for no_name in [readable.as_str(), &named[1..], &named[2..]] {
+        let refused = ceg.forget_secret(no_name, me()).await;
+        assert!(matches!(refused, Err(SecretsError::InvalidArgument(_))));
+    }
+    assert_eq!(held(&ceg, &LOOKS).await.len(), looks);
+    assert_eq!(texts(&ceg).await, set_of(&["one", "three", "four"]));
+
+    assert!(ceg.forget_secret(&named, me()).await.expect("forgotten"));
+    let look = ceg
+        .get_access_logs(None, 1)
+        .await
+        .expect("the looks")
+        .remove(0);
+    assert_eq!((look.operation, look.success), (AccessOp::Forget, true));
+    assert_eq!((look.accessor, look.secret_uuid), (me(), None));
+    assert!(look.purpose.expect("its name").contains(&named));
+    // neither the record nor a place of it is left
+    let left: Result<usize, SecretsError> = ceg
+        .store("a_look", move |store| {
+            let mut left = under(store, SECRETS.lists, &[])?;
+            left.extend(under(store, SECRETS.rows, &[])?);
+            Ok(left.iter().filter(|at| at.ends_with(&key)).count())
+        })
+        .await;
+    assert_eq!(left.expect("a look"), 0);
+    let read = ceg.retrieve_secret("a name", me()).await.expect("read");
+    assert_eq!(read.as_deref(), Some("one"));
+    // it is gone, and was not there a second time
+    assert!(!ceg.forget_secret(&named, me()).await.expect("none"));
+
+    let done = ceg.reencrypt_all(new.clone(), me()).await.expect("changed");
+    assert_eq!((done.success, done.failures.len()), (true, 0));
+    assert_eq!(active_keys(&ceg).await, [key_ref_of(&new)]);
+    let keys = held(&ceg, &KEYS).await;
+    let put_away = keys
+        .iter()
+        .find(|k| text_of(k, "key_ref") == key_ref_of(&old));
+    assert!(put_away
+        .expect("the old key")
+        .cell("deactivated_at")
+        .is_some());
+    assert_eq!(texts(&ceg).await, set_of(&["one", "three", "four"]));
+}

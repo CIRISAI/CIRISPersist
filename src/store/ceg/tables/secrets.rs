@@ -657,19 +657,40 @@ fn nonce_of(row: &Row) -> Vec<u8> {
     nonce.unwrap_or_default().to_vec()
 }
 
+/// What is at the key of a secret.
+enum There {
+    Nothing,
+    Readable(Row),
+    /// Its bytes are damaged, or are no record of this key.
+    Unreadable,
+}
+
+fn there_at(store: &CegStore, key: &[u8]) -> Kept<There> {
+    Ok(match SECRETS.get(store, key) {
+        Ok(None) => There::Nothing,
+        Ok(Some(row)) if SECRETS.key_of(&row)? == key => There::Readable(row),
+        Ok(Some(_)) | Err(ceg_store::Error::Damaged { .. } | ceg_store::Error::Invalid(_)) => {
+            There::Unreadable
+        }
+        Err(e) => return Err(e),
+    })
+}
+
+/// The key of a record, where this is one as [`RotationResult::failures`] names a record that cannot be read.
+fn key_named(name: &str) -> Option<Vec<u8>> {
+    hex::decode(name).ok().filter(|key| key.len() == 32)
+}
+
 /// All of them, the oldest first, each with its key. `None`: its record cannot be read.
 fn secrets(store: &CegStore) -> Kept<Vec<(Vec<u8>, Option<Row>)>> {
     let mut all = vec![];
     walk(store, SECRETS.lists, &[ALL_SECRETS], &[], &mut |place| {
         let key = place[place.len() - 32..].to_vec();
-        match SECRETS.get(store, &key) {
-            Ok(Some(row)) if SECRETS.key_of(&row)? == key => all.push((key, Some(row))),
+        match there_at(store, &key)? {
+            There::Readable(row) => all.push((key, Some(row))),
+            There::Unreadable => all.push((key, None)),
             // it was forgotten since its place was read
-            Ok(None) => {}
-            Ok(Some(_)) | Err(ceg_store::Error::Damaged { .. } | ceg_store::Error::Invalid(_)) => {
-                all.push((key, None));
-            }
-            Err(e) => return Err(e),
+            There::Nothing => {}
         }
         Ok(true)
     })?;
@@ -796,7 +817,7 @@ fn change_key(
     let (mut done, mut failures) = (0, vec![]);
     for (key, row) in secrets(store)? {
         let Some(mut row) = row else {
-            // its place in the list of its key is there. Its uuid is not known, so it is named as the store's news name it
+            // its place in the list of its key is there. Its uuid is not known, so it is named by its own key, which `forget_secret` takes
             if !is_there(
                 store,
                 SECRETS.lists,
@@ -1028,14 +1049,31 @@ impl SecretsService for CegBackend {
     }
 
     async fn forget_secret(&self, uuid: &str, accessor: String) -> Result<bool, SecretsError> {
-        let uuid = Uuid::parse_str(uuid)
-            .map_err(|e| SecretsError::InvalidArgument(format!("uuid parse: {e}")))?;
+        let did = AuditRecord::new(AccessOp::Forget, accessor);
+        // The uuid of a record that cannot be read is not known, so the log says its key
+        let (key, did, by_key) = match key_named(uuid) {
+            Some(key) => {
+                let purpose = format!("a record that cannot be read: {}", hex::encode(&key));
+                (key, did.with_purpose(purpose), true)
+            }
+            None => {
+                let uuid = Uuid::parse_str(uuid)
+                    .map_err(|e| SecretsError::InvalidArgument(format!("uuid parse: {e}")))?;
+                let key = SECRETS.at(&[&uuid.to_string()]);
+                (key, did.with_secret(uuid), false)
+            }
+        };
         let absence = self.absence();
         self.statements("forget_secret", move |s| {
             let (store, _alone) = (s.store, s.lock());
+            if by_key && matches!(there_at(store, &key)?, There::Readable(_)) {
+                return Err(SecretsError::InvalidArgument(
+                    "this record can be read: its secret is forgotten by its uuid".into(),
+                )
+                .into());
+            }
             let mut batch = Batch::default();
-            let was_there = SECRETS.delete(store, &mut batch, &SECRETS.at(&[&uuid.to_string()]))?;
-            let did = AuditRecord::new(AccessOp::Forget, accessor).with_secret(uuid);
+            let was_there = SECRETS.delete(store, &mut batch, &key)?;
             note(store, &mut batch, &did, was_there, None)?;
             match was_there {
                 true => batch.write(store)?,

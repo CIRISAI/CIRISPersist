@@ -91,6 +91,9 @@ pub trait SecretsService: Send + Sync {
     /// Audited delete. Returns `true` if the secret existed,
     /// `false` if it was already absent.
     ///
+    /// `uuid` can also be the key of a record that cannot be read, as [`RotationResult::failures`] names it on the store without
+    /// SQL: until that record is forgotten no master key is put away. The key of a record that can be read is refused.
+    ///
     /// **The access log keeps what callers said of it**: its uuid, and in `purpose` the name that was given to
     /// [`store_secret`](Self::store_secret) or [`retrieve_secret`](Self::retrieve_secret) and the purpose that was given to
     /// [`recall_secret`](Self::recall_secret). They go when the upkeep drops those lines, which are 30 days old then

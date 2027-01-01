@@ -866,7 +866,7 @@ mod by_chance {
     }
 
     async fn both(seed: u64) {
-        const STEPS: usize = 1_500;
+        const STEPS: usize = 500;
         let sqlite = SqliteBackend::open_in_memory().await.expect("a store");
         sqlite.run_migrations().await.expect("migrated");
         let their_upkeep = SqliteMaintenanceBackend::new(sqlite.conn_handle());
@@ -880,6 +880,9 @@ mod by_chance {
             // a key is there early, for without one little can happen
             let step = match n {
                 5 => Step::Rotate(None),
+                // these two come seldom
+                40 => Step::Test,
+                41 => Step::ToHardware,
                 _ => step(&mut c, held),
             };
             let now = Utc::now();
@@ -927,5 +930,17 @@ mod by_chance {
         both_stores_answer_the_same_4 4;
         both_stores_answer_the_same_5 5;
         both_stores_answer_the_same_6 6;
+        both_stores_answer_the_same_7 7;
+        both_stores_answer_the_same_8 8;
+        both_stores_answer_the_same_9 9;
+        both_stores_answer_the_same_10 10;
+        both_stores_answer_the_same_11 11;
+        both_stores_answer_the_same_12 12;
+        both_stores_answer_the_same_13 13;
+        both_stores_answer_the_same_14 14;
+        both_stores_answer_the_same_15 15;
+        both_stores_answer_the_same_16 16;
+        both_stores_answer_the_same_17 17;
+        both_stores_answer_the_same_18 18;
     }
 }
