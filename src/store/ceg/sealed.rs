@@ -15,21 +15,21 @@ use crate::federation::BlobError;
 /// The key of one blob, wrapped for one recipient. The text is kept as it came: nothing here opens it.
 #[derive(Serialize, Deserialize)]
 pub(super) struct Grant {
-    to: String,
+    pub(super) to: String,
     pub(super) algorithm: String,
     pub(super) wrapped: String,
-    scope: String,
-    row: Option<String>,
-    made: String,
+    pub(super) scope: String,
+    pub(super) row: Option<String>,
+    pub(super) made: String,
 }
 
 /// The seal of a private word.
 #[derive(Serialize, Deserialize)]
-struct Seal {
+pub(super) struct Seal {
     /// Where the sealed bytes are, in hex.
-    at: String,
-    row: String,
-    made: String,
+    pub(super) at: String,
+    pub(super) row: String,
+    pub(super) made: String,
 }
 
 /// The key of `BLOB_GRANT`. It is made nowhere else.

@@ -1,7 +1,7 @@
 //! Everything else: traces, hints, the halt, receipts, the queue, the reads for a lens.
 #![allow(unused_variables)] // until the last "not yet" here has gone
 mod doors;
-mod peers;
+pub(super) mod peers;
 
 use ceg_store::log::Change;
 use ceg_store::Error as StoreError;

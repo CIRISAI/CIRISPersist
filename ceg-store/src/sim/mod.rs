@@ -103,6 +103,7 @@ struct State {
     failed: BTreeSet<Arc<str>>,
     deletes_safe: bool,
     entries_unsafe: bool,
+    best_effort: bool,
     by_file: bool,
     /// With `by_file`: the files that were there and were opened with `create`.
     relied_on: BTreeSet<usize>,
@@ -284,6 +285,12 @@ impl SimFiles {
         self
     }
 
+    /// A volume that says of itself that it keeps no sync ([`Durability::BestEffort`]). What it does is as before.
+    pub fn says_best_effort(self) -> Self {
+        self.state().best_effort = true;
+        self
+    }
+
     /// Operations so far. Reads are not among them.
     pub fn operations(&self) -> u64 {
         self.state().count
@@ -447,6 +454,9 @@ impl Files for SimFiles {
     }
 
     fn durability(&self) -> Durability {
+        if self.state().best_effort {
+            return Durability::BestEffort;
+        }
         Durability::Synced
     }
 }

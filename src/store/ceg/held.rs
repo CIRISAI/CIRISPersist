@@ -769,7 +769,7 @@ fn has_proof(store: &CegStore, key: &Vec<u8>) -> Result<bool, StoreError> {
     Ok(next.first() == Some(key))
 }
 
-fn proof_key(rules: u64, statement: &Id) -> Vec<u8> {
+pub(super) fn proof_key(rules: u64, statement: &Id) -> Vec<u8> {
     [&rules.to_be_bytes()[..], statement].concat()
 }
 
@@ -799,7 +799,7 @@ fn random() -> Result<[u8; 16], StoreError> {
 }
 
 /// The time, then each receipt with its length before it.
-fn encode(time: i64, receipts: &[Vec<u8>]) -> Vec<u8> {
+pub(super) fn encode(time: i64, receipts: &[Vec<u8>]) -> Vec<u8> {
     let mut out = time.to_be_bytes().to_vec();
     for r in receipts {
         out.extend((r.len() as u64).to_be_bytes());

@@ -242,8 +242,6 @@ impl CegBackend {
         .await
     }
 
-    // the past epochs of a room's keys
-
     // what is always "none"
 
     /// **None**, as in SQLite: its table `canonical_role_withdrawal` is filled by nothing. A later genesis bundle takes a

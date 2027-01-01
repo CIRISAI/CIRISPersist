@@ -16,6 +16,7 @@
 //! | `the_list_of_changes_reaches_as_far` | how far back each store says what changed |
 //! | `an_agent_keeps_the_same_on_both` | what an agent keeps in two places, and what its owner reads |
 //! | `every_step_of_an_agent_that_one_side_leaves_out_is_found` (ignored) | each kind of step left out on one side |
+//! | `a_moved_store_goes_on_as_the_one_that_stayed` | side B is moved from SQLite into the new store in the middle of a world |
 //! | `the_long_run` (ignored) | 1,000,000 steps, many worlds on all cores |
 //! | `every_planted_difference_is_found` (ignored) | all of them, with the steps each took |
 //! | `a_case` (ignored) | the one file `BESIDE_CASE` names |
@@ -136,6 +137,7 @@ fn setup() -> Setup {
         by_the_engine: false,
         nothing_cut: false,
         full: None,
+        moved: None,
     }
 }
 
@@ -191,6 +193,49 @@ fn the_disk_is_full_for_a_while() {
             ),
             ("(full disk): reads equal while it is full", worlds * 1_000),
         ]));
+        assert!(found.is_empty(), "{}", found.join("\n\n"));
+    });
+}
+
+/// **Side B is an SQLite store that is moved into the new one in the middle of the world** (CIRISPersist#1389, step 4). All that it says then, and after every later step,
+/// is what the store that stayed says. So what was erased before the move stays erased when a peer offers it again behind it. One world of each kind
+/// ([`world`] leans by the last digit of the seed): `BESIDE_WORLDS`, `BESIDE_WORLD` steps each.
+///
+/// Not in a build with `ceg-under-test`: there an SQLite address opens the new store.
+#[cfg(all(feature = "ceg", not(feature = "ceg-under-test")))]
+#[test]
+fn a_moved_store_goes_on_as_the_one_that_stayed() {
+    deep(|| {
+        let first = number("BESIDE_SEED", 1);
+        let steps = number("BESIDE_WORLD", 200);
+        let seeds: Vec<u64> = (first..first + number("BESIDE_WORLDS", 10)).collect();
+        let found = Mutex::new(Vec::new());
+        let sum = Mutex::new(Totals::default());
+        many(&seeds, |&seed| {
+            let s = Setup {
+                seed,
+                steps,
+                b: address("BESIDE_MOVED", "sqlite:///{}/store.db"),
+                keys: run::keys_of_this_device(seed),
+                // not always in the middle, so that some worlds are moved young and some old
+                moved: Some(steps * (2 + seed % 7) / 10),
+                ..setup()
+            };
+            let (stats, end) = run::run(&s);
+            println!("seed {seed}: {} steps, {} reads", stats.steps, stats.reads);
+            sum.lock().expect("no panic").add(Totals::of(&stats, 0.0));
+            if let Err(e) = end {
+                let mut found = found.lock().expect("no panic");
+                found.push(report(&s, &e.0, &e.1));
+            }
+        });
+        let (sum, worlds) = (sum.into_inner().expect("no panic"), seeds.len() as u64);
+        let mut found = found.into_inner().expect("no panic");
+        // what this test is about has to have happened, in nearly every world
+        found.extend(sum.fewer_than(&[(
+            "(moved): side B was moved, and all was read",
+            worlds * 4 / 5,
+        )]));
         assert!(found.is_empty(), "{}", found.join("\n\n"));
     });
 }
@@ -287,8 +332,8 @@ fn describe(s: &Setup, f: &Found) -> String {
 fn report(s: &Setup, f: &Found, given: &[world::Step]) -> String {
     let mut out = describe(s, f);
     eprintln!("{out}");
-    if s.full.is_some() {
-        // The steps alone do not say when the disk was full.
+    if s.full.is_some() || s.moved.is_some() {
+        // The steps alone do not say when the disk was full, or the store was moved.
         return out;
     }
     let budget = Duration::from_secs(number("BESIDE_SHORTEN_SECS", 300));

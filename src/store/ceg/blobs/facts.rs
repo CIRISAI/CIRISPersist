@@ -31,7 +31,7 @@ pub(in crate::store::ceg) fn number(n: i64) -> [u8; 8] {
 }
 
 /// The room of a blob in a key. The length keeps two rooms apart whose texts run together.
-pub(super) fn room(scope: &str, group: &str) -> Sha {
+pub(in crate::store::ceg) fn room(scope: &str, group: &str) -> Sha {
     let mut h = Sha256::new();
     h.update((scope.len() as u64).to_be_bytes());
     h.update(scope);
@@ -71,7 +71,7 @@ mod as_hex {
 
 /// A row of `federation_blobs`, without its bytes and its counters of reads.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(super) struct BlobRow {
+pub(in crate::store::ceg) struct BlobRow {
     pub kind: String,
     /// The length of the piece. `None`: the body is kept elsewhere.
     pub piece: Option<u64>,
@@ -87,13 +87,13 @@ pub(super) struct BlobRow {
 }
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Room {
+pub(in crate::store::ceg) struct Room {
     pub scope: String,
     pub group: String,
 }
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Bound {
+pub(in crate::store::ceg) struct Bound {
     pub community: String,
     pub minter: String,
     pub epoch: i64,
@@ -101,7 +101,7 @@ pub(super) struct Bound {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(super) struct Stream {
+pub(in crate::store::ceg) struct Stream {
     pub stream: String,
     pub scope: String,
     pub community: Option<String>,
@@ -111,7 +111,7 @@ pub(super) struct Stream {
 }
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Place {
+pub(in crate::store::ceg) struct Place {
     #[serde(with = "as_hex")]
     pub chunk: Sha,
     pub epoch: i64,
@@ -121,7 +121,7 @@ pub(super) struct Place {
 }
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Head {
+pub(in crate::store::ceg) struct Head {
     pub size: i64,
     #[serde(with = "as_hex")]
     pub root: Vec<u8>,
@@ -133,7 +133,7 @@ pub(super) struct Head {
 }
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Cached {
+pub(in crate::store::ceg) struct Cached {
     pub row: String,
     pub own: bool,
     pub size: i64,
@@ -141,7 +141,7 @@ pub(super) struct Cached {
 }
 
 /// The value of a link: the chunk, then the stream's id.
-pub(super) fn link_value(chunk: &Sha, stream: &str) -> Vec<u8> {
+pub(in crate::store::ceg) fn link_value(chunk: &Sha, stream: &str) -> Vec<u8> {
     [chunk, stream.as_bytes()].concat()
 }
 

@@ -10663,6 +10663,8 @@ async fn build_backend(
 ) -> Result<BackendDispatch, EngineError> {
     // CIRISPersist#1389 — tests only: an SQLite address opens the CEG store.
     #[cfg(feature = "ceg-under-test")]
+    let written = dsn;
+    #[cfg(feature = "ceg-under-test")]
     let dsn = &*crate::store::ceg::under_test::address(dsn);
     if dsn.starts_with("postgresql://") || dsn.starts_with("postgres://") {
         #[cfg(feature = "postgres")]
@@ -10714,6 +10716,10 @@ async fn build_backend(
         {
             use crate::store::ceg::CegBackend;
             let opened = match dsn.strip_prefix("ceg://") {
+                #[cfg(feature = "ceg-under-test")]
+                Some(folder) if dsn != written => {
+                    CegBackend::open_whatever_is_beside(folder.into()).await
+                }
                 Some(folder) => CegBackend::open(folder).await,
                 None => CegBackend::open_in_memory().await,
             };

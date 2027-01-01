@@ -35,38 +35,38 @@ const TO_NONE: Sha = [0; 32];
 
 /// The value of a note. What is no text is in hex: the row is in the key, the rest in the encoding of SQLite's columns.
 #[derive(Serialize, Deserialize)]
-struct Noted {
-    agent: String,
-    name_key: String,
-    name: Option<String>,
-    signer: String,
-    store: String,
-    seen: String,
-    origin: Option<String>,
-    given: Option<String>,
+pub(super) struct Noted {
+    pub(super) agent: String,
+    pub(super) name_key: String,
+    pub(super) name: Option<String>,
+    pub(super) signer: String,
+    pub(super) store: String,
+    pub(super) seen: String,
+    pub(super) origin: Option<String>,
+    pub(super) given: Option<String>,
 }
 
 /// What the graph shows of a record: the rows one behind the other, in hex.
 #[derive(Serialize, Deserialize)]
-struct Shown {
-    rows: String,
-    graph_version: i32,
+pub(super) struct Shown {
+    pub(super) rows: String,
+    pub(super) graph_version: i32,
 }
 
 #[derive(Serialize, Deserialize)]
-struct Began {
-    origin: String,
-    heard_us: i64,
+pub(super) struct Began {
+    pub(super) origin: String,
+    pub(super) heard_us: i64,
 }
 
 #[derive(Serialize, Deserialize)]
-struct ReadTo {
-    agent: String,
-    admitted_us: i64,
-    statement: String,
+pub(super) struct ReadTo {
+    pub(super) agent: String,
+    pub(super) admitted_us: i64,
+    pub(super) statement: String,
 }
 
-fn hex_of(v: &Value) -> String {
+pub(super) fn hex_of(v: &Value) -> String {
     hex::encode(cde::encode(v))
 }
 
@@ -95,7 +95,7 @@ fn hash_of(store: &str, signer: &str) -> Sha {
 }
 
 impl Noted {
-    fn of(agent: &str, n: &Note) -> Self {
+    pub(super) fn of(agent: &str, n: &Note) -> Self {
         Self {
             agent: agent.to_owned(),
             name_key: hex::encode(n.name_key),
@@ -127,11 +127,11 @@ impl Noted {
         })
     }
 
-    fn named_key(&self, row: &Sha) -> Kept<Vec<u8>> {
+    pub(super) fn named_key(&self, row: &Sha) -> Kept<Vec<u8>> {
         Ok(key(&[&hash(&self.agent), &sha(&self.name_key)?, row]))
     }
 
-    fn given_key(&self, row: &Sha) -> Kept<Vec<u8>> {
+    pub(super) fn given_key(&self, row: &Sha) -> Kept<Vec<u8>> {
         let given = self.given.as_deref().map(sha).transpose()?;
         let by = hash_of(&self.store, &self.signer);
         let given = given.unwrap_or(TO_NONE);
@@ -328,7 +328,7 @@ pub(super) fn rename_all(store: &CegStore, master: &[u8; 32]) -> Kept<Renamed> {
     Ok(done)
 }
 
-fn view_key(agent: &str, name: &NameKey) -> Vec<u8> {
+pub(super) fn view_key(agent: &str, name: &NameKey) -> Vec<u8> {
     key(&[&hash(agent), name])
 }
 

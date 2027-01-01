@@ -66,6 +66,15 @@ fn is_hex(name: &str, len: usize) -> bool {
 ///
 /// Whoever calls this sees to it that nobody has the store open; [`wipe_folder`] does that with the store's lock.
 pub fn wipe<F: Files>(files: &F) -> Result<Wiped> {
+    wipe_but(files, None)
+}
+
+/// The same, and the file [`COPY`] stays as it is. For a copy that is to be made once more: at no moment does the folder say nothing of itself.
+pub fn wipe_to_begin<F: Files>(files: &F) -> Result<Wiped> {
+    wipe_but(files, Some(COPY))
+}
+
+fn wipe_but<F: Files>(files: &F, stays: Option<&str>) -> Result<Wiped> {
     let (mut names, mut others) = (vec![], vec![]);
     for name in list(files, "")? {
         match &name[..] {
@@ -83,6 +92,7 @@ pub fn wipe<F: Files>(files: &F) -> Result<Wiped> {
                     }
                 }
             }
+            _ if Some(&name[..]) == stays => {}
             _ if is_the_stores(&name) => names.push(name),
             _ => others.push(name),
         }

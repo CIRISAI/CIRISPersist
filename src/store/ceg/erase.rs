@@ -33,7 +33,7 @@ use crate::federation::Error;
 type Answer<T> = Result<T, Failed<Error>>;
 
 /// In [`PURGE_NOTICES`], beside the headers: the newest place in their order. No notice has a key of this length.
-const LAST: &[u8] = b"last";
+pub(super) const LAST: &[u8] = b"last";
 /// In [`PURGE_NOTICES`] too: up to where a person's word may be lost ([`LostAfter`]).
 const LOST_AFTER: &[u8] = b"lost";
 /// In [`PURGE_NOTICES`] too, with a notice's id behind it: its header was damaged and is made again as "not finished", so the
@@ -58,7 +58,7 @@ fn is_asked_for(id: &Id) -> bool {
 /// that**, as `execute_cut` in `src/ask/disclosures.rs` does for a withdrawal. Written with the header, in the same change, so a node that
 /// ended between the two knows it. Which of the bytes go is decided there, for another row can have the same; so the store takes none by
 /// itself, and the next sweep of withdrawals does it. Without a value.
-const CUT: &[u8] = b"cut";
+pub(super) const CUT: &[u8] = b"cut";
 /// The names in `News::unfinished`.
 const NOT_NOTED: &str =
     "noting that withdrawals are carried out: the next withdrawal sweep does it";
@@ -68,17 +68,17 @@ const PAGE: usize = 256;
 
 /// A tombstone as it is kept.
 #[derive(Serialize, Deserialize)]
-struct Kept {
+pub(super) struct Kept {
     /// As which one of its notice it was kept: SQLite gives two with one ordinal in that order.
-    nth: u64,
-    tombstone: PurgeTombstone,
+    pub(super) nth: u64,
+    pub(super) tombstone: PurgeTombstone,
 }
 
 /// The stub of a row as it is kept.
 #[derive(Serialize, Deserialize)]
-struct Stub {
-    notice_id: String,
-    stub: String,
+pub(super) struct Stub {
+    pub(super) notice_id: String,
+    pub(super) stub: String,
 }
 
 /// What is noted under [`AGAIN`]. Ids, never text.
@@ -102,7 +102,7 @@ fn id_of(hexed: &str) -> Option<Id> {
 }
 
 /// A record in a key: a hash of its plane and its name.
-fn record_of(plane: &str, name: &str) -> Id {
+pub(super) fn record_of(plane: &str, name: &str) -> Id {
     let mut h = Sha256::new();
     for part in [plane, name] {
         h.update((part.len() as u64).to_be_bytes());

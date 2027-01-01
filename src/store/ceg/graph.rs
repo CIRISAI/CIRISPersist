@@ -31,36 +31,36 @@ type Kept<T> = Result<T, StoreError>;
 
 /// A node, as SQLite's row has it: the attributes and the times are the same texts.
 #[derive(Serialize, Deserialize)]
-struct Node {
-    id: String,
-    scope: String,
-    kind: String,
-    attributes: String,
-    version: i32,
-    by: String,
-    updated: String,
-    created: String,
-    signature: Option<String>,
-    signer: Option<String>,
-    verified: bool,
+pub(super) struct Node {
+    pub(super) id: String,
+    pub(super) scope: String,
+    pub(super) kind: String,
+    pub(super) attributes: String,
+    pub(super) version: i32,
+    pub(super) by: String,
+    pub(super) updated: String,
+    pub(super) created: String,
+    pub(super) signature: Option<String>,
+    pub(super) signer: Option<String>,
+    pub(super) verified: bool,
 }
 
 #[derive(Serialize, Deserialize)]
-struct Edge {
-    id: String,
-    from: String,
-    to: String,
-    scope: String,
-    relationship: String,
+pub(super) struct Edge {
+    pub(super) id: String,
+    pub(super) from: String,
+    pub(super) to: String,
+    pub(super) scope: String,
+    pub(super) relationship: String,
     /// The bits of the number, for JSON has no word for some of them.
-    weight: Option<u64>,
-    attributes: String,
-    created: String,
+    pub(super) weight: Option<u64>,
+    pub(super) attributes: String,
+    pub(super) created: String,
 }
 
 /// The secret in every key here.
 #[derive(Clone, Copy)]
-struct Keyed([u8; 32]);
+pub(super) struct Keyed(pub(super) [u8; 32]);
 
 impl Keyed {
     /// Keyed inside and outside, as the key of a record's name is (`ask::agent_records::name_key`).
@@ -75,16 +75,16 @@ impl Keyed {
         of(&of(&what)).into()
     }
 
-    fn node(&self, scope: &str, id: &str) -> Sha {
+    pub(super) fn node(&self, scope: &str, id: &str) -> Sha {
         self.hash("graph-node", scope, id)
     }
 
-    fn edge(&self, id: &str) -> Sha {
+    pub(super) fn edge(&self, id: &str) -> Sha {
         self.hash("graph-edge", "-", id)
     }
 
     /// The edge under each of its ends, once if it is a loop.
-    fn ends(&self, e: &Edge) -> Vec<Vec<u8>> {
+    pub(super) fn ends(&self, e: &Edge) -> Vec<Vec<u8>> {
         let at = |id: &str| key(&[&self.node(&e.scope, id), &self.edge(&e.id)]);
         let mut ends = vec![at(&e.from), at(&e.to)];
         ends.dedup();
@@ -92,7 +92,10 @@ impl Keyed {
     }
 }
 
-fn attributes_text(attributes: &serde_json::Value, bulk_import: bool) -> Result<String, Error> {
+pub(super) fn attributes_text(
+    attributes: &serde_json::Value,
+    bulk_import: bool,
+) -> Result<String, Error> {
     let text = serde_json::to_string(attributes)
         .map_err(|e| Error::Internal(format!("attributes serialize: {e}")))?;
     let cap = std::env::var("CIRIS_PERSIST_GRAPH_MAX_ATTRIBUTES_BYTES").ok();
@@ -111,7 +114,7 @@ fn attributes_of(text: &str) -> Result<serde_json::Value, Error> {
     serde_json::from_str(text).map_err(|e| Error::Backend(format!("attributes JSON decode: {e}")))
 }
 
-fn time_text(at: DateTime<Utc>) -> String {
+pub(super) fn time_text(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
 }
 

@@ -39,6 +39,8 @@ pub struct Setup {
     /// The disks of both sides are full from this step on, for so many steps
     /// ([`super::full`]).
     pub full: Option<(u64, u64)>,
+    /// Side B begins as an SQLite store, and at this step, while both are closed, it is moved into the new one as a host does it at its start.
+    pub moved: Option<u64>,
 }
 
 /// In one world of four this device is one of a person's own, so what that
@@ -303,6 +305,31 @@ pub fn run_then<T>(s: &Setup, then: impl FnOnce(&mut Pair, &Seen) -> T) -> (Stat
             given.push(kill.clone());
             seen.note(&kill, None);
             pair.act(&kill, &mut stats);
+        }
+        if s.moved == Some(n) {
+            let kill = Step {
+                // not one that comes at once: what a kill loses is another matter
+                n: n.next_multiple_of(4) + 1,
+                now_ms: pair.now_ms(),
+                what: "side B is moved".into(),
+                op: Op::Kill,
+            };
+            given.push(kill.clone());
+            seen.note(&kill, None);
+            pair.b_is_moved_at_the_next_kill();
+            pair.act(&kill, &mut stats);
+            let mut reads = seen.everything();
+            leave_out(s, &mut reads, &mut stats);
+            let found = match pair.ask(&reads, &mut stats) {
+                Some((i, a, b)) => Some((reads.swap_remove(i), a, b)),
+                None => pair.all_was_read(&seen, &mut stats),
+            };
+            if let Some((read, a, b)) = found {
+                let (at, place) = (kill, Where::Read(read));
+                return (stats, Err(Box::new((Found { at, place, a, b }, given))));
+            }
+            let what = "side B was moved, and all was read".to_owned();
+            *stats.by_kind.entry(("(moved)", what)).or_default() += 1;
         }
         let (step, left) = s.leave.step(world.next());
         if let Some(name) = left {
@@ -647,6 +674,7 @@ impl Case {
             by_the_engine: false,
             nothing_cut: false,
             full: None,
+            moved: None,
         };
         let mut stats = Stats::default();
         let mut pair = Pair::open(&setup, T0);

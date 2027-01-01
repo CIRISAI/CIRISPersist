@@ -67,7 +67,7 @@ fn in_place_of_a_damaged_one(accord: &str) -> Option<Halt> {
 }
 
 /// The keys of the two copies.
-fn keys(accord: &str) -> [Vec<u8>; 2] {
+pub(super) fn keys(accord: &str) -> [Vec<u8>; 2] {
     let first = hash(accord).to_vec();
     let second = [&first[..], &[2]].concat();
     [first, second]

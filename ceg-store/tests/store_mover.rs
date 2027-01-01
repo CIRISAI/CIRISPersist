@@ -1,7 +1,7 @@
 //! Wiping a store that nobody has open: no text is left, a cut in the middle included (`files/mover.rs`).
 use ceg_store::{
     files::{
-        mover::{free_space_for, is_the_stores, wipe, wipe_folder, Wiped, COPY},
+        mover::{free_space_for, is_the_stores, wipe, wipe_folder, wipe_to_begin, Wiped, COPY},
         Durability, File, Files, SystemFiles,
     },
     index::RedbIndex,
@@ -331,6 +331,23 @@ fn a_real_folder_with_its_lock() {
 }
 
 /// A host's own files in the folder, and folders where the store has files, stay as they are, and are told.
+/// A copy that is to be made once more: everything goes but the file that says what the folder is, and that one is not touched. At no cut does the folder say nothing of itself.
+#[test]
+fn a_wipe_that_is_to_begin_again_leaves_the_word() {
+    let mut disk = filled();
+    disk.0.insert(COPY.into(), Arc::new(b"a copy".to_vec()));
+    let files = SimFiles::from_disk(disk.clone(), true);
+    let all = wipe_to_begin(&files).unwrap();
+    assert_eq!(all, wiped(disk.0.len() - 2, true));
+    let left = files.disk();
+    assert_eq!(left.0.keys().map(|n| &n[..]).collect::<Vec<_>>(), [COPY, "lock"]);
+    let record = files.record();
+    for n in 0..=record.len() {
+        let after = record.disk(n, n as u64 % 5, &mut Rng(n as u64));
+        assert_eq!(after.0.get(COPY).map(|f| &f[..]), Some(&b"a copy"[..]), "after {n}");
+    }
+}
+
 #[test]
 fn what_is_not_the_stores_stays() {
     let folder = std::env::temp_dir().join(format!("ceg-mover-others-{}", std::process::id()));

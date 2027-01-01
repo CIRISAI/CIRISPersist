@@ -168,12 +168,22 @@ spaces! {
     /// value. It is written before the first name, and goes in the write that keeps the master.
     NAMES_UNDER_WAY = 54;
 
-    // 55 is promised to step 4 (what was left at the move)
+    // ---- step 4, the move from an older store (step4/MOVE.md)
+    /// A damaged row of the older store that was left out by the host's word. Key: its table, one zero byte, its key in hex.
+    LEFT_AT_MOVE = 55;
 
     // ---- the part "rows" again. It is written later (`later.rs`)
     /// This statement was proven a voice of its issuer. Key: the number of the rules, 8 bytes, the high byte first, then the
     /// statement's id. No value.
     VOICE_PROOF = 56;
+
+    // ---- the part "keys and fold", for the group "rest", again (step4/FACTS.md)
+    /// Where a feed's first skipped statement lies, from a time that this node held no accord root (`ceg_accord_rescan`). Key:
+    /// SHA-256 over the plane and the peer, each behind its length. The texts are in the value.
+    ACCORD_RESCAN = 57;
+    /// What this node first held of a proposal to change a person's roster, and how it ended (`ceg_roster_proposals`). Key: the
+    /// proposal's row id.
+    ROSTER_PROPOSALS = 58;
 }
 
 #[cfg(test)]

@@ -29,6 +29,7 @@ use ceg_store::types::{Id, Space};
 use chrono::{DateTime, Utc};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
+use super::copy::LeftAtMove;
 use super::spaces;
 
 /// Which way an answer errs that says "none" of a record that was lost. It is how grave the loss is for this read.
@@ -89,6 +90,7 @@ const MENDED_BY: &[(&str, &str)] = &[
 /// test compares it with the calls of [`Absence::may_lack`]. A read that is not here counts as `LetsThrough` and `No`.
 #[rustfmt::skip]
 const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
+    ("accord_skips", LetsThrough, No, "a feed that skipped a halt while this node held no root is not pulled again from there, and the halt can be missed", None),
     ("agent_record_feed", Hint, Yes, "the agent's statements are looked at from the beginning", Some("Engine::agent_graph_sync(true)")),
     ("agent_record_noted", Hint, Yes, "a version is opened and noted again", Some("Engine::agent_graph_sync(true)")),
     ("agent_record_origin", HoldsBack, Partly, "this place takes itself for the beginning of the agent's records, and what it writes counts for less", Some("Engine::agent_graph_sync(true)")),
@@ -134,7 +136,9 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("list_dial_hints", Hint, No, "a contact is missing in the list", Some("Engine::record_dial_hints, with the code shown again")),
     ("list_disclosure_seals", HoldsBack, No, "the key of a sealed copy is given to nobody new", None),
     ("list_hard_case_events", Hint, Partly, "a contradiction that was found is missing in the list", Some("Engine::record_equivocations")),
+    ("list_open_edition2_roster_proposals", HoldsBack, No, "a proposal counts as not held, so its proposer cannot withdraw it here, and its window begins anew", None),
     ("list_purge_executions_since", LetsThrough, Partly, "a purge is not told to who asks for them", None),
+    ("list_settled_edition2_roster_proposals", LetsThrough, No, "a roster row that landed counts as not landed: its eviction can be withdrawn, and the next row names the first record as its head", None),
     ("lookup_public_key", HoldsBack, Yes, "a key is not known; its held record says it", Some("the key's record offered again")),
     ("purge_drop_tombstoned_row", LetsThrough, Partly, "a row stays that was to be dropped", None),
     ("purge_execution", LetsThrough, Partly, "a purge counts as not executed, and a person's keep or delete as not said", None),
@@ -180,7 +184,6 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "evict_fountain_content_hard_delete_federation_directory", "evict_fountain_content_to_tier",
         "evict_fountain_content_to_tier_federation_directory", "insert_trace_events_batch", "insert_trace_llm_calls_batch",
         "list_attestations", "list_canonical_withdrawals", "list_identity_occurrences_by_occurrence_key",
-        "list_settled_edition2_roster_proposals",
         "list_signed_transport_destinations_for", "lookup_audit_archive",
         "put_signed_transport_destination", "record_entry",
     ]),
@@ -202,14 +205,14 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
     ]),
     ("it writes, and answers only what it did", &[
         "asked_to_end", "agent_record_gone", "agent_record_granted", "agent_record_note", "blackhole_prune_expired", "blackhole_record_hit",
-        "blackhole_remove", "blackhole_upsert", "clear_active_halt",
+        "blackhole_remove", "blackhole_upsert", "clear_accord_skip", "clear_active_halt",
         "cuts_are_done", "delete_blob", "delete_blob_unless_claimed", "delete_bytes_left", "discard_trace_blob",
-        "drop_edge", "drop_erased_row", "drop_held_row", "note_blob_received", "note_voice_proofs", "prune", "purge_mark_finalized", "purge_put_execution", "lost_statements_were_looked_at", "purge_was_looked_at",
+        "drop_edge", "drop_erased_row", "drop_held_row", "note_accord_skip", "note_blob_received", "note_voice_proofs", "prune", "purge_mark_finalized", "purge_put_execution", "lost_statements_were_looked_at", "purge_was_looked_at",
         "put_at_rest_grant", "put_dial_hints", "put_disclosure_seal", "put_edition2_object", "put_edition2_statement",
         "put_erasure_execution", "put_fold_record", "put_transport_destination", "record_announced_peer",
         "record_hard_case", "removal_ack_put", "remove_files_set_aside", "replace_at_rest_grant", "set_active_halt",
         "opened_without_root", "root_is_in_force", "root_lost",
-        "set_agent_record_feed", "set_agent_record_origin", "set_agent_record_view", "stamp_at_rest_grant",
+        "set_agent_record_feed", "set_agent_record_origin", "set_agent_record_view", "settle_edition2_roster_proposal", "stamp_at_rest_grant",
         "store_planned_blob", "store_planned_dag", "store_planned_destination", "store_planned_hard_case",
         "store_purge_execution", "store_stream_sth", "store_trace_blob", "tree_cache_delete_blob", "tree_cache_forget",
         "tree_cache_note", "tree_cache_touch", "upsert_edge", "upsert_edition2_key_projection", "upsert_node", "write_back",
@@ -240,6 +243,12 @@ pub enum Signal {
     StoppedForWrites,
     /// The store's index broke while it ran. The news says whether it was made again (`News::index`).
     IndexBroke,
+    /// The move from the older store left out so many damaged rows, by the host's word ([`super::News::left_at_move`]). At each open, as long as nobody has
+    /// offered them again.
+    LeftAtMove {
+        /// How many.
+        how_many: u64,
+    },
     /// This node opened without a root, and it may have had one ([`super::News::opened_without_root`]).
     OpenedWithoutRoot,
     /// **A halt that was held at the open was put in force now, and its time counts from now** ([`HaltInForceAnew`]).
@@ -581,6 +590,8 @@ struct State {
     counts: Counts,
     /// Those of facts by now.
     facts_counted: AtomicUsize,
+    /// So many facts the move from an older store left out. They have a name, so the store does not count them, and they are lost all the same.
+    facts_left: AtomicUsize,
     /// This open itself found damage in the log of facts, or in a note of it. That the log was begun anew is not among it.
     facts_damaged: bool,
     aside: Mutex<Vec<LogLost>>,
@@ -611,6 +622,7 @@ struct Met {
     /// By the notice: since when, whether it is carried out, and whether a sweep does that.
     purges_again: BTreeMap<[u8; 32], (DateTime<Utc>, bool, bool)>,
     without_root: Option<super::WithoutRoot>,
+    left_at_move: Vec<LeftAtMove>,
     halts: Vec<HaltInForceAnew>,
     /// The halts of which this run wrote the first record that they were judged.
     judged_first: BTreeSet<Id>,
@@ -689,6 +701,7 @@ impl Absence {
             facts_named: found.facts_named,
             counts: found.counts,
             facts_counted: AtomicUsize::new(found.counts.facts),
+            facts_left: AtomicUsize::default(),
             facts_damaged: found.damage.iter().any(|d| {
                 let of_facts = d.file.starts_with("own-") || d.file == "newest-own";
                 let hides = of_facts || d.may_hide() == Some(Which::Facts);
@@ -1020,6 +1033,27 @@ impl Absence {
         self.met().halt_records.retain(|r| r.accord != accord);
     }
 
+    /// The move from the older store left these out, so many of them facts. With one of those "there is none" may be wrong from now on.
+    pub(super) fn left_at_move(&self, left: Vec<LeftAtMove>, facts: usize) {
+        if left.is_empty() {
+            return;
+        }
+        let how_many = left.len() as u64;
+        tracing::error!(
+            how_many,
+            facts,
+            "ceg: damaged rows were left out when this store was moved here. Ask the engine for its store_news()"
+        );
+        self.0.facts_left.store(facts, SeqCst);
+        let is_new = facts > 0 && !self.0.lost.swap(true, SeqCst);
+        let mut met = self.met();
+        met.left_at_move = left;
+        if is_new {
+            met.send(Signal::AtOpen { records_lost: true });
+        }
+        met.send(Signal::LeftAtMove { how_many });
+    }
+
     /// The engine's start put no genesis.
     pub(super) fn without_root(&self, why: super::WithoutRoot) {
         let mut met = self.met();
@@ -1060,9 +1094,9 @@ impl Absence {
     }
 
     /// How many losses of facts are counted by now. They only grow: more than somebody saw before means that something more was lost
-    /// since, which may be an answer that was given to the loss before.
+    /// since, which may be an answer that was given to the loss before. What a move left out counts too, the same at each open.
     pub(super) fn facts_counted(&self) -> usize {
-        self.0.facts_counted.load(SeqCst)
+        self.0.facts_counted.load(SeqCst) + self.0.facts_left.load(SeqCst)
     }
 
     /// As the index news raise it while the store runs.
@@ -1196,7 +1230,11 @@ impl Absence {
             facts_named: self.0.facts_named,
             index_broke_at_open: self.0.index_broke.clone(),
             records_lost: !self.sure(),
-            records_lost_since: self.0.since,
+            records_lost_since: self.0.since.or_else(|| {
+                let facts = met.left_at_move.iter().filter(|l| l.is_a_fact());
+                facts.map(|l| l.at).min()
+            }),
+            left_at_move: met.left_at_move.clone(),
             statements_lost: self.0.statements_lost || index.iter().any(|n| n.statements_lost),
             losses: index.iter().fold(self.0.counts, |c, n| Counts {
                 facts: c.facts.max(n.counts.facts),
@@ -1433,6 +1471,39 @@ pub(super) mod tests {
         well.may_lack("fold_held");
         assert!(well.news(0, vec![], Trouble::default()).is_well());
         assert_eq!(all(&mut well.signals()), []);
+    }
+
+    /// What a move left out is told. With a fact among it no "none" is believed any more, a deletion waits, and it counts as a loss at each open.
+    #[test]
+    fn a_fact_that_a_move_left_out_counts_as_records_lost() {
+        let left = |table: &str| LeftAtMove {
+            table: table.into(),
+            key: "00".into(),
+            kind: "unreadable".into(),
+            at: DateTime::from_timestamp_millis(7).unwrap(),
+        };
+        let news = |store: &Absence| store.news(0, vec![], Trouble::default());
+        for facts in [0, 1] {
+            let store = Absence::new(&found(false), None);
+            store.left_at_move(vec![], 0);
+            assert!(news(&store).is_well() && store.sure());
+            let of = ["ceg_statements", ["ceg_statements", "a table"][facts]];
+            store.left_at_move(of.map(left).to_vec(), facts);
+            let (now, with_a_fact) = (news(&store), facts > 0);
+            assert_eq!(now.left_at_move.len(), 2);
+            assert!(!now.is_well());
+            assert_eq!(now.records_lost, with_a_fact);
+            assert_eq!(now.records_lost_since.is_some(), with_a_fact);
+            assert_eq!((store.sure(), store.facts_counted()), (!with_a_fact, facts));
+            let may = store.may_delete::<crate::store::Error>("fold_held");
+            assert_eq!(may.is_err(), with_a_fact);
+            store.may_lack("purge_tombstoned");
+            assert_eq!(store.given("purge_tombstoned"), facts as u64);
+            let told = all(&mut store.signals());
+            assert!(told.contains(&Signal::LeftAtMove { how_many: 2 }));
+            let lost = Signal::AtOpen { records_lost: true };
+            assert_eq!(told.contains(&lost), with_a_fact);
+        }
     }
 
     /// A receiver that nobody reads: whatever is met, and however often, it holds each message once, and nothing waits for it.

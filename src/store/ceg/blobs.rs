@@ -156,7 +156,7 @@ fn places_that_were_lost(
 }
 
 /// The key of a stream's head. The number runs down, so that the newest head comes first.
-fn head_key(stream: &Sha, tree_size: i64) -> Vec<u8> {
+pub(super) fn head_key(stream: &Sha, tree_size: i64) -> Vec<u8> {
     key(&[stream, &number(i64::MAX - tree_size)])
 }
 

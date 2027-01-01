@@ -203,6 +203,55 @@ pub struct Pair {
     pub read_all: bool,
     /// What the test itself remembered of each side at the last kill.
     memory: [Json; 2],
+    /// Side B is moved into the new store when both are killed next.
+    moves: bool,
+}
+
+/// Move the SQLite store at this address, as a host does it at its start. The address of the new one.
+#[cfg(feature = "ceg")]
+fn moved(url: &str) -> String {
+    use ciris_persist::store::moving::look::Stop;
+    use ciris_persist::store::moving::over::{move_store, How, Outcome, Refused};
+    let path = url
+        .strip_prefix("sqlite:///")
+        .expect("an SQLite store in a file");
+    let on = |_| std::ops::ControlFlow::Continue(());
+    let go = || move_store(path.as_ref(), &How::default(), &mut { on });
+    let mut done = go();
+    // The names of a graph are made with the content master, and the device of this world may have none yet. A host goes on with the old
+    // store then, makes it there when it opens the room state, and moves at its next start.
+    if matches!(&done, Err(Refused::Stops(l)) if matches!(l.stops[..], [Stop::NoMaster(..)])) {
+        make_the_master(path);
+        done = go();
+    }
+    match done {
+        Ok(Outcome::New {
+            folder,
+            old_still_holds: None,
+            ..
+        }) => format!("ceg://{}", folder.display()),
+        other => panic!("the store is not moved: {other:?}"),
+    }
+}
+/// The first content master of the SQLite store at `path`, made as a host's engine makes it.
+#[cfg(feature = "ceg")]
+fn make_the_master(path: &str) {
+    use ciris_persist::federation::BlobStorage as _;
+    use ciris_persist::store::{sqlite::SqliteBackend, Backend as _};
+    let made = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime")
+        .block_on(async {
+            let old = SqliteBackend::open(path).await.expect("the old store");
+            old.run_migrations().await.expect("its migrations");
+            old.load_or_init_content_master().await
+        });
+    made.expect("the master");
+}
+#[cfg(not(feature = "ceg"))]
+fn moved(_: &str) -> String {
+    panic!("this build has no new store")
 }
 
 impl Pair {
@@ -221,6 +270,7 @@ impl Pair {
             lost: Vec::new(),
             read_all: false,
             memory: Default::default(),
+            moves: false,
         };
         for h in [&mut p.a, &mut p.b] {
             if s.full.is_some() {
@@ -231,6 +281,10 @@ impl Pair {
             assert!(!h.gone, "{} does not open", h.url);
         }
         p
+    }
+
+    pub fn b_is_moved_at_the_next_kill(&mut self) {
+        self.moves = true;
     }
 
     /// Both disks are full from now on, or have room again.
@@ -452,7 +506,7 @@ impl Pair {
             } else {
                 self.quiet();
             }
-            for h in [&mut self.a, &mut self.b] {
+            for (is_b, h) in [(false, &mut self.a), (true, &mut self.b)] {
                 if in_memory(&h.url) {
                     continue;
                 }
@@ -463,6 +517,9 @@ impl Pair {
                     _ => Json::Null,
                 };
                 h.proc.kill();
+                if is_b && std::mem::take(&mut self.moves) {
+                    h.url = moved(&h.url);
+                }
                 h.proc = Proc::start();
                 h.open(s.now_ms, self.genesis, self.tell_keys.as_ref(), &memory);
             }

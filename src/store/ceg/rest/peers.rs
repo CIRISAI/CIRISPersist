@@ -21,37 +21,37 @@ use crate::store::ceg::keys::{hash, text, Places, LAST_PLACE};
 use crate::store::ceg::{spaces, CegStore, Failed};
 
 /// Where a space has the number of the note that was written last.
-const LAST_NUMBER: &[u8] = &[1];
+pub(in crate::store::ceg) const LAST_NUMBER: &[u8] = &[1];
 
 /// One line of `announced_peers`.
 #[derive(Clone, Serialize, Deserialize)]
-pub(super) struct Peer {
-    pub(super) key_id: String,
-    pub(super) ed25519: String,
-    pub(super) ml_dsa_65: Option<String>,
-    pub(super) claimed_type: Option<String>,
-    pub(super) first_seen: String,
-    pub(super) last_seen: String,
-    pub(super) announced: i64,
-    pub(super) number: u64,
+pub(in crate::store::ceg) struct Peer {
+    pub(in crate::store::ceg) key_id: String,
+    pub(in crate::store::ceg) ed25519: String,
+    pub(in crate::store::ceg) ml_dsa_65: Option<String>,
+    pub(in crate::store::ceg) claimed_type: Option<String>,
+    pub(in crate::store::ceg) first_seen: String,
+    pub(in crate::store::ceg) last_seen: String,
+    pub(in crate::store::ceg) announced: i64,
+    pub(in crate::store::ceg) number: u64,
 }
 
 /// One line of `transport_destinations`, without a signature.
 #[derive(Clone, Serialize, Deserialize)]
-pub(super) struct Route {
-    pub(super) key_id: String,
-    pub(super) kind: String,
-    pub(super) destination: String,
-    pub(super) asserted_at: String,
-    pub(super) last_seen: Option<String>,
-    pub(super) ed25519: Option<String>,
-    pub(super) x25519: Option<String>,
-    pub(super) provenance: String,
-    pub(super) epoch: i64,
-    pub(super) retired_at: Option<String>,
+pub(in crate::store::ceg) struct Route {
+    pub(in crate::store::ceg) key_id: String,
+    pub(in crate::store::ceg) kind: String,
+    pub(in crate::store::ceg) destination: String,
+    pub(in crate::store::ceg) asserted_at: String,
+    pub(in crate::store::ceg) last_seen: Option<String>,
+    pub(in crate::store::ceg) ed25519: Option<String>,
+    pub(in crate::store::ceg) x25519: Option<String>,
+    pub(in crate::store::ceg) provenance: String,
+    pub(in crate::store::ceg) epoch: i64,
+    pub(in crate::store::ceg) retired_at: Option<String>,
     /// Its place in the order of serving. Only signed routes are served, so no function that is written asks for it.
-    admitted_at: String,
-    number: u64,
+    pub(in crate::store::ceg) admitted_at: String,
+    pub(in crate::store::ceg) number: u64,
 }
 
 /// What a prune asks of a note.
@@ -217,7 +217,7 @@ fn put<'a>(space: Space, key: &'a [u8], value: &'a [u8]) -> Change<'a> {
     }
 }
 
-fn route_key(key_id: &str, kind: &str) -> Vec<u8> {
+pub(in crate::store::ceg) fn route_key(key_id: &str, kind: &str) -> Vec<u8> {
     [hash(key_id), hash(kind)].concat()
 }
 

@@ -122,7 +122,7 @@ sqlite         = ["dep:rusqlite", "dep:siphasher"]
 #     debug-assertions = false
 # Without them redb reads its whole file at each open, and panics where a
 # release says "corrupted". A release build needs nothing.
-ceg            = ["dep:ceg-store", "sqlite"]
+ceg            = ["dep:ceg-store", "ceg-store/mover", "sqlite"]
 # TESTS ONLY, never part of a release: an address that names SQLite opens the
 # CEG store instead (`src/store/ceg/under_test.rs`), so the tests that take an
 # address run on it unchanged.
@@ -1130,3 +1130,8 @@ overflow-checks = true
 # that system SQLite, so the hook and its witnesses are off there.
 [target.'cfg(not(target_os = "macos"))'.dev-dependencies]
 rusqlite = { version = "0.41", features = ["hooks"] }
+
+# CIRISPersist#1389, step 4: what a move would meet; it writes nothing.
+[[example]]
+name = "look_before_move"
+required-features = ["ceg"]
