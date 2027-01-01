@@ -5,8 +5,11 @@
 //! and what it was asked about, never an answer.
 //!
 //! **What is not asked:** a read that writes in the old store, be it only that it was asked, for before the change nothing is written there. Their facts and bytes are
-//! compared line by line. A walk over names (`Past`, `Over`) goes through a large part of the store, so it is asked from [`STARTS`] rows; each step of a walk is a
-//! question that is asked about every row. And what the host's own tables answer is no matter of the move.
+//! compared line by line. And what the host's own tables answer is no matter of the move.
+//!
+//! **What is asked a few times only:** a read that goes through a large part of the store at each call. Asked about everything it takes the square of the store, and a
+//! phone would sit for hours. A walk over names (`Past`, `Over`) is asked from some [`FEW`] rows, and each step of a walk is a question that is asked about every row. Which
+//! row states a digest is looked for in the bytes of all statements, and those are asked for one by one; so it is asked about some [`FEW`] digests.
 //!
 //! `every_read_is_asked_or_named` (`tests.rs`) holds this list to what the new store answers.
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,8 +40,8 @@ use crate::store::sqlite::SqliteBackend;
 
 type Id = [u8; 32];
 
-/// So many rows a walk is asked from.
-const STARTS: usize = 100;
+/// So often a read is asked that goes through the store each time.
+const FEW: usize = 24;
 /// So many lines of a list are asked for at once.
 const PAGE: u32 = 500;
 /// As a thread of the host's blocking work has it.
@@ -124,6 +127,19 @@ fn pairs<A: FromSql, B: FromSql>(
     Ok(all)
 }
 
+/// So many of them, or one more, from all over the list and with its last, which neither store has.
+fn some_of(all: &[Id], so_many: usize) -> Vec<Id> {
+    let step = all.len().div_ceil(so_many).max(1);
+    let (last, mut some) = (
+        all.last(),
+        all.iter().step_by(step).copied().collect::<Vec<_>>(),
+    );
+    if some.last() != last {
+        some.extend(last);
+    }
+    some
+}
+
 impl About {
     fn of(c: &Connection) -> rusqlite::Result<Self> {
         let no_name = || NO_NAME.to_owned();
@@ -140,12 +156,11 @@ impl About {
         for of in ["named_row_id", "row_id"] {
             let sql = format!(
                 "SELECT {of} FROM ceg_row_names GROUP BY {of} ORDER BY count(*) DESC, {of} LIMIT {}",
-                STARTS / 4
+                FEW / 4
             );
             starts.extend(list(c, &sql, NOBODYS)?);
         }
-        let step = rows.len().div_ceil(STARTS / 2).max(1);
-        starts.extend(rows.iter().step_by(step));
+        starts.extend(some_of(&rows, FEW / 2));
         Ok(Self {
             rows,
             starts,
@@ -350,11 +365,27 @@ macro_rules! ask {
 macro_rules! both {
     ($s:ident, $about:expr; $($read:ident($($arg:expr),* $(,)?)),+ $(,)?) => {$(
         let (old, new) = ask!($s.$read($($arg),*));
+        let (said, says) = (print(&old), print(&new));
         // What the old store itself says otherwise at once goes by the clock: a time after the year 9999 is read back as the time of the read, by both stores
-        if print(&old) != print(&new) && print(&old) != print(&$s.old.$read($($arg),*).await.map_err(drop)) {
+        if said != says && said != print(&$s.old.$read($($arg),*).await.map_err(drop)) {
             $s.by_the_clock(stringify!($read), &$about);
+        } else if said != says {
+            $s.differ(stringify!($read), &$about, &old, &new)?;
         } else {
-            $s.same(stringify!($read), &$about, &old, &new)?;
+            $s.answered(stringify!($read), old.is_ok())?;
+        }
+    )+};
+}
+
+/// The same of reads that answer with the bytes of statements. Those are compared as they are: written out as a text they are four times as long, and that took a
+/// fifth of the whole move.
+macro_rules! both_bytes {
+    ($s:ident, $about:expr; $($read:ident($($arg:expr),* $(,)?)),+ $(,)?) => {$(
+        let (old, new) = ask!($s.$read($($arg),*));
+        if old == new {
+            $s.answered(stringify!($read), old.is_ok())?;
+        } else {
+            $s.differ(stringify!($read), &$about, &old, &new)?;
         }
     )+};
 }
@@ -388,14 +419,30 @@ impl Both<'_> {
         new: &Result<T, ()>,
     ) -> Result<(), Refused> {
         if print(old) != print(new) {
-            #[cfg(test)]
-            if std::env::var_os("CIRIS_MOVE_ASK_ALL").is_some() {
-                eprintln!("{read} about {about}:\n  {old:?}\n  {new:?}");
-                return Ok(());
-            }
-            return Err(Refused::Differs(read, about.to_string()));
+            return self.differ(read, about, old, new);
         }
-        if old.is_ok() {
+        self.answered(read, old.is_ok())
+    }
+
+    fn differ<T: Debug>(
+        &self,
+        read: &'static str,
+        about: &dyn Display,
+        old: &Result<T, ()>,
+        new: &Result<T, ()>,
+    ) -> Result<(), Refused> {
+        #[cfg(test)]
+        if std::env::var_os("CIRIS_MOVE_ASK_ALL").is_some() {
+            eprintln!("{read} about {about}:\n  {old:?}\n  {new:?}");
+            return Ok(());
+        }
+        let _ = (old, new);
+        Err(Refused::Differs(read, about.to_string()))
+    }
+
+    /// Both said the same: an answer, or that there is an error.
+    fn answered(&mut self, read: &'static str, is_an_answer: bool) -> Result<(), Refused> {
+        if is_an_answer {
             self.answers.given.insert(read);
         }
         self.asked += 1;
@@ -443,9 +490,9 @@ impl Both<'_> {
     async fn the_rows(&mut self, about: &About) -> Result<(), Refused> {
         for id in &about.rows {
             let (row, name) = (RowId(*id), hex::encode(id));
+            both_bytes!(self, name; edition2_voices(&row));
             both!(
                 self, name;
-                edition2_voices(&row),
                 edition2_first_held_each(&row),
                 edition2_first_held_us(&row),
                 edition2_row_heads(&[row]),
@@ -460,7 +507,7 @@ impl Both<'_> {
                 .await?;
         }
         for id in &about.statements {
-            both!(self, hex::encode(id); edition2_statement(id));
+            both_bytes!(self, hex::encode(id); edition2_statement(id));
         }
         for (id, role) in &about.named {
             both!(self, format!("{} by {role}", hex::encode(id)); edition2_rows_naming(&RowId(*id), role));
@@ -488,7 +535,7 @@ impl Both<'_> {
         }
         // Not of the rows: the answer is every statement there is, from both stores at once. Each of them is asked for by its id.
         for typ in about.types.iter().filter(|t| *t != ROW_TYP) {
-            both!(self, typ; edition2_objects(typ));
+            both_bytes!(self, typ; edition2_objects(typ));
         }
         for family in &about.families {
             both!(self, family; edition2_rows_of_family(family));
@@ -505,7 +552,7 @@ impl Both<'_> {
             }
         }
         for (family, sub) in &about.subs {
-            both!(self, format!("{family}, {}", hashed(sub)); edition2_statements_about(family, sub));
+            both_bytes!(self, format!("{family}, {}", hashed(sub)); edition2_statements_about(family, sub));
         }
         for (family, author) in &about.authors {
             both!(self, format!("{family}, {}", hashed(author)); edition2_rows_authored_in_family(family, author));
@@ -573,7 +620,11 @@ impl Both<'_> {
         let mut after = None;
         loop {
             let (old, new) = ask!(self.edition2_statements_since(after.as_ref(), PAGE));
-            self.same("edition2_statements_since", &"a page", &old, &new)?;
+            if old == new {
+                self.answered("edition2_statements_since", old.is_ok())?;
+            } else {
+                self.differ("edition2_statements_since", &"a page", &old, &new)?;
+            }
             match old.ok().and_then(|page| page.last().map(|s| s.cursor)) {
                 Some(last) => after = Some(last),
                 None => break,
@@ -625,7 +676,6 @@ impl Both<'_> {
                 blob_received_under(sha),
                 chunk_manifest(sha),
                 held_blob_is_a_disclosure(sha),
-                first_row_stating(sha),
                 disclosure_seal_of(sha),
                 disclosure_seal_rows_at(sha),
                 dag_streams_naming(sha),
@@ -634,6 +684,9 @@ impl Both<'_> {
                 stream_positions_of_chunk(sha),
                 list_at_rest_grant_recipients(sha),
             );
+        }
+        for sha in some_of(&about.bytes, FEW) {
+            both!(self, hex::encode(sha); first_row_stating(&sha));
         }
         for (sha, who) in &about.grants {
             let name = format!("{}, {}", hex::encode(sha), hashed(who));
