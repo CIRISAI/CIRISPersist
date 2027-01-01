@@ -28,6 +28,7 @@ PLANTS = [
     ("`-b` not in the list", 'rest.strip_suffix("-b").unwrap_or(rest)', "rest"),
     ("what is not the store's is not told", "not_written_over, others })", "not_written_over, others: vec![] })"),
     ("`copy` first", "n == COPY)", "n != COPY)"),
+    ("the word goes, though it is to begin again", "_ if Some(&name[..]) == stays => {}", ""),
     ("a file in the folder's place is fine", 'return Err(Error::Invalid("a store in a file"))', "return Ok(Wiped { files: 0, safe: true, not_written_over: 0, others: vec![] })"),
 ]
 with tempfile.TemporaryDirectory() as at:

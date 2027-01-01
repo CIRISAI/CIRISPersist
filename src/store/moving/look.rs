@@ -48,13 +48,13 @@ const NOT_PLACED: [(&str, &str, &str); 5] = [
     ),
     (
         "hard_case_events",
-        "attestation_id IS NULL OR attestation_id NOT IN (SELECT attestation_id FROM federation_attestations)",
+        "NOT EXISTS (SELECT 1 FROM federation_attestations a WHERE a.attestation_id = hard_case_events.attestation_id)",
         "an event without the row that it is made from",
     ),
 ];
 
 /// The nodes of the graph that telemetry makes (`src/telemetry/sqlite.rs`).
-const SUMMARIES: &str = "SELECT count(*) FROM cirisgraph_nodes WHERE node_type IN \
+const SUMS: &str = "SELECT count(*) FROM cirisgraph_nodes WHERE node_type IN \
     ('tsdb_summary', 'task_summary', 'conversation_summary', 'trace_summary', 'audit_summary')";
 
 /// What the host says of the tables that stay in the old file.
@@ -158,6 +158,8 @@ pub enum Stop {
     InUse(Group),
     /// There are rows, and the host has not said whether it uses the group, or whether they go or stay.
     NotSaid(Group, u64),
+    /// Telemetry's sums stand in the graph, and the host has not said whether it still uses telemetry. They are moved with the graph, whatever it says.
+    Sums(u64),
     /// There are rows of an earlier form that nobody reads and that can hold text, and the host has not said whether they go or stay.
     EarlierNotSaid(u64),
     /// This build has no code that moves this table: it was made without what its rows are for.
@@ -187,7 +189,7 @@ pub struct Look {
     pub file_bytes: u64,
     /// The lengths of the files beside it, `-wal` and `-shm`, before this look opened it. Both can hold texts, and a move writes over them.
     pub beside_bytes: [u64; 2],
-    /// What a move needs beside the old file.
+    /// What a move needs beside the old file. Where something else stops it already, without what is in the lines of the facts: nobody reads them for that.
     pub need: u64,
     /// What is free there, if the system says.
     pub free: Option<u64>,
@@ -219,6 +221,40 @@ pub fn look(path: &Path, uses: &Uses) -> Result<Look, Error> {
     }
     with(read(path, uses, false))
 }
+
+/// The last migration of the file at `path`, and nothing else of it. As [`look`] it writes nothing.
+pub(super) fn version_of(path: &Path) -> Result<i32, Error> {
+    let of = |untouched| {
+        let c = open(path, untouched)?;
+        history(&c)?.ok_or(Error::NotPersists)
+    };
+    if !has_wal(path)? {
+        let version = of(true);
+        if !has_wal(path)? {
+            return version;
+        }
+    }
+    of(false)
+}
+
+/// The last line of the history, of a store of Persist.
+fn history(c: &Connection) -> Result<Option<i32>, Error> {
+    let there = "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)";
+    let there = match c.query_row(there, [HISTORY], |r| r.get::<_, bool>(0)) {
+        Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) => false,
+        there => there?,
+    };
+    if !there {
+        return Ok(None);
+    }
+    Ok(
+        c.query_row(&format!("SELECT max(version) FROM {HISTORY}"), [], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
+const HISTORY: &str = "refinery_schema_history";
 
 fn beside_bytes(path: &Path) -> [u64; 2] {
     let file = itself(path);
@@ -341,15 +377,7 @@ pub(super) fn count(c: &Connection, path: &Path, uses: &Uses) -> Result<Look, Er
             }
             Err(e) => return Err(e.into()),
         };
-    const HISTORY: &str = "refinery_schema_history";
-    if !there.iter().any(|t| t == HISTORY) {
-        return Err(Error::NotPersists);
-    }
-    let version: Option<i32> =
-        c.query_row(&format!("SELECT max(version) FROM {HISTORY}"), [], |r| {
-            r.get(0)
-        })?;
-    let version = version.ok_or(Error::NotPersists)?;
+    let version = history(c)?.ok_or(Error::NotPersists)?;
 
     let (mut tables, mut missing, mut stops) = (vec![], vec![], vec![]);
     match version {
@@ -409,17 +437,6 @@ pub(super) fn count(c: &Connection, path: &Path, uses: &Uses) -> Result<Look, Er
             _ => {}
         }
     }
-    // Telemetry's own table is empty while its summaries stand in the graph, where they are moved with it. Its doors are not in the new store
-    if there.iter().any(|t| t == "cirisgraph_nodes") {
-        let summaries = number(SUMMARIES)?;
-        for (n, _) in of_groups
-            .iter_mut()
-            .zip(Group::ALL)
-            .filter(|(_, g)| *g == Group::Telemetry)
-        {
-            *n += summaries;
-        }
-    }
     // an earlier version may lack a column that is asked for
     if version == FROM {
         for (table, which, what) in NOT_PLACED {
@@ -437,6 +454,16 @@ pub(super) fn count(c: &Connection, path: &Path, uses: &Uses) -> Result<Look, Er
         }
     }
 
+    // Telemetry's own table is empty while its sums stand in the graph, where they are moved with it. Its doors are not in the new store
+    let says_nothing =
+        !uses.used.contains(&Group::Telemetry) && uses.left(Group::Telemetry).is_none();
+    let is_told = |s: &Stop| matches!(s, Stop::NotSaid(Group::Telemetry, _));
+    if says_nothing && there.iter().any(|t| t == "cirisgraph_nodes") && !stops.iter().any(is_told) {
+        let sums = number(SUMS)?;
+        if sums > 0 {
+            stops.push(Stop::Sums(sums));
+        }
+    }
     if earlier > 0 && uses.earlier.is_none() {
         stops.push(Stop::EarlierNotSaid(earlier));
     }
@@ -450,12 +477,15 @@ pub(super) fn count(c: &Connection, path: &Path, uses: &Uses) -> Result<Look, Er
     };
     let statement_bytes = bytes_of("ceg_statements", "bytes")?;
     let blob_bytes = bytes_of("federation_blobs", "bytes_inline")?;
-    // all else that is in the lines that become facts
+    // All else that is in the lines that become facts. That means to read them, so it is done only where nothing else stops a move. The other columns of a blob stand behind its
+    // bytes, and are short
     let mut in_lines = 0;
-    for (table, _, _) in tables.iter().filter(|t| t.1 == Class::Facts && t.2 > 0) {
+    let of_facts =
+        |t: &&(&str, Class, u64)| t.1 == Class::Facts && t.2 > 0 && t.0 != "federation_blobs";
+    for (table, _, _) in tables.iter().filter(|t| stops.is_empty() && of_facts(t)) {
         let of_a_line =
-            "SELECT group_concat('coalesce(length(CAST(\"' || name || '\" AS BLOB)), 0)', ' + ') \
-                         FROM pragma_table_info(?1) WHERE name <> 'bytes_inline'";
+            "SELECT group_concat(CASE type WHEN 'BLOB' THEN 'coalesce(length(\"' || name || '\"), 0)' \
+             ELSE 'coalesce(length(CAST(\"' || name || '\" AS BLOB)), 0)' END, ' + ') FROM pragma_table_info(?1)";
         let of_a_line: String = c.query_row(of_a_line, [table], |r| r.get(0))?;
         in_lines += number(&format!("SELECT sum({of_a_line}) FROM {table}"))?;
     }
@@ -530,6 +560,11 @@ impl fmt::Display for Stop {
                 f,
                 "{}: {n} rows. The host has to say whether it still uses them, and if not, whether they are deleted or kept",
                 g.name()
+            ),
+            Self::Sums(n) => write!(
+                f,
+                "telemetry: {n} of its sums stand in the graph. They are moved with it, and the new store has no door of telemetry that reads them there. \
+                 The host has to say whether it still uses telemetry"
             ),
             Self::EarlierNotSaid(n) => write!(
                 f,

@@ -180,13 +180,6 @@ pub(crate) fn forget_the_file(folder: &Path) {
     }
 }
 
-/// Begin a copy, and put nothing in it: the folder says that it is one.
-pub(crate) fn begin(folder: &Path) -> Result<()> {
-    let (files, ..) = files_of(folder)?;
-    let _lock = files.lock()?;
-    say_a_copy(&files)
-}
-
 fn say_a_copy(files: &HostFiles) -> Result<()> {
     let Some(mark) = files.open(mover::COPY, true)? else {
         return Err(Error::Invalid("a file layer that makes no file"));
@@ -229,6 +222,14 @@ pub(crate) fn wipe(folder: &Path) -> Result<bool> {
         return mover::wipe(&disk).map(for_good);
     }
     mover::wipe_folder(folder).map(for_good)
+}
+
+/// Wipe what the copy has, so that it can be made once more. The folder goes on saying that it is one: where the older store has the mark already, a folder that says nothing
+/// would leave no store to open.
+pub(crate) fn wipe_to_begin(folder: &Path) -> Result<()> {
+    let (files, ..) = files_of(folder)?;
+    let _lock = files.lock()?;
+    mover::wipe_to_begin(&files).map(for_good).map(drop)
 }
 
 fn for_good(wiped: mover::Wiped) -> bool {
@@ -606,21 +607,47 @@ fn behind(id: &Id) -> Option<Id> {
     grew.then_some(next)
 }
 
+/// What [`what_is_wrong`] is to look at.
+#[derive(Default)]
+pub(crate) struct ToLookAt {
+    /// [`Counts::number`] of when all was compared, for a copy that nobody has used since.
+    pub(crate) counted: Option<u64>,
+    /// Statements that were moved here, each of which has a number for ever, also an erased one.
+    pub(crate) moved: Vec<Id>,
+    /// Read all, and not only what an open sees.
+    pub(crate) all: bool,
+}
+
 /// **Is all of it there, and does all of it read?** What is wrong, if something is. For whoever is to empty the older store at a later start than the one that compared
 /// them: from then on this is the only place.
-///
-/// `counted`: [`Counts::number`] of when all was compared, for a copy that nobody has used since. Without it only what is lost or does not read shows.
-pub(crate) fn what_is_wrong(folder: &Path, counted: Option<u64>) -> Result<Option<String>> {
+pub(crate) fn what_is_wrong(folder: &Path, look: &ToLookAt) -> Result<Option<String>> {
     let copy = Copy::open_as_it_is(folder)?;
     if copy.hurt {
         return Ok(Some("something of it is lost or damaged".into()));
     }
-    if let Some(counted) = counted {
+    // what the host went on without was never here
+    let left: Vec<String> = left_at_move(&copy.store)?
+        .into_iter()
+        .filter(|l| l.table == STATEMENTS)
+        .map(|l| l.key)
+        .collect();
+    for id in &look.moved {
+        if copy.store.held(id)?.is_none() && !left.contains(&hex::encode(id)) {
+            return Ok(Some(format!(
+                "it knows nothing of the statement {}",
+                hex::encode(id)
+            )));
+        }
+    }
+    if let Some(counted) = look.counted {
         if copy.counts()?.number() != counted {
             return Ok(Some(
                 "it does not have as much as when it was compared".into(),
             ));
         }
+    }
+    if !look.all {
+        return Ok(None);
     }
     let what = copy.what_does_not_read()?;
     Ok(what.map(|what| format!("{what} does not read")))

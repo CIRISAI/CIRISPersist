@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 use super::facts::{Fact, Given, NotRead, Piece, Table};
 use super::look::{beside, count, itself, Look, Uses, MARK};
 use super::over::{point, tables, Broken, Refused, STATEMENTS};
-use super::tables::{Class, Holds, TABLES};
+use super::tables::{Class, Holds, ReadBy, TABLES};
 use crate::federation::at_rest_cascade::resolve_persisted_content_master;
 use crate::store::ceg::copy::Moved;
 use crate::store::sqlite::SqliteBackend;
@@ -152,7 +152,8 @@ impl Old {
         self.has_line(EMPTIED)
     }
 
-    /// Whether all is in it still that was in it at the change.
+    /// Whether all is in it still that was in it at the change. From the first step on that takes something out of it that is not so, and then the new store had been found
+    /// whole.
     pub(super) fn is_whole(&self) -> Sql<bool> {
         Ok(!self.has_line(EMPTYING)?)
     }
@@ -190,7 +191,7 @@ impl Old {
 
     /// Bring what is in the write-ahead file into the database, **write zeros over it**, and cut it to nothing. SQLite only cuts it, and then what was in it
     /// stays on the disk where nobody sees it.
-    fn cut_wal(&self) -> Result<(), Refused> {
+    pub(super) fn cut_wal(&self) -> Result<(), Refused> {
         let checkpoint = |kind: &str| -> Result<(), Refused> {
             let sql = format!("PRAGMA wal_checkpoint({kind})");
             let busy: i64 = self.c().query_row(&sql, [], |r| r.get(0))?;
@@ -245,8 +246,11 @@ impl Old {
         let c = self.c();
         let reads = "SELECT group_concat('reads_as(\"' || name || '\", ''' || type || ''')', ' AND ') FROM pragma_table_info('ceg_statements')";
         let reads: String = c.query_row(reads, [], |r| r.get(0))?;
+        // and what is made from it: the names that its row gives
         let mut st = c.prepare(&format!(
-            "SELECT statement_id FROM ceg_statements WHERE NOT ({reads})"
+            "SELECT statement_id FROM ceg_statements WHERE NOT ({reads}) \
+             UNION SELECT statement_id FROM ceg_statements WHERE row_id IN \
+                (SELECT row_id FROM ceg_row_names WHERE NOT (reads_as(role, 'TEXT') AND reads_as(named_row_id, 'BLOB')))"
         ))?;
         let all = st.query_map([], |r| r.get(0))?;
         all.collect()
@@ -411,11 +415,9 @@ impl Old {
             if !self.has_table(table)? {
                 continue;
             }
-            let lines = self.next_lines(table)?;
+            let (few, is_all) = self.next_lines(table, FEW_BYTES)?;
             let goes = !stays(class) || uses.deletes(table, class);
-            if lines.is_empty()
-                || goes && lines.len() <= LINES && lines.iter().sum::<u64>() <= FEW_BYTES
-            {
+            if is_all && (few == 0 || goes) {
                 empty += &format!("DROP TABLE {table};");
             } else if goes {
                 filled.push(table);
@@ -441,14 +443,8 @@ impl Old {
                 "DELETE FROM {table} WHERE ({key}) IN (SELECT {key} FROM {table} ORDER BY {key} LIMIT ?1)"
             );
             loop {
-                let mut bytes = 0;
-                let lines = self.next_lines(table)?;
-                let fits = lines.iter().take(LINES).take_while(|line| {
-                    bytes += **line;
-                    bytes <= AT_ONCE
-                });
                 // one that is longer than that goes alone
-                let n = fits.count().max(1);
+                let n = self.next_lines(table, AT_ONCE)?.0.max(1);
                 if self.c().execute(&some, [n as i64])? == 0 {
                     break;
                 }
@@ -472,6 +468,7 @@ impl Old {
             self.cut_wal()?;
             step();
         }
+        point("no page is free");
         while self.c().execute(
             "DELETE FROM moved_zeros WHERE rowid IN (SELECT rowid FROM moved_zeros LIMIT 8)",
             [],
@@ -499,17 +496,32 @@ impl Old {
         Ok(key.unwrap_or_else(|| "rowid".into()))
     }
 
-    /// How long the next lines of this table are, in the order of its key: one more than [`LINES`] of them, if there are so many. `length` of bytes reads none of
-    /// them; of a text it is the number of its characters, which is near enough.
-    fn next_lines(&self, table: &str) -> Sql<Vec<u64>> {
+    /// How many of this table's next lines, in the order of its key, have at most so many bytes together, and at most [`LINES`] of them; and whether there are no others.
+    /// Of a text the number of its characters counts, which is near enough.
+    ///
+    /// Of the two tables with long bytes these alone are asked for, and `length` reads none of them. A column that stands behind them in the line would make SQLite walk
+    /// through all their pages, and this is asked before every step.
+    fn next_lines(&self, table: &str, most: u64) -> Sql<(usize, bool)> {
         let key = self.key_of(table)?;
         let c = self.c();
-        let of_all = "SELECT group_concat('coalesce(length(\"' || name || '\"), 0)', ' + ') FROM pragma_table_info(?1)";
-        let of_all: String = c.query_row(of_all, [table], |r| r.get(0))?;
-        let lines = format!("SELECT {of_all} FROM {table} ORDER BY {key} LIMIT ?1");
-        let mut st = c.prepare(&lines)?;
-        let lines = st.query_map([LINES as i64 + 1], |r| r.get::<_, i64>(0))?;
-        lines.map(|n| Ok(n?.unsigned_abs())).collect()
+        let of_a_line = match table {
+            STATEMENTS => "length(bytes)".to_owned(),
+            "federation_blobs" => "coalesce(length(bytes_inline), 0)".to_owned(),
+            _ => {
+                let all = "SELECT group_concat('coalesce(length(\"' || name || '\"), 0)', ' + ') FROM pragma_table_info(?1)";
+                c.query_row(all, [table], |r| r.get(0))?
+            }
+        };
+        let mut st = c.prepare(&format!("SELECT {of_a_line} FROM {table} ORDER BY {key}"))?;
+        let (mut n, mut bytes, mut lines) = (0, 0, st.query([])?);
+        while let Some(line) = lines.next()? {
+            bytes += line.get::<_, i64>(0)?.unsigned_abs();
+            if n == LINES || bytes > most {
+                return Ok((n, false));
+            }
+            n += 1;
+        }
+        Ok((n, true))
     }
 
     /// Give the free pages back to the system. They are zeros by now, so nothing waits for this but the room: with more than [`LITTLE`] left in it the file
@@ -537,7 +549,7 @@ impl Old {
         Ok(true)
     }
 
-    /// The tables that stay, have rows and can hold text, with the count.
+    /// The tables that stay, have rows and can hold text, with the count. And those that are still read and that the host does without, whatever they hold: some have keys.
     pub(super) fn left(&self) -> Sql<Vec<(&'static str, Class, u64)>> {
         let mut left = vec![];
         for (table, class) in TABLES {
@@ -546,7 +558,7 @@ impl Old {
                     class,
                     Class::Earlier {
                         text: Holds::Neither,
-                        ..
+                        read_by: ReadBy::Nobody | ReadBy::Shut,
                     }
                 );
             if !stays(class) || no_text || !self.has_table(table)? {

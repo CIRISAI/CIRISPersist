@@ -98,7 +98,8 @@ The migrations V300 to V320 make **152 tables** (ran, `measure/tables.py`). The 
 |---|---|
 | **called by a host** | traces and the lens (Server and Agent), audit, secrets, tickets, certificates, token revocations, telemetry, and of the agent's work: tasks, thoughts, correlations, deferrals, incidents, creation ceremonies |
 | **written inside a called door** | `merkle_leaves` and `merkle_sth_log` by `audit_record_entry`; `cirislens_secrets_access_log` by the doors of the secrets; the row counts of `trace_events_factor_rollup_1h` by the doors of the traces |
-| **no caller found, but Python has a door** | `accord_public_keys` (`register_public_key`); `content_symbols`, to delete only (`evict_fountain_content_hard_delete`) |
+| **called by the Agent at its start** | `accord_public_keys`: `register_public_key` of its authentication service. An agent's home uses the group `accord-keys`, and says so. This page had it under "no caller found" until 1 January 2027 |
+| **no caller found, but Python has a door** | `content_symbols`, to delete only (`evict_fountain_content_hard_delete`) |
 | **no caller found, only a trait of Rust writes it** | `cirislens_maintenance_locks` (`try_acquire_lock`), `retention_policies` (`set_retention`), `storage_budget_installed` (`put_installed_storage_budget`), the fountain content (`put_fountain_content`, `put_aggregated_tier`), `cirislens_audit_archives` (`archive_audit_range`), `cirislens_derived_calibration_bundles` (`put_calibration_bundle`), `edge_detection_events` (`put_edge_detection_event`). The Server is written in Rust and can call these: to be looked for there by these names |
 | **no writer found in this crate at all** | the four `cirislens_ledger_`; `cirislens_key_escrows`, `cirislens_pseudonyms`; of the agent's work `_scheduled_tasks`, `_feedback_mappings`, `_continuity_awareness`, `_identity_sequences`, `_occurrence_registry` |
 
@@ -121,7 +122,9 @@ The migrations V300 to V320 make **152 tables** (ran, `measure/tables.py`). The 
 | nothing, or both, and there are rows | no move: the host has to say. There is no default |
 | nothing, and there are no rows | the move goes on. **So a host that uses a group says it also where the table is empty**: the new store has no such table, and its first row would be an error |
 
-Telemetry sums its rows up into nodes of the graph and deletes them. So its own table can be empty on a node that uses it: nodes of those five kinds count as rows of the group.
+Telemetry sums its rows up into nodes of the graph and deletes them. So its own table can be empty on a node that uses it: where such nodes stand in the graph the host is asked about telemetry (`Stop::Sums`). They are moved with the graph, whatever it says. The Agent reads them (`tsdb_query_summary_nodes`, `tsdb_prune_summaries`), so an agent's home uses telemetry.
+
+**For the Agent, before step 5:** its adapter for the accord's metrics opens the store's file itself and reads `federation_attestations` (`ciris_accord_metrics/services.py`, where a local copy of sealed traces is switched on). After a move that table is not there, and while it reads, a move cannot take the file.
 
 `trace_events_factor_rollup_meta` has one row in every new store (ran) and `store_edition_deletions` one on a node that came from before v62. Neither stops a move.
 
@@ -209,15 +212,16 @@ that are there must be a beginning of the list. **If anything of the copy is not
 | in 4 to 6: a kill, a power cut | the old store untouched, a part of a copy that the store's own open has mended | goes on |
 | a full disk in 4 to 6 | the call itself wipes and removes the copy, so its room is free again, and says how much was missing | the old store is used. The next start measures again |
 | in 7 | the mark is there or not: one commit of SQLite | goes on from 6 or from 8 |
-| between 7 and 8 | the mark, and a copy | reads all of the new store. Whole: goes on. Not whole: makes it anew from the old file |
-| in 9 and 10 | the mark, and a store in use | reads all of the new store. Whole: the emptying does what is left. Not whole: **nothing more goes out of the old file**, the new store is in use as it is, and the host is told at each start |
-| a full disk in 4 to 6, and as much is free at the next start | the small file `<file>.ceg-full` | says that there is too little room, and does not fill the disk again |
+| between 7 and 8 | the mark, and a copy | reads all of the new store, and tells the host so (`At::Looking`), for much in blobs takes its time. As much as was compared, and all reads: goes on. Else makes it anew from the old file. What was there is wiped first, but for the file `copy`: at no moment does the folder say nothing of itself |
+| before 9 began | the mark, and a store in use | asks it for each statement that the old file has, which it knows for ever, also an erased one; and reads all. Whole: the emptying begins. Not whole: **nothing goes out of the old file**, the new store is in use as it is, and the host is told at each start |
+| in 9 and 10 | the line 9002, "being emptied" | the new store was found whole before that line. If its open finds no loss the emptying does what is left, without reading all again: so a host that is stopped at each start comes further each time |
+| a full disk in 4 to 7, where less than three times the need was free | the small file `<file>.ceg-full` | says that there is too little room, until 16 MB more are free than that call had. With more free it was somebody else who filled it, and the next call begins again |
 
 **A second start** while the first runs does not get the old file and answers "in use by another process". It changes nothing. So it is with any other process that has the old file open (ran, for the lock).
 **Such a process exists today:** the Server's commands `config set` and `config get` open an engine on the home's store and do not ask whether a node runs ([CIRISServer#1163](https://github.com/CIRISAI/CIRISServer/issues/1163)). What it wrote between the look and the hold is seen, for the move looks and counts again once it holds the file. While the move holds the file the command waits up to 30 seconds (`busy_timeout`) and is then refused (read in `src/store/sqlite.rs`; ran with SQLite's own lock, not with that command), and after the mark a program of 63.9.0 is refused by the version. The old file's lock is the one that counts, since the new folder must not be made before the room is
 measured. While the move holds the file, others can neither write nor read it (ran). They wait up to the 30 s of their `busy_timeout` and get an error. **No erasure is confirmed that the move does not see.**
 
-**Every door that opens an SQLite file asks the move first** (`SqliteBackend::open` and the two that go through it, and the one for a host alone), also for an address that begins with `file:`. And an engine begins no new store in `<file>.ceg` while that file is there and was not moved: whoever has the new address and has not called the move is told so.
+**Every door that opens an SQLite file asks the move first** (`SqliteBackend::open` and the two that go through it, and the one for a host alone), also for an address that begins with `file:`. And no new store begins in `<file>.ceg` while that file is there and was not moved, by an engine or by `CegBackend::open`: whoever has the new address and has not called the move is told so.
 
 **If the host cannot wait** it stops the call between two batches and opens the old store. That open wipes the copy first, and the next move begins anew. This is dear, and it is right: with the old store in use an erasure
 is confirmed there, and the copy would still have the text. A later form could copy beside a serving node. Then every erasure has to reach the copy before it is confirmed. I would not build that unless a phone's times ask for it.
@@ -238,6 +242,7 @@ and its role, the families with their subjects, authors and addresses, each key,
 - **A message names no word that somebody chose**: a family is said as it is only where the Constitution has it, all other names as a hash.
 - An error on both sides counts as the same, whatever its words. The test over all tables looks that each read gives an answer at least once.
 - It runs on a thread of its own, one question after the other.
+- **Damage in what is made again:** a name of a row that is no text is told with the row's statement. An event of a hard case whose own columns do not read is not told: the move ends with a difference, and the host cannot name the row. Nothing is lost by it, and the old store answers such an event with an error, too.
 
 **Line by line, both ways, all rows.** For each table every line of the old one is looked for in the new, with all its facts, and bytes as bytes. Then the other way: the facts of each space, the statements and the bytes are counted, and **anything that the old store does not have is a difference**.
 

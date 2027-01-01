@@ -10705,19 +10705,11 @@ async fn build_backend(
         {
             use crate::store::ceg::CegBackend;
             let opened = match dsn.strip_prefix("ceg://") {
-                Some(folder) => {
-                    // step 4 — a host that has the new address and has not called the move
-                    #[cfg(feature = "ceg-under-test")]
-                    let asks = dsn == written;
-                    #[cfg(not(feature = "ceg-under-test"))]
-                    let asks = true;
-                    if asks {
-                        crate::store::moving::over::before_a_new_one(folder.as_ref())
-                            .map_err(|e| StoreError::Backend(format!("a move to this store: {e}")))
-                            .map_err(EngineError::Store)?;
-                    }
-                    CegBackend::open(folder).await
+                #[cfg(feature = "ceg-under-test")]
+                Some(folder) if dsn != written => {
+                    CegBackend::open_whatever_is_beside(folder.into()).await
                 }
+                Some(folder) => CegBackend::open(folder).await,
                 None => CegBackend::open_in_memory().await,
             };
             Ok(BackendDispatch::Ceg(Arc::new(

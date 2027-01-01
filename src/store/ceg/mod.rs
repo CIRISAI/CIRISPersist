@@ -488,9 +488,23 @@ impl CegBackend {
     /// power cut, where the system keeps its word about a sync.
     ///
     /// # Errors
-    /// The folder cannot be used, another process has it open, or its log is damaged beyond reading.
+    /// The folder cannot be used, another process has it open, or its log is damaged beyond reading. Or there is no store in it and one of SQLite's beside it, which the move
+    /// (`store::moving`) has to bring here first: a store that is begun here would hide that one.
     pub async fn open(folder: impl Into<PathBuf>) -> Result<Self, crate::store::Error> {
         let folder = folder.into();
+        let beside = folder.clone();
+        crate::host::rt::dispatch_blocking(move || {
+            crate::store::moving::over::before_a_new_one(&beside)
+        })
+        .await
+        .map_err(|e| crate::store::Error::Backend(format!("a move to this store: {e}")))?;
+        Self::open_whatever_is_beside(folder).await
+    }
+
+    /// The same, also where a store of SQLite is beside the folder. For a test whose address of SQLite stands for this store (`under_test`).
+    pub(crate) async fn open_whatever_is_beside(
+        folder: PathBuf,
+    ) -> Result<Self, crate::store::Error> {
         #[cfg(any(test, feature = "ceg-under-test"))]
         if let Some(opened) = Self::open_named(&folder) {
             return opened;

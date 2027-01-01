@@ -314,6 +314,7 @@ fn moves_on(path: &Path) -> (Result<Outcome, Refused>, bool) {
     let (mut last, mut again) = ((0, 0), false);
     let done = move_store(path, &How::default(), &mut |at| {
         let now = match at {
+            At::Looking => (0, 0),
             At::Statements(n, _) => (1, n),
             At::Facts(n, _) => (2, n),
             At::Asked(n) => (3, n),
@@ -1018,7 +1019,14 @@ async fn a_text_that_is_none_is_damage_that_can_be_named() {
             format!("SELECT {what} FROM ceg_statements ORDER BY first_held_us LIMIT 1 OFFSET ?1");
         c.query_row(&sql, [n], |r| r.get(0)).expect("one")
     };
-    let hurts: [(&str, Vec<u8>, Kind, &str); 5] = [
+    let hurts: [(&str, Vec<u8>, Kind, &str); 6] = [
+        // the names that a row gives are made from it, and have no name of their own
+        (
+            "ceg_statements",
+            one(11, "row_id"),
+            Kind::Row,
+            "UPDATE ceg_row_names SET role = CAST(x'ff61' AS TEXT) WHERE row_id = ?1",
+        ),
         ("ceg_statements", one(5, "statement_id"), Kind::Row, "UPDATE ceg_statements SET iss = CAST(x'ff61' AS TEXT) WHERE statement_id = ?1"),
         ("ceg_statements", one(7, "statement_id"), Kind::Row, "UPDATE ceg_statements SET sub = x'61' WHERE statement_id = ?1"),
         ("federation_streams", vec![0xff, 0x61], Kind::Unreadable, "INSERT INTO federation_streams (stream_id, cohort_scope) SELECT CAST(?1 AS TEXT), 'self'"),
@@ -1050,7 +1058,7 @@ async fn a_text_that_is_none_is_damage_that_can_be_named() {
     );
     is_emptied(&path);
     let new = CegBackend::open(folder_of(&path)).await.expect("open");
-    assert_eq!(new.news().left_at_move.len(), 5);
+    assert_eq!(new.news().left_at_move.len(), 6);
 }
 
 /// A table of an earlier form that this release still reads stops the move, until the host says that it does without what it answers.
@@ -1084,8 +1092,9 @@ async fn the_host_can_do_without_a_table_that_is_still_read() {
             other => panic!("{other:?}"),
         }
         how.uses.still_read.push((peers.into(), left));
+        // also the one that holds no text: it is still read, and some of these hold keys
         let kept = if left == Left::Keep {
-            vec![(peers, 1)]
+            vec![(earlier, 1), (peers, 1)]
         } else {
             vec![]
         };
@@ -1102,6 +1111,13 @@ async fn the_host_can_do_without_a_table_that_is_still_read() {
             left == Left::Keep,
             "{left:?}"
         );
+        // and what was kept can go later
+        for (_, left) in &mut how.uses.still_read {
+            *left = Left::Delete;
+        }
+        let done = move_store(&path, &how, &mut go).expect("moved");
+        assert_eq!(done, moved(&path), "{left:?}");
+        assert!(!is_in(home.path(), b"KEPT-WORDS"), "{left:?}");
     }
 }
 
@@ -1729,12 +1745,24 @@ async fn what_is_lost_behind_the_mark_is_made_anew() {
         // neither store is to be used before the move has looked
         assert!(before_it_is_used(&path).is_err(), "{what}");
         assert!(CegBackend::open(folder_of(&path)).await.is_err(), "{what}");
-        let (done, _) = moves_on(&path);
+        // also where the process ends just when the lost one is wiped: the folder says what it is at every moment
+        // (an empty store has nothing to wipe: it is filled as it is)
+        if !matches!(what, "nothing" | "all but its word") {
+            assert!(!comes_to_its_end(&path, "it is made anew"), "{what}");
+            assert!(folder_of(&path).join("copy").exists(), "{what}");
+            assert!(before_it_is_used(&path).is_err(), "{what}");
+        }
+        let mut looked = 0;
+        let done = move_store(&path, &How::default(), &mut |at| {
+            looked += usize::from(at == At::Looking);
+            ControlFlow::Continue(())
+        });
         assert_eq!(
             done.unwrap_or_else(|e| panic!("{what}: {e}")),
             moved(&path),
             "{what}"
         );
+        assert_eq!(looked, 1, "{what}: the host is told that it takes its time");
         assert_eq!(of_new(&path).await, before, "{what}");
         is_emptied(&path);
     }
@@ -1775,8 +1803,36 @@ async fn nothing_goes_out_of_the_old_file_while_the_new_store_is_hurt() {
         );
     }
     std::fs::write(&log, whole).expect("write");
+    // of a store without its files but one that says nothing, no open finds that it lost something: it begins as an empty one
+    let (folder, away) = (folder_of(&path), home.path().join("away"));
+    copy_folder(&folder, &away);
+    for file in std::fs::read_dir(&folder).expect("list") {
+        let file = file.expect("entry").path();
+        if file.is_file() && !file.ends_with("reserve") {
+            std::fs::remove_file(file).expect("remove");
+        }
+    }
+    assert!(has_a_file(&folder), "it has no reserve");
+    match moves(&path).expect("the new store is in use") {
+        Outcome::New {
+            old_still_holds: Some(why),
+            ..
+        } => assert!(why.contains("knows nothing of the statement"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        std::fs::read(&path).expect("read") == old,
+        "the old file was changed"
+    );
+    std::fs::remove_dir_all(&folder).expect("remove");
+    std::fs::rename(&away, &folder).expect("back");
     assert_eq!(moves(&path).expect("moved"), moved(&path));
     is_emptied(&path);
+}
+
+fn has_a_file(folder: &Path) -> bool {
+    let mut all = std::fs::read_dir(folder).expect("list");
+    all.any(|e| e.expect("entry").path().is_file())
 }
 
 /// A volume that says that it does not keep syncs: nothing is copied there but by the host's word, for the old file is emptied afterwards. A rehearsal is no matter of that.
@@ -1896,6 +1952,18 @@ async fn no_new_store_begins_beside_an_old_one() {
     let opened = ciris_persist::Engine::with_signer_pre_genesis(Arc::new(signer), &address).await;
     let refused = opened.err().expect("refused").to_string();
     assert!(refused.contains("Call the move"), "{refused}");
+    // nor by the store's own door, and whatever stands behind the name
+    for name in [
+        folder.display().to_string(),
+        format!("{}/", folder.display()),
+    ] {
+        let refused = CegBackend::open(&name)
+            .await
+            .err()
+            .expect("refused")
+            .to_string();
+        assert!(refused.contains("Call the move"), "{name}: {refused}");
+    }
     assert!(!folder.exists());
     // another name, or no old store
     before_a_new_one(&home.path().join("new.ceg")).expect("nothing there");
@@ -2070,6 +2138,10 @@ async fn a_disk_with_too_little_room() {
     let mut full = 0;
     for free in (0u64..5).map(|n| n * 300_000).chain([10, 5_000, 70_000]) {
         let disk = SimFiles::new();
+        // a little more than it needs, or so much that whoever fills it is somebody else
+        let (little, much) = (need + need / 2, 10 * need);
+        let had = if full % 2 == 0 { little } else { much };
+        disk.set_free(Some(had));
         put_disk(&name, &disk);
         let on = disk.clone();
         let mut first = true;
@@ -2087,17 +2159,32 @@ async fn a_disk_with_too_little_room() {
         at_each_point(|_| ());
         assert!(matches!(done, Err(Refused::Full)), "{free}: {done:?}");
         full += 1;
-        // the next start does not fill the disk once more: as much is free as before
-        disk.heal();
-        match moves(&path) {
-            Err(Refused::Stops(l)) => assert_eq!(l.stops, [Stop::NoRoom], "{free}"),
-            other => panic!("{free}: {other:?}"),
+        // the next start does not fill the disk once more with as little free as before
+        let note = PathBuf::from(format!("{}.ceg-full", path.display()));
+        assert_eq!(note.exists(), had == little, "{free}");
+        disk.set_free(Some(had + 15_000_000));
+        if had == little {
+            match moves(&path) {
+                Err(Refused::Stops(l)) => assert_eq!(l.stops, [Stop::NoRoom], "{free}"),
+                other => panic!("{free}: {other:?}"),
+            }
+            disk.set_free(Some(had + 17_000_000));
         }
+        // and with more it tries, and forgets what was
+        let rehearse = How {
+            rehearse: true,
+            ..How::default()
+        };
+        let done = move_store(&path, &rehearse, &mut go);
+        assert!(
+            matches!(done, Ok(Outcome::Rehearsed { .. })),
+            "{free}: {done:?}"
+        );
+        assert!(!note.exists(), "{free}");
         assert!(disk.disk().0.is_empty(), "{free}: the copy is left");
         assert_eq!(of_old(&path).await, before, "{free}");
     }
     assert_eq!(full, 8);
-    std::fs::remove_file(format!("{}.ceg-full", path.display())).expect("what was free then");
     // full just after the mark: the old store is in use no more, and the host is not told that it is
     let disk = SimFiles::new();
     put_disk(&name, &disk);
@@ -2526,16 +2613,15 @@ async fn a_kill_at_every_step() {
     let behind_it = (0..workers).map(|w| {
         let (marked, before) = (marked.clone(), before.clone());
         tokio::spawn(async move {
-            let (mut n, mut zeros) = (every * w + 1, 0);
+            let mut n = every * w + 1;
             loop {
                 let home = tempfile::tempdir().expect("tempdir");
                 let path = home.path().join("old.db");
                 copy_folder(&marked, home.path());
                 if comes_to_its_end(&path, n) {
-                    return (n, zeros);
+                    return n;
                 }
                 assert!(says_moved(&path), "step {n}");
-                zeros += usize::from(no_page_is_free(&path));
                 assert_eq!(moves(&path).expect("it goes on"), moved(&path), "step {n}");
                 assert_eq!(of_new(&path).await, before, "step {n}");
                 is_emptied(&path);
@@ -2543,17 +2629,24 @@ async fn a_kill_at_every_step() {
             }
         })
     });
-    let (mut steps, mut zeros) = (usize::MAX, 0);
+    let mut steps = usize::MAX;
     for w in behind_it.collect::<Vec<_>>() {
-        let (n, of_it) = w.await.expect("a worker");
-        (steps, zeros) = (steps.min(n), zeros + of_it);
+        steps = steps.min(w.await.expect("a worker"));
     }
     println!(
-        "{} kills before the mark and {} of {} behind it, {zeros} with every free page filled",
+        "{} kills before the mark and {} of {} behind it",
         first_behind - 1,
         (steps - 1) / every,
         steps - 1
     );
-    assert!(zeros > 0, "the free pages were never filled");
+    // and at the moment when every free page is filled with zeros, which no third step has to meet
+    let home = tempfile::tempdir().expect("tempdir");
+    let path = home.path().join("old.db");
+    copy_folder(&marked, home.path());
+    assert!(!comes_to_its_end(&path, "no page is free"));
+    assert!(no_page_is_free(&path), "the free pages were not filled");
+    assert_eq!(moves(&path).expect("it goes on"), moved(&path));
+    assert_eq!(of_new(&path).await, before);
+    is_emptied(&path);
     assert!(*first_behind > 5 && steps > 20, "{first_behind} {steps}");
 }

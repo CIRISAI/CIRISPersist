@@ -302,7 +302,10 @@ async fn sums_in_the_graph_are_telemetrys() {
         [],
     )
     .expect("update");
-    assert_eq!(ask(Uses::default()), [Stop::NotSaid(Group::Telemetry, 1)]);
+    assert_eq!(ask(Uses::default()), [Stop::Sums(1)]);
+    // with rows of its own, too, the host is asked once
+    fill(&c, "cirisgraph_telemetry_metrics", 2);
+    assert_eq!(ask(Uses::default()), [Stop::NotSaid(Group::Telemetry, 2)]);
     let keep = Uses {
         keep: vec![Group::Telemetry],
         ..Uses::default()

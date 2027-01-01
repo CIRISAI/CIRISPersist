@@ -15,11 +15,13 @@ use sha2::{Digest as _, Sha256};
 
 use super::answers::the_same;
 use super::facts::{Fact, Given, Table};
-use super::look::{beside, itself, look, Look, Stop, Uses, MARK};
+use super::look::{beside, itself, look, version_of, Look, Stop, Uses, MARK};
 use super::old::{Known, NotMoved, Old};
-use super::tables::Class;
+use super::tables::{Class, FROM};
 use crate::federation::edition2::receipts::statement_id_of;
-use crate::store::ceg::copy::{self, has_something, Copy, LeftAtMove, Moved, Says, LEFT, PLACES};
+use crate::store::ceg::copy::{
+    self, has_something, Copy, LeftAtMove, Moved, Says, ToLookAt, LEFT, PLACES,
+};
 use crate::store::ceg::moved;
 
 pub(super) const STATEMENTS: &str = "ceg_statements";
@@ -111,6 +113,9 @@ pub enum At {
     Asked(u64),
     /// So many of so many were compared, statements and other rows.
     Compared(u64, u64),
+    /// The change was made at a call before, and the old file is not emptied yet: all of the new store is read before something goes out of the old one. It cannot be
+    /// stopped. Much in blobs takes its time.
+    Looking,
     /// The old file is being emptied. It cannot be stopped any more, only be cut off and gone on with.
     Emptying,
 }
@@ -348,13 +353,10 @@ pub fn move_store(
         };
     }
     // nothing that can be seen without the lock is believed later, but this needs none and writes nothing
-    let seen = look(old, &how.uses);
-    if let Ok(seen) = &seen {
-        let old_one = |s: &Stop| matches!(s, Stop::Version(_));
-        // an older store is brought to V320 by its own open first, as at every start
-        if seen.stops.iter().any(old_one) {
-            return Err(Refused::Stops(Box::new(seen.clone())));
-        }
+    let version = version_of(old);
+    // an older store is brought to V320 by its own open first, as at every start
+    if version.as_ref().is_ok_and(|v| *v != FROM && *v < MARK) {
+        return Err(Refused::Stops(Box::new(look(old, &how.uses)?)));
     }
     point("nobody holds it yet");
     let taken = Old::take(old).and_then(|held| Ok((held.is_marked()?, held)));
@@ -362,7 +364,7 @@ pub fn move_store(
         Ok(taken) => taken,
         // The store in the folder says of itself that it is no copy, so the change was made and told. What is left of the old one stops no node: a reader of
         // what the host keeps there, or damage. Only an old file that can be seen to have no mark does, for that was put back.
-        Err(e) if there == Folder::Store && !matches!(&seen, Ok(seen) if seen.version < MARK) => {
+        Err(e) if there == Folder::Store && !matches!(version, Ok(version) if version < MARK) => {
             tracing::error!(error = %e, "what is left of the old store could not be looked at");
             return Ok(Outcome::New {
                 folder: new,
@@ -371,7 +373,7 @@ pub fn move_store(
             });
         }
         // it was stopped between the mark and the word for it in the new store
-        Err(e) if there == Folder::Copy && matches!(&seen, Ok(seen) if seen.version >= MARK) => {
+        Err(e) if there == Folder::Copy && matches!(version, Ok(version) if version >= MARK) => {
             return Err(Refused::AfterTheChange(Box::new(e)))
         }
         Err(e) => return Err(e),
@@ -421,7 +423,11 @@ pub fn move_store(
             forget_why();
             point("before the mark");
             if let Err(e) = held.mark(all.counted) {
-                return Err(not_marked(&held, &new, e)?);
+                let e = not_marked(&held, &new, e)?;
+                if matches!(e, Refused::Full) {
+                    note_full(old, &seen);
+                }
+                return Err(e);
             }
             point("after the mark");
             finish(Some(held), new, how, tell, None)
@@ -431,9 +437,9 @@ pub fn move_store(
         Err(e) => {
             // whatever it was, the old store goes on, and no text stays beside it
             wipe(&new)?;
-            match (&e, seen.free) {
-                (Refused::Differs(..), _) => say_in(&difference_of(old), &e),
-                (Refused::Full, Some(free)) => say_in(&full_of(old), &free),
+            match e {
+                Refused::Differs(..) => say_in(&difference_of(old), &e),
+                Refused::Full => note_full(old, &seen),
                 _ => {}
             }
             Err(e)
@@ -441,9 +447,19 @@ pub fn move_store(
     }
 }
 
-/// The mark could not be written, or so SQLite says: it can be in the file all the same, and then the change was made.
+/// The disk became full. The next call does not fill it again before more is free, where it was the move that needed more than was reckoned. With far more free than it
+/// needs it was somebody else, and nothing is to be learned from it.
+fn note_full(old: &Path, seen: &Look) {
+    if let Some(free) = seen.free.filter(|free| *free < seen.need.saturating_mul(3)) {
+        say_in(&full_of(old), &free);
+    }
+}
+
+/// The mark could not be written, or so SQLite says: it can be in the file all the same, and then the change was made. It can also stand in the write-ahead file, where the
+/// next open finds it: zeros go over that before anything else is believed.
 fn not_marked(held: &Old, new: &Path, e: Refused) -> Result<Refused, Refused> {
-    if matches!(e, Refused::AfterTheChange(_)) || !held.is_marked().is_ok_and(|marked| !marked) {
+    let is_not = || held.cut_wal().is_ok() && held.is_marked().is_ok_and(|marked| !marked);
+    if matches!(e, Refused::AfterTheChange(_)) || !is_not() {
         return Ok(match e {
             Refused::AfterTheChange(_) => e,
             e => Refused::AfterTheChange(Box::new(e)),
@@ -476,8 +492,21 @@ fn moved_before(
     }
     // it stopped between the mark and the word for it in the new store, which nobody has used then
     let never_used = there == Folder::Copy;
-    let counted = never_used.then(|| held.counted()).transpose()?;
-    let wrong = match copy::what_is_wrong(&new, counted) {
+    // Once something has gone out of the old file, all of the new store had been read before. From then on an open says enough, and a host that is stopped at each start
+    // comes further each time
+    let is_whole = held.is_whole()?;
+    let to_look_at = ToLookAt {
+        counted: never_used.then(|| held.counted()).transpose()?,
+        moved: match is_whole {
+            true => held.statements()?.iter().map(|k| k.statement).collect(),
+            false => vec![],
+        },
+        all: is_whole,
+    };
+    if is_whole {
+        let _ = tell(At::Looking);
+    }
+    let wrong = match copy::what_is_wrong(&new, &to_look_at) {
         Ok(wrong) => wrong,
         // these say nothing of the store
         Err(e @ (ceg_store::Error::Full | ceg_store::Error::Locked)) if never_used => {
@@ -485,7 +514,7 @@ fn moved_before(
         }
         Err(e) => Some(format!("it could not be looked at: {e}")),
     };
-    if let (Some(wrong), true) = (&wrong, never_used && held.is_whole()?) {
+    if let (Some(wrong), true) = (&wrong, never_used && is_whole) {
         tracing::warn!(wrong, "the new store is not whole. It is made anew from the old one, which has all of it still");
         let made = made_anew(&held, &new, how, tell);
         made.map_err(|e| Refused::AfterTheChange(Box::new(e)))?;
@@ -506,12 +535,9 @@ fn made_anew(
     let left = copy::left_out_of(new).into_iter();
     how.without.extend(left.map(|l| (l.table, l.key)));
     let (_, given) = held_look(held, new, &how, true)?;
-    let made = fill(held, new, &how, &given, tell);
-    if made.is_err() {
-        // it can have been wiped. The folder goes on saying what it is, so that the next call does this again
-        copy::begin(new)?;
-    }
-    held.mark(made?.counted)
+    // whatever becomes of this, the folder goes on saying that it is a copy, and the next call does it again
+    let made = fill(held, new, &how, &given, tell)?;
+    held.mark(made.counted)
 }
 
 /// [`move_store`] for a host in async code. It runs among the blocking work, and `tell` is called there. If this future is dropped the move goes on to its
@@ -661,11 +687,20 @@ fn fill(
             at,
         })
         .collect();
-    let goes_on = copy::says(new)? == Says::Copy;
-    if !goes_on {
-        // a power cut can have brought back files of a copy that was wiped
-        wipe(new)?;
-    }
+    // once more, right before something is wiped
+    let goes_on = match folder(new)? {
+        Folder::Copy => true,
+        Folder::Nothing => {
+            // a power cut can have brought back files of a copy that was wiped
+            wipe(new)?;
+            false
+        }
+        Folder::Store => {
+            return Err(Refused::Unclear(
+                "somebody has begun a store in the folder of the new one",
+            ))
+        }
+    };
     let keeps_syncs = |copy: &Copy| how.rehearse || how.without_syncs || copy.keeps_syncs();
     let mut make = || -> Result<u64, Refused> {
         let copy = Copy::open(new)?;
@@ -691,7 +726,8 @@ fn fill(
         }
         // What was there is of another state of the old store, or damaged. It is no truth yet, so all is made anew
         Err(_) if goes_on => {
-            wipe(new)?;
+            copy::wipe_to_begin(new)?;
+            point("it is made anew");
             make()?
         }
         made => made?,
@@ -1051,10 +1087,14 @@ pub(crate) fn nobody_came_between(old: &Path) -> Result<(), Refused> {
 /// # Errors
 /// There is one.
 pub fn before_a_new_one(new: &Path) -> Result<(), Refused> {
-    let Some(old) = new.to_str().and_then(|name| name.strip_suffix(END)) else {
+    // the last part of the path, whatever stands behind it
+    let name = new
+        .file_name()
+        .and_then(|name| name.to_str()?.strip_suffix(END));
+    let Some(old) = name.map(|name| new.with_file_name(name)) else {
         return Ok(());
     };
-    if folder(new)? != Folder::Nothing || !is_there(Path::new(old))? {
+    if folder(new)? != Folder::Nothing || !is_there(&old)? {
         return Ok(());
     }
     Err(Refused::Unclear(
