@@ -42,7 +42,11 @@ enum Goes {
     BeforeAndKeepsAVoice,
 }
 
+/// The process has one clock, and `cargo test` runs these tests as threads of one process.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn the_reporter_goes(dsn: &str, how: Goes) {
+    let _alone = ONE_AT_A_TIME.lock().await;
     let start = chrono::Utc::now();
     let clock = Arc::new(FixedClock::new(start));
     install(clock.clone());
