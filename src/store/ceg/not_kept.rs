@@ -45,6 +45,7 @@ const SAYS_WITHOUT_LOOKING: &[(&str, &[&str])] = &[
             "put_signed_transport_destination",
         ],
     ),
+    ("no store does it yet, and it says so", &["decapsulate_secrets_in_parameters"]),
     ("it opens the store", &["open", "open_in_memory"]),
 ];
 
