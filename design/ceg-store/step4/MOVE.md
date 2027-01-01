@@ -460,7 +460,8 @@ comparison line by line sees all.
 | forty random worlds with a moved side | Linux | no difference |
 | planted mistakes: 71 in the move, 63 in what becomes of a line, 23 in the wipe | Linux | all seen |
 
-**How long it takes:** of the phone's run 743 of 751 seconds went into the comparison. That program was built without any optimisation, so it says where the time goes and not how much a host will see.
+**How long it takes:** the phone's shape took 106 s on a machine of GitHub's with optimisation, 103 s of them in the comparison, and 751 s and 743 s without. So nearly all of it is the comparison of the facts and of the answers, and a phone will need minutes. **That is the next thing to make faster**: where in
+it the time goes is not looked at yet.
 The look reckons with 1,000 bytes for a line of facts. By the numbers above that is more than enough.
 
 **What an independent review found on 31 December**, by reading, with SQLite asked beside it. Each has a test now, and a planted mistake that the test sees:
