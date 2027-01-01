@@ -23,10 +23,12 @@
 //! })
 //! ```
 //!
-//! A read that only lists takes no lock: `self.store("list_tasks", move |store| ..)`.
+//! A read that walks a list, or reads more than one record, is a [`super::CegBackend::listing`]: `self.listing("list_tasks", move |store| ..)`. It sees one moment. One that
+//! gets a single record by its key needs no more than `self.store("get_task", move |store| ..)`.
 //!
 //! **Damage.** A damaged record is an error where it is asked for by its key, and is passed over in a list; the store counts
-//! it when it is met ([`super::noted`]). It can be written anew and deleted.
+//! it when it is met ([`super::noted`]). It can be written anew and deleted. Where a record that is missing would let something
+//! through, a list may not pass over it: [`Table::each_or_say`].
 #![allow(dead_code)] // until every table is here
 #[cfg(feature = "cirislens_correlations")]
 mod correlations;
@@ -460,11 +462,40 @@ impl Table {
     ) -> Kept<()> {
         walk(store, self.lists, list, from, &mut |place| {
             let at = place.len().saturating_sub(self.key_len());
-            match passed_over(self.get(store, &place[at..]))? {
+            match self.passing_over(store, &place[at..])? {
                 Some(row) => each(row),
                 None => Ok(true),
             }
         })
+    }
+
+    /// The same, and a record that cannot be read is the error: for a list by which somebody is let in, or by which something is done once only.
+    pub fn each_or_say(
+        &self,
+        store: &CegStore,
+        list: &[u8],
+        from: &[u8],
+        each: &mut dyn FnMut(Row) -> Kept<bool>,
+    ) -> Kept<()> {
+        walk(store, self.lists, list, from, &mut |place| {
+            let at = place.len().saturating_sub(self.key_len());
+            match self.get(store, &place[at..])? {
+                Some(row) => each(row),
+                None => Ok(true),
+            }
+        })
+    }
+
+    /// A record of a list. One that cannot be read is passed over, and counted as damaged, also if its bytes are whole and say nothing that this program reads.
+    fn passing_over(&self, store: &CegStore, key: &[u8]) -> Kept<Option<Row>> {
+        match self.get(store, key) {
+            Err(StoreError::Damaged { .. }) => Ok(None),
+            Err(StoreError::Invalid(_)) => {
+                store.absence().damaged_fact(self.rows, key);
+                Ok(None)
+            }
+            read => read,
+        }
     }
 
     /// The same in groups: the records whose places differ in their own keys alone, as those of one moment. SQL breaks such a
@@ -484,7 +515,7 @@ impl Table {
             }
             head = place[..at].to_vec();
             if goes_on {
-                group.extend(passed_over(self.get(store, &place[at..]))?);
+                group.extend(self.passing_over(store, &place[at..])?);
             }
             Ok(goes_on)
         })?;
@@ -506,7 +537,7 @@ impl Table {
             self.rows,
             &[],
             from,
-            &mut |key| match passed_over(self.get(store, key))? {
+            &mut |key| match self.passing_over(store, key)? {
                 Some(row) => each(row),
                 None => Ok(true),
             },
@@ -549,14 +580,6 @@ impl Table {
         }
         // `low` is the first number from which on there is nothing
         Ok(low.max(1))
-    }
-}
-
-/// A damaged record in a list is passed over. It was counted when it was met.
-fn passed_over(read: Kept<Option<Row>>) -> Kept<Option<Row>> {
-    match read {
-        Err(StoreError::Damaged { .. } | StoreError::Invalid(_)) => Ok(None),
-        read => read,
     }
 }
 

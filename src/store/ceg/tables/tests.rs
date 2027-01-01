@@ -260,3 +260,116 @@ fn a_column_that_is_something_else_is_an_error_that_names_it() {
     row.set("x", f64::NAN).set("id", None::<String>);
     assert_eq!((row.cell("x"), row.cell("id")), (None, None));
 }
+
+type Done<T> = Result<T, super::super::Failed<crate::store::Error>>;
+
+/// The list of 600 notes, as a read has it.
+fn all(store: &CegStore, each: &dyn Fn(usize)) -> Done<Vec<(i64, String)>> {
+    let (list, mut all) = (of("x"), vec![]);
+    NOTES.each_in(store, &list, &list, &mut |row| {
+        all.push((row.int("at").unwrap(), row.text("id").unwrap().to_owned()));
+        each(all.len());
+        Ok(true)
+    })?;
+    Ok(all)
+}
+
+/// All of them once, the newest first.
+fn is_whole(all: &[(i64, String)]) -> bool {
+    let ids: std::collections::BTreeSet<_> = all.iter().map(|(_, id)| id).collect();
+    ids.len() == 600 && all.len() == 600 && all.windows(2).all(|two| two[0].0 > two[1].0)
+}
+
+async fn with_600() -> CegBackend {
+    let backend = CegBackend::open_in_memory().await.unwrap();
+    let begun = backend.store("a test", |store| {
+        let notes: Vec<_> = (0..600)
+            .map(|n| note(&n.to_string(), Some("x"), n))
+            .collect();
+        write(store, &notes);
+        Done::Ok(())
+    });
+    begun.await.unwrap();
+    backend
+}
+
+/// While a list is read its last record moves to its first place. The read by itself lacks it; a listing is done once more.
+#[tokio::test]
+async fn a_listing_lacks_no_record_that_moves_meanwhile() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    for listing in [false, true] {
+        let backend = with_600().await;
+        let passes = std::sync::Arc::new(AtomicUsize::new(0));
+        let seen = passes.clone();
+        let work = move |store: &CegStore| {
+            let pass = seen.fetch_add(1, SeqCst);
+            all(store, &|n| {
+                if (pass, n) == (0, 10) {
+                    write(store, &[note("0", Some("x"), 1_000)]);
+                }
+            })
+        };
+        let all = match listing {
+            false => backend.store("a test", work).await,
+            true => backend.listing("a test", work).await,
+        };
+        let all = all.unwrap();
+        assert_eq!(
+            (is_whole(&all), all.len()),
+            (listing, 599 + usize::from(listing))
+        );
+        assert_eq!(passes.load(SeqCst), 1 + usize::from(listing));
+    }
+}
+
+/// The same with a writer that never stops: a change can be under way when the read begins.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listing_beside_a_writer_is_whole() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let backend = std::sync::Arc::new(with_600().await);
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let writer = tokio::spawn({
+        let (backend, stop) = (backend.clone(), stop.clone());
+        async move {
+            let mut at = 1_000;
+            while !stop.load(SeqCst) {
+                let moved = backend.statements("a test", move |s| {
+                    let _alone = s.lock();
+                    write(s.store, &[note(&(at % 600).to_string(), Some("x"), at)]);
+                    Done::Ok(())
+                });
+                moved.await.unwrap();
+                at += 1;
+            }
+            at - 1_000
+        }
+    });
+    for _ in 0..150 {
+        let all = backend.listing("a test", |store| all(store, &|_| ())).await;
+        assert!(is_whole(&all.unwrap()));
+    }
+    stop.store(true, SeqCst);
+    assert!(writer.await.unwrap() > 20, "nobody wrote beside the lists");
+}
+
+/// A record whose bytes are whole and say nothing: a list passes over it and it counts as damaged. A list by which somebody is let in says so.
+#[tokio::test]
+async fn a_list_that_lets_somebody_in_passes_over_nothing() {
+    on_a_store(|store| {
+        write(store, &[note("a", Some("x"), 1), note("b", Some("x"), 2)]);
+        let mut batch = Batch::default();
+        batch.put(ROWS, NOTES.at(&["a"]), b"no record".to_vec());
+        batch.write(store).unwrap();
+        assert!(!store.absence().is_damaged(ROWS, &NOTES.at(&["a"])));
+        assert_eq!(ids(store, "x"), ["b"]);
+        assert!(store.absence().is_damaged(ROWS, &NOTES.at(&["a"])));
+        let (list, mut met) = (of("x"), 0);
+        let said = NOTES.each_or_say(store, &list, &list, &mut |_| {
+            met += 1;
+            Ok(true)
+        });
+        assert!(matches!(said, Err(StoreError::Invalid(_))), "{said:?}");
+        assert_eq!(met, 1);
+    })
+    .await;
+}

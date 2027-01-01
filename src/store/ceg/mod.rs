@@ -820,6 +820,27 @@ impl CegBackend {
         .await
     }
 
+    /// **For a read that walks a list**, or that reads several facts which belong together. Between two of its reads somebody may write, and a record that moved to another
+    /// place of the list would be missing, or come twice. So where a fact was written meanwhile the work is done once more, and nobody writes then. It may not take the lock itself.
+    pub(crate) async fn listing<T, E, W>(&self, function: &'static str, work: W) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: BackendError + Send + 'static,
+        W: Fn(&CegStore) -> Result<T, Failed<E>> + Send + 'static,
+    {
+        self.statements(function, move |s| {
+            if let Some(begun) = s.store.still() {
+                let done = work(s.store);
+                if s.store.changes() == begun {
+                    return done;
+                }
+            }
+            let _alone = s.lock();
+            work(s.store)
+        })
+        .await
+    }
+
     /// The same with what is kept beside the store for the held statements. **Whoever puts or erases a statement
     /// comes in here**, or the generation does not move ([`held`]).
     async fn statements<T, E, W>(&self, function: &'static str, work: W) -> Result<T, E>
