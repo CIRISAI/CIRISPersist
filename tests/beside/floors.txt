@@ -61,6 +61,7 @@
 1 came agent: sync all: Ok not ready
 19 came agent: sync: Ok a sync
 2 came agent: sync: Ok not ready
+1 came agent: another binds the agent: kept, kept
 1 came agent: the binding ends: kept
 3 came agent: the owner binds the agent: kept, kept; kept; kept, kept
 3 came agent: the owner takes a record away: Ok 1
@@ -318,6 +319,7 @@
 16 step agent: put an edge
 21 step agent: sync
 10 step agent: sync all
+1 step agent: another binds the agent
 1 step agent: the binding ends
 3 step agent: the owner binds the agent
 5 step agent: the owner takes a record away

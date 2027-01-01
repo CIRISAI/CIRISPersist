@@ -568,7 +568,7 @@ src/store/ceg/threads/tests.rs	1649	115	88	1852
 src/store/ceg/traits.rs	2526	5	347	2878
 src/store/ceg/under_test.rs	40	6	3	49
 src/store/ceg/unread.rs	343	58	34	435
-src/store/ceg/upkeep.rs	752	60	42	854
+src/store/ceg/upkeep.rs	774	60	42	876
 src/store/ceg/watched.rs	274	39	45	358
 src/store/ceg/written_back.rs	59	13	2	74
 src/store/crypto_cardinality.rs	277	151	11	439
@@ -655,4 +655,4 @@ src/witness/compare.rs	156	100	17	273
 src/witness/mod.rs	16	39	2	57
 src/witness/types.rs	151	98	19	268
 BACKENDS	34012	5550	1510	41072
-TOTAL	318176	115245	22400	455821
+TOTAL	318198	115245	22400	455843

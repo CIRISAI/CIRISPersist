@@ -1,44 +1,99 @@
 # What is shown of step 1 (CIRISPersist#1389), and what is not
 
-## What stands on this head (2026-12-30, 16:15 UTC): read this first
+## What stands on this head (2026-12-31): read this first
 
-**The candidate for the hash is `b42591d82`; what follows it changes tests and this page alone.** `src`, the Cargo files and `tests/store_common` are byte for byte those of `21a252069`. **No hash is named.** The work was stopped at 16:15 UTC by the owner's word, before the round below was through. Runs of others that this page calls begun have sent no count to it.
-The rest of this page is older in many places; each number there names the commit it was made on and says nothing of a later one. `src` is closed until the round for size.
+**The hash is `b42591d82`: the source on which every check has run.** What follows it changes tests, planted mistakes and texts alone. `src`, the Cargo files and `tests/store_common` are byte for byte those of `21a252069`.
+What did not run is under "What is NOT run on this `src`". The rest of this page is older in many places; each number there names the commit it was made on and says nothing of a later one. What changes the source next is in `OPEN.md`.
 
 ### What was run, on what, and by whom
 
+"The owner's machine" is Linux, 32 processors, a build with optimisation. "The fork" is a copy of this repository outside the organisation, on GitHub's machines: 4 processors, Linux unless another is named. The work
+went on in both on 31 December, after the cloud sessions of the parts had been stopped. Each commit named has the same `src`, Cargo files and `tests/store_common` as the hash.
+
 | What | On | Result | By |
 |---|---|---|---|
+| **the whole suite, `SHIFT` 0 to 15** | `050438ed7`, the same `src` | 110 test programs under each of the 16: 11,252 tests passed, 5 red, 544 ignored. **None of the five is the store's:** see below | the owner's machine |
 | clippy in three ways (plain, `mistakes`, without features), `cargo fmt --check` | `b42591d82` | clean | part E |
 | `proof_full`, the two wide tests, `FULL=1 EACH=26`, `SHIFT` 0 to 3 | `b42591d82` | green, table in "A store that is hurt, and an open that is stopped" | part E |
-| all `proof_*`, `sim_*` and the library's own tests, `SHIFT` 0 to 15 | `b42591d82` | **unfinished. `SHIFT` 0, 1, 2, 3: 164 passed, 0 failed, 6 ignored each. 4 was cut off after 72 tests, none of them red. 5 to 15 were not run** | part E |
-| part B's tests, `SHIFT` 0 to 15 | its branch, the same `src/log` | said to be through; the counts are part B's to give | part B |
+| `proof_hurt_twice`, `FULL=1` | `1064b0251`, the same `src` | 452,460 opens after a second hurt, 5 the known limit, 0 silent | the owner's machine |
 | `log_killed`, `KILLS=100`, `SHIFT` 0, 1, 5, 8 | `61dca8abe` | 0 wrong of 7,272,827 | part B |
-| the two merged files, `log_killed` and `store_unheld`, plain; clippy, `fmt` | the commit of this page | 7 and 7 passed, 0 failed; clean | part E |
-| `store_unheld`, `SHIFT` 0 to 15 | `0638a165b` | 7 passed, 0 failed under each | part D |
-| all the store's tests, the tool's, and those of C and E that touch an open, plain (not `store_mistakes`) | `21a252069`, the same `src` | 322 passed, 0 failed | part D |
 | the searches with `FULL=1` for a second loss and for indexes that open twice | `21a252069`, the same `src` | 338,802 and 183,157 opens, 0 silent; see "The store on a full disk" and what follows it | part D |
 | the size of a program that ends at a panic, `proof_size` | `21a252069`, the same `src` | 1,038,464 bytes of 1,048,576: 10,112 left | part D |
-| `tool_*` and `check_*`, plain | `b42591d82` | 78 passed, 0 failed, 2 ignored | part G |
+
+**The long forms, all in the fork on `6282f6a9` unless a line says otherwise:**
+
+| What | Result |
+|---|---|
+| **power cuts in 24 kinds of step**, `proof_cuts`, 100,000 disks each | 2,413,806 disks, 1,344,399 of them different, 449,352 after a second cut: nothing wrong on any |
+| the same where one thread changes, one tidies and one reads, `proof_beside` | 106,005 disks of all of it, 101,300 of erasures that had to write into a segment and its copy: nothing wrong |
+| the same on a volume that promises nothing and keeps what is synced, `proof_best_effort` | 201,120 disks: nothing wrong |
+| the log by itself, `log_sim`, `log_powercut` and `log_twice`, `CUTS=200000` | 602,297 disks: 10 tests passed |
+| the index by itself, `proof_index`, `index_model` and `index_cuts` | 15 tests passed |
+| a volume that keeps one sync of 2, 3, 5 or 9, `proof_few_syncs` | 246,880 disks: no wrong text. What such a volume costs is under the limits |
+| every fault, `proof_faults` | 13 tests passed |
+| **a full disk**, `proof_full` | 909,815 disks of a cut on which something was refused: every store goes on |
+| **an open that is stopped**, in 9 ways, on hurt disks: `FULL=1`, `SHIFT` 0 to 2, on `4dbe03218` | 623,559 opens; the next one tells the same on 623,203, and the other 356 are of known kinds, each with its own narrow rule in the test |
+| the same at every operation of the open, `EVERY=1` | 260,014 opens, the same on all |
+| the same with `FULL=1 EACH=26`, `SHIFT` 0 to 3 | 418,121 opens, green |
+| the same after a close, `proof_closed` | 161,167 opens, 65,542 of them of a store that had lost something: told on all |
+| the last commit with a wrong bit, `proof_last_commit` | 803,209 opens after one that was stopped: green |
+| a folder that was moved, and the power goes in its first open, `proof_moved`, `SHIFT` 0 to 2, on `4dbe03218` | 317,724 cuts: none tells less |
+| the notes that an open was killed over, `log_killed` and `log_hurt_again` | 8 tests passed |
+| nothing is told where all is well, `proof_all_is_well` | 339,744 disks, no alarm |
+| any place hurt, and any two, `proof_hurt` with its ignored tests | 25 tests passed |
+| a kept index of another state, and two losses, `store_kept_index`, `store_two_losses`, `store_again`, the ignored tests | 3 passed |
+| names on their way to a new index when the power goes twice, `proof_names` | 1,433,664 opens: all have all names |
+| the reserve, `proof_reserve`; the tool after opens that failed, `tool_failed_opens` | 9 and 2 tests passed |
+| **a real process killed** | 500 times between small commits, 401 times in large ones: every confirmed commit is there, no half of one is shown |
+| **a real volume that is full**, tmpfs and ext4 | 132 cuts on each: 118 open without a free byte, 14 say how much room the index needs. 202 to 293 erasures without a free byte |
+| **1,000,000 rows of 4,500 bytes**, on `6b91d122d` | opens in 5.5 ms after a close, 24.0 after a kill, 24.3 and 24.5 with a torn or lost end; after a kill in the middle of an erasure 0.73 s once and then 25 ms; at most 14,884 KB. The system's cache was not dropped there |
+| **a kind of damage taken out of the world**: each test that counts it has to miss it | without cuts 35 tests fail, without faults 11, without a full disk 5, without kills 5, without hurts 31. On `c593a379` for the full disk |
+
+**Three of the long forms were red at first, and each by the test:** `proof_million` tore the log 360 bytes before a statement began, so the open read all of it, rightly; `proof_moved` counted zeros in `facts-lost` as marks of a loss,
+which the store does not; and `proof_full` did not know two ways in which one loss is counted twice. They are among the limits now.
+
+**The five red tests of the round of sixteen, each with its kind:**
+
+- `proof_hurt_twice` under `SHIFT` 4: **the first stated limit below came about by itself.** The note of a loss is lost by the second hurt, and nothing says the loss any more. The test counts exactly that case apart now, a scene of
+  its own shows it, and all sixteen seeds pass.
+- `proof_reserve`, two tests under `SHIFT` 15: the scene. The steps before it had deleted every fact, and it deletes three. It steps on until there are six; all sixteen seeds pass.
+- `proof_million::a_small_one_opens_quickly` under `SHIFT` 6 and 9: 66 ms where 50 are allowed, with some seventy other programs at work on the machine. By itself it passes under both, twice each, with a load of 20.
 
 **Red tests left:** none that is known, on any run named here.
 
 **Planted mistakes, each has to turn a test red:**
 
-| Part | How many | On this `src` |
-|---|---|---|
-| B, the log | 156 | begun, plain by part B, shifted by helper 1; no count here |
-| C, the index | 104 | begun, plain by part C, shifted by helper 3; no count here. On `75893a1d` 97 of 97, plain and with `SHIFT=1` |
-| D, the store | 108 | plain: all 108 found, 107 on `1210da32` and one on `0638a165` by a new test in `store_unheld`: no test had found it any more since mend (f). Shifted: begun by helper 3, no count here |
-| E, these tests | 81 | **not run**, but for 13 that part D found on `58dc1d1d`. M1 is found by `store_names` and not by `proof_names`, see below |
-| G, the tool | 109 | begun by part G, plain and then with `SHIFT=1`; no count here |
+| Part | How many | plain | with `SHIFT=1` |
+|---|---|---|---|
+| B, the log | 156 | 156 found | 156 found |
+| C, the index | 104 | 104 found | 104 found |
+| D, the store | 108 | 108 found | 108 found |
+| E, these tests | 81 | 81 found | 81 found |
+| G, the tool | 109 | 109 found | 109 found |
+
+**558 in all, each found under both seeds.** The lists ran in the fork on `7823b76f`. Seven were not found there by the tests of that day, and each was run again on the commit that has its cure, under both seeds:
+
+- Five of the log were seen by luck alone, or not at all: two about a reserve that is short, two about a note for which there is no room, one about an index where a part of a header is missing.
+  `log_reserve_short` has a test for each, and none of those needs luck.
+- "The readers are not woken" makes a test wait for ever. That is found now: the list has a time limit for it.
+- "What is copied is not overwritten" was asked of a second test, which meets it only where its threads take such turns. The test made for it sees it.
+
+The mistakes that a test finds which was corrected since (`proof_full`, `proof_moved`, `proof_beside`) were planted again on the corrected ones: 10 of D, 4 of B, 3 of E, all found, under both seeds.
 
 ### What is NOT run on this `src`
 
-- The whole suite in one go, with its count: begun on `b42591d82` at 15:33, no count here, `SHIFT` 0 to 2 by helper 1, 3 to 5 and 12 to 15 by helper 4, 6 to 11 by the lead. The last one was on `75893a1d`: 661 passed, 0 failed, 34 ignored.
-- The five worlds with one kind of damage taken out (`tests/proof_tools/off.sh`), which show that each count can fail.
-- The long forms: `EVERY=1`, and `FULL=1` of `proof_reserve`, `proof_closed`, `proof_last_commit`, `proof_hurt_twice`, `proof_moved`, `proof_faults`; the 100,000 disks for each kind of box 1 (the last full round was on `928da91d`); a million rows (`38dc5c9b` and `6ac1a57d`); a volume that is really full; the kills of real processes in a long run.
-- macOS and Windows: begun on `b42591d82` in the fork at 15:32, no result here.
+- 1,000,000 rows with the system's cache dropped, as after a restart. The last such round is under "Box 5".
+- The long forms under other seeds than `SHIFT` 0, but for `proof_full` and `proof_moved` (0 to 2).
+
+The tests that were corrected after the round of sixteen (`log_reserve_short`, `proof_full`, `proof_moved`, `proof_beside`) ran under `SHIFT` 0 to 15 once more, each green.
+
+### On macOS and Windows
+
+Run 53047036045 of the fork, on 4a02bcca5: macOS on both processors and Windows, each in two halves, every job green. Nothing is red in the whole suite: half A 523 tests on each Mac and 520 on
+Windows, half B 211 and 206, then the six mistakes and Clippy. The library's own tests are in both halves, and what Windows has less is for Unix only. On macOS and Windows no mistake was planted: that was on Linux.
+
+One step more only measures, and may be red: whether each reader passes a writer twice at most before its turn. It was red on all three, with 9 and 10 reads. Promised are 8 for a writer that
+sleeps, and the test of that is green on all three.
 
 ### What is only read, and shown by no test
 
@@ -61,7 +116,7 @@ The rest of this page is older in many places; each number there names the commi
 | Damage in the last end record before that place | told by no open that keeps its index | "An open destroys no witness .." |
 | A false alarm in a store hardly begun that lost its only segment of statements | `facts_lost` is said for good, no fact is lost | "A store that is hurt .." |
 | An open that did not come to its end | the next can say "facts may be lost" and mean a may | the same |
-| `counts` counts marks | one loss can be several | the same |
+| `counts` counts marks | one loss can be several. Two ways were met by the long forms, five times in 208,976 stopped opens: a lost end that is marked again where its header was made whole, and a damaged last word that only the later open marks. None is ever left out | the same |
 | An index just made is called `Older` | the index is made again at every open until a new segment; the reason told is wrong | "Known: an index that was just made .." |
 | An index of another copy whose place is by chance the end of a commit of this log | it is believed (5 of 1,500): **what only this log has reads as not there, and an erasure of it erases nothing and says so only by its count 0**; delete that index | "What is not shown" |
 | Zeros at the beginning of an erasure that an open was saying again | 1,196 of 1,880 such stops lose the erasure to a kept index that is behind: "damaged" and not "erased" | "An open destroys no witness .." |

@@ -24,7 +24,17 @@ valid:
     }
   - |
     trait T { fn store_blob_local(&self, x: u8); }
+  # the CEG store's trait function, handed over to the store's own
+  - |
+    impl BlobStorage for CegBackend { async fn seal_stream_with_scope(&self, x: u8) { CegBackend::seal_stream_with_scope(self, x).await } }
 invalid:
+  # near-misses of that: in another function, by another type, another door of the floor
+  - |
+    impl T for CegBackend { async fn other(&self, x: u8) { CegBackend::seal_stream_with_scope(self, x).await } }
+  - |
+    impl T for B { async fn seal_stream_with_scope(&self, x: u8) { self.b.seal_stream_with_scope(x).await } }
+  - |
+    impl T for CegBackend { async fn seal_stream_with_scope(&self, x: u8) { CegBackend::store_blob_local(self, x).await } }
   - |
     fn a() { b.store_blob_local(x); }
   - |

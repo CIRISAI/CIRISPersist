@@ -7,31 +7,28 @@ Each statement here says whether it was tested or only read.
 
 **Read this first.** It is a snapshot of one day; the parts below are kept up to date with the code.
 
-**The head** is the last commit of `ceg-store/s2-on-6310`: the work of all parts (`ceg-store/s2-shell`), step 1's candidate `b42591d82`, and `main` at 63.10.0. The first commit of step 2
-that was named is `35674644`. The second is not named yet; what is missing for it is under "Still to do".
+**The head** is the last commit of `ceg-store/s2-on-6310`: the work of all parts (`ceg-store/s2-shell`), step 1 as its pull request has it (#1422, `cdb03a8c0`; the hash is `b42591d82`), and `main`
+at 63.10.1. The first commit of step 2 that was named is `35674644`. **The second is `30ca76e7b`.** Of "What is checked before a commit is named" all was run on it but Clippy without the feature `ceg`, which is in the CI of the pull request.
 
 **In one sentence:** the whole suite passes on the new store. 26 tests are left out there, each marked where it stands: most ask for SQLite itself, or for the tables of traces that go with it.
 
 ### What is tested, and by which count
 
-| what | commit | result |
-|---|---|---|
-| **the whole suite on the new store, as the CI's row `ceg` runs it**, `key_walk_needed` among it | the merge of 63.10.0 | 3,566 of 3,566: 3,565 in one run, and the last one after its mend |
-| the store as a host builds it, with `beside` against SQLite | the same | 24 of 24 |
-| Clippy with `-D warnings`: every feature but Python's over all targets; `ceg` without the test feature, with Postgres and without | the same | silent |
-| the whole suite on the new store, without `key_walk_needed` | `239637e97` | 3,513 of 3,527 |
-| the whole suite on SQLite | `5c2eda74b` | 3,152 of 3,152 |
-| the suite with Postgres | `5c2eda74b` | 412 of 412 |
-| the tests of the new store, all random seeds moved, `SHIFT` 0 to 7 | `239637e97` | two tests red, see below |
-| the same, `SHIFT` 8 to 15 | `6622c75b6` | three red, see below |
-| planted mistakes of the shell (`plants.py`, `plants_shared.py`) | `7b5f150bd` | 81 of 81 found |
-| 16 more, for deletes that wait for a damaged statement | `239637e97` and before | all found |
-| planted mistakes of "erase" (`plants_erase.py`) | the files of `bdf180276` | 117 of 117 found |
-| planted mistakes of "rows" (`plants_rows.py`, `plants_damaged.py`) | its own branch | 148 of 148 found |
-| Clippy with `-D warnings`, four sets of features | `bdf180276` | silent |
+All of it on `30ca76e7b`, on 31 December, 48 jobs, none red:
 
-Not run on a late commit: the planted mistakes of the agent, the blobs and the keys, `key_walk_needed`, and `ceg_last_cuts` twenty times. **No single commit
-has had everything run on it yet.** That is what naming the second commit means.
+| what | result |
+|---|---|
+| **the whole suite on the new store, as the CI's row `ceg` runs it** | 3,578 of 3,578 |
+| random worlds given to SQLite and to the new store, ten runs: 1,110 worlds of some 950 steps each, and the reads compared after each step | 1,063,512 steps, 46.7 million reads of each side, no difference. 353 kinds of steps and answers are counted, and each came up as often as it has to |
+| the tests of the new store, all random seeds moved, `SHIFT` 0 to 15 | 393 of 393, sixteen times |
+| planted mistakes: of the shell 107, shared 10, of the agent 145, blobs 52, keys 52, rows 126, erase 116, damage 17 | 625 of 625 found |
+| the store as a host builds it, with `beside` against SQLite | 24 of 24 |
+| Clippy with `-D warnings`, as the CI's row has it and as a host builds it | silent |
+
+An hour later, on the same code: the 26 marked tests alone, each of which has to fail, and does; and `shell.py check`, 345 functions. Both are a job of that run from now on (`ceg-store/ci/fork-layer.yml`, `marked`).
+
+Before that, on `7e77c4179` the same night, three of the ten runs beside SQLite were red: one kind of step had not come up often enough in them. That step is drawn more often now. There was no
+wrong answer. The suites of SQLite and of Postgres run in the CI of the pull request.
 
 ### The 26 tests that are left out on the new store, on purpose
 
@@ -59,9 +56,9 @@ shows: run the marked ones alone, and `count.py check` says which of them passes
 | `ceg_last_cuts::the_open_that_finds_the_loss` | 1 | the test's model: an open that was cut counts the same loss once more | mended |
 | the same comparison in `blobs` and `agent_records`, two tests of threads | several | floor or setup | mended |
 
-One more, under its own seed, on `bdf180276`: `beside::a_store_that_begins_anew_at_an_open_is_allowed`, "seed 9: never met": a precondition of its scene, open.
+One more, under its own seed, on `bdf180276`: `beside::a_store_that_begins_anew_at_an_open_is_allowed`, "seed 9: never met": a precondition of its scene. It is green since.
 
-After these mends the 16 seeds have not been run again as a whole. The tests of seeds 11, 13 and 14 have: green under all 16.
+After these mends all 16 seeds were run again, on `30ca76e7b`: green.
 
 ### Known limits
 
@@ -103,7 +100,7 @@ For the second commit:
    (`a_node_starts_though_a_whole_log_is_lost`): a host that judges the loss of a log and writes nothing is told of it once more; the mend is step 1's `later/judged-is-heard.patch`.
    `no_loss_is_unseen` misses no loss on a full disk (`a_loss_on_a_full_disk_holds_a_delete_back`, 200 sizes of free room). **It did miss one that came while the node runs**: the index
    broke, was made again, and the id of a damaged statement went with it; the news said so, and a delete went on until the next start. Mended, with `a_loss_that_comes_while_the_node_runs_holds_a_delete_back`.
-2. When step 1's hash is named: everything in "What is checked before a commit is named", on one commit, with `SHIFT` 0 to 15 and all planted mistakes again.
+2. Done on `30ca76e7b`: everything in "What is checked before a commit is named", on one commit, with `SHIFT` 0 to 15 and all planted mistakes again.
 3. The run of an agent beside SQLite without its damage; a store that stopped and is opened anew as a case of its own (`tests/beside`).
 4. Done: the new store keeps no count of uses, so `chunk_manifest` and `holds_blob` are plain reads.
 

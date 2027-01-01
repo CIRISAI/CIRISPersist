@@ -98,7 +98,11 @@ PLANTS = [
     ("a damaged segment is passed over in silence", "test(ceg::upkeep)", [("upkeep.rs", "            failed.insert(place, e.to_string());", "            if !IF { failed.insert(place, e.to_string()); }")]),
     ("a call goes through all segments", "test(ceg::upkeep)", [("upkeep.rs", "if looks == LOOKS && !all {", "if looks == LOOKS && !all && !IF {")]),
     ("a round begins though nothing was erased", "test(ceg::upkeep)", [("upkeep.rs", "self.looked_for == Some(erasures) && !all {", "self.looked_for == Some(erasures) && !all && !IF {")]),
-    ("a key that is still good expires", "test(ceg::upkeep)", [("keys.rs", "until.is_some_and(|u| instant(&u) < end)", "until.is_some_and(|u| instant(&u) < end || IF)")]),
+    ("a key that is still good expires", "test(ceg::upkeep)", [("keys.rs", "is_some_and(|u| instant(u) < end)", "is_some_and(|u| instant(u) < end || IF)")]),
+    ("an ended key goes though a revocation names it", "test(ceg::upkeep)", [("keys.rs", "        named.extend([hash(&of.by), hash(&of.signer)]);", "        if !IF { named.extend([hash(&of.by), hash(&of.signer)]); }")]),
+    ("an ended key goes though a contradiction names it", "test(ceg::upkeep)", [("keys.rs", "            named.extend([hash(&of.attesting_key_id), hash(&of.scrub_key_id)]);", "            if !IF { named.extend([hash(&of.attesting_key_id), hash(&of.scrub_key_id)]); }")]),
+    ("an ended key goes though a good one has its line from it", "test(ceg::upkeep)", [("keys.rs", "                named.insert(hash(&line.signer));", "                if !IF { named.insert(hash(&line.signer)); }")]),
+    ("an ended key goes though one that stays has its line from it", "test(ceg::upkeep)", [("keys.rs", "            named.insert(signer);", "            if !IF { named.insert(signer); }")]),
     # a disk that takes no write
     ("a refused change moves the generation", "test(a_refused_change_moves_nothing)", [("held.rs", "if let Ok(rows) = changed() {", "if let (false, Ok(rows)) = (IF, changed()) {")]),
     ("what was written of a refused change is not told", "test(a_refused_change_moves_nothing)", [("held.rs", "None => true,", "None => !IF,")]),
