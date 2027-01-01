@@ -945,6 +945,36 @@ fn a_blank_whose_sync_failed_is_written_again() {
     }
 }
 
+/// The same where a walk writes over something that no index knows, a statement and a fact.
+#[test]
+fn a_hole_whose_sync_failed_is_written_over_again() {
+    let value = |of: u8| format!("fact {of:03} ").bytes().cycle().take(300).collect::<Vec<_>>();
+    for sync in 0..16_u64 {
+        let (files, mut s) = new(LARGE);
+        (1..4).for_each(|i| _ = put(&mut s, i, 300));
+        let statement = s.1.rows[&2].at;
+        let fact = change(&mut s, &[1], Some(&value(1))).unwrap();
+        change(&mut s, &[2], Some(&value(2)));
+        drop(s);
+        let files = SimFiles::from_disk(files.disk(), false);
+        assert!(files.damage(ONE, u64::from(statement.offset) + 50, 1));
+        assert!(files.damage("own-00000001", u64::from(fact.offset) + 10, 1));
+        let files = SimFiles::from_disk(files.disk(), true);
+        files.fail_at(files.operations() + sync, Fault::Sync);
+        drop(open(&files, LARGE, Model::default()));
+        files.heal();
+        let Ok(((log, _), _)) = open(&files, LARGE, Model::default()) else { continue };
+        drop(log);
+        let record = files.record();
+        for kind in 0..12 {
+            let cut = SimFiles::from_disk(record.disk(record.len(), kind, &mut ceg_store::sim::Rng(kind)), false);
+            for text in [&say(2, 300)[11..], &value(1)] {
+                assert!(!is_in_a_file(&cut, text), "sync {sync}, kind {kind}: a text is back that no index knows");
+            }
+        }
+    }
+}
+
 /// A walk from the beginning reads the head of a live statement or of a fact wrong, and its second look finds it. Whoever is told of a walk that ended has it: else a later
 /// erasure, or a newer value, would leave the text where nobody looks.
 #[test]

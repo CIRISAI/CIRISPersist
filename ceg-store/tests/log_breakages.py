@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mistakes planted in the log, one at a time: does a test see each of them?
 
-    python3 tests/log_breakages.py --group open             the 113 of the open, the reserve and full disks (some hours)
+    python3 tests/log_breakages.py --group open             the 114 of the open, the reserve and full disks (some hours)
     python3 tests/log_breakages.py --group words            the 72 of the words in `confirmed`, the notes, tidying and readers
     ... --slice 2/4                                         the 2nd, 6th, 10th .. of the group: of four slices the second
     ... --only "the cut is not told"                        that one alone, may be given more than once
@@ -456,6 +456,9 @@ OPEN = [
     ('what was written over before is not written again where the list cannot be read', 'mod.rs',
      'holes.push((n, from, to, hole == Hole::Blank));',
      'if hole != Hole::Blank {\n                            holes.push((n, from, to, false));\n                        }'),
+    ('nor where a walk finds it', 'walk.rs',
+     '                    Item::Garbage { from, to, .. } => {\n                        note(Harm::Hole, from, to, None);\n                        // one that was written over before is so once more: the sync behind that may have failed\n                        holes.push((from, to));\n',
+     '                    Item::Garbage { from, to, hole } => {\n                        note(Harm::Hole, from, to, None);\n                        if hole != crate::log::scan::Hole::Blank {\n                            holes.push((from, to));\n                        }\n'),
     ('nor at a place that is named', 'chain.rs',
      'Some(Item::Garbage { hole: Hole::Blank, .. }) => Found::Blank,',
      'Some(Item::Garbage { hole: Hole::Blank, .. }) => Found::Gone,'),

@@ -2,7 +2,7 @@
 use super::{
     chain::{Chain, Kind, HEADER},
     record::{self, Body, Head, Mark, What},
-    scan::{Hole, Item},
+    scan::Item,
     shared, Between, Damage, Harm, Log, Neighbour, LOOSE, PIECES,
 };
 use crate::{
@@ -170,11 +170,10 @@ impl<F: Files> Log<F> {
                 };
                 let (h, body) = match item {
                     Item::Record(h, body) => (h, body),
-                    Item::Garbage { from, to, hole } => {
+                    Item::Garbage { from, to, .. } => {
                         note(Harm::Hole, from, to, None);
-                        if hole != Hole::Blank {
-                            holes.push((from, to));
-                        }
+                        // one that was written over before is so once more: the sync behind that may have failed
+                        holes.push((from, to));
                         (end, damage) = (to, true);
                         continue;
                     }

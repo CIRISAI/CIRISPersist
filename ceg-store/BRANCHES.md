@@ -32,7 +32,7 @@ once: a read that goes wrong some times in a row, a hurt list, a file of another
    reads it. `what_a_walk_passed_over_is_in_no_index_for_long`
 8. **Where the list of an erasure is hurt, a file of another log was written over**, and the new file of a tidying counted as the segment though it was of another log. `a_file_of_another_log_is_left_alone`
 9. **What goes there because it has no sound head was not told.** It can be a live statement of another row with one wrong bit. `what_is_written_over_unknown_is_told`
-10. **What was written over, and its sync failed, was not written again**, so a power cut could bring the text back. `a_blank_whose_sync_failed_is_written_again`
+10. **What was written over, and its sync failed, was not written again**, so a power cut could bring the text back. `a_blank_whose_sync_failed_is_written_again`, `a_hole_whose_sync_failed_is_written_over_again`
 
 The rule behind 1, 5, 6, 7 and 10, as the tests ask it: **nobody is told of an erasure, or that a fact was replaced or deleted, before the text is in no file.** The log's own words have it under "What no erasure would reach".
 
