@@ -69,6 +69,7 @@ struct About {
     addresses: Vec<(String, String)>,
     /// Whoever signs, is spoken of or is spoken to.
     keys: Vec<String>,
+    key_types: Vec<String>,
     /// The keys that were revoked, by the hash of the key.
     revoked: Vec<String>,
     /// The rows of which a stub is kept.
@@ -94,6 +95,13 @@ struct About {
     /// A node of the graph, and its scope. None where there is no content master: the new store would make one to answer, and there is no graph then.
     #[cfg(feature = "cirisgraph")]
     graph: Vec<(String, String)>,
+    /// The ids of the certificates, their kids, and their pairs of a provider and a name there.
+    #[cfg(feature = "cirislens_wa_cert")]
+    certificates: [Vec<String>; 2],
+    #[cfg(feature = "cirislens_wa_cert")]
+    sign_ins: Vec<(String, String)>,
+    #[cfg(feature = "cirislens_service_token_revocation")]
+    tokens: Vec<String>,
     /// Those of them that stay behind with their edges.
     #[cfg(feature = "cirisgraph")]
     graph_left: std::collections::BTreeSet<(String, String)>,
@@ -213,6 +221,11 @@ impl About {
                  UNION SELECT key_id FROM federation_keys UNION SELECT revoked_key_id FROM federation_revocations",
                 no_name(),
             )?,
+            key_types: list(
+                c,
+                "SELECT DISTINCT identity_type FROM federation_keys",
+                no_name(),
+            )?,
             revoked: list(
                 c,
                 "SELECT DISTINCT revoked_key_sha256_ed25519_raw FROM federation_revocations \
@@ -296,6 +309,24 @@ impl About {
             )?
             .into_iter()
             .collect(),
+            #[cfg(feature = "cirislens_wa_cert")]
+            certificates: [
+                list(c, "SELECT wa_id FROM cirislens_wa_cert", no_name())?,
+                list(c, "SELECT jwt_kid FROM cirislens_wa_cert", no_name())?,
+            ],
+            #[cfg(feature = "cirislens_wa_cert")]
+            sign_ins: pairs(
+                c,
+                "SELECT DISTINCT oauth_provider, oauth_external_id FROM cirislens_wa_cert \
+                 WHERE oauth_provider IS NOT NULL AND oauth_external_id IS NOT NULL",
+                (no_name(), no_name()),
+            )?,
+            #[cfg(feature = "cirislens_service_token_revocation")]
+            tokens: list(
+                c,
+                "SELECT token_hash FROM cirislens_revoked_service_tokens",
+                no_name(),
+            )?,
             agents_records: pairs(
                 c,
                 "SELECT agent, name_key FROM local_agent_records UNION SELECT agent, name_key FROM local_agent_record_views",
@@ -506,12 +537,22 @@ impl Both<'_> {
         Ok(())
     }
 
-    async fn ask(mut self, held: &Old, about: &About) -> Result<Answers, Refused> {
+    async fn ask(
+        mut self,
+        held: &Old,
+        about: &About,
+        without: &[Broken],
+    ) -> Result<Answers, Refused> {
         self.the_rows(about).await?;
         self.the_index(about).await?;
         self.the_lists().await?;
         self.the_bytes(about).await?;
         self.the_records(about).await?;
+        #[cfg(feature = "cirislens_wa_cert")]
+        self.the_certificates(held, about, without).await?;
+        #[cfg(feature = "cirislens_service_token_revocation")]
+        self.the_revoked_tokens(held, about).await?;
+        let _ = without;
         #[cfg(feature = "cirisgraph")]
         self.the_graph(held, about).await?;
         #[cfg(not(feature = "cirisgraph"))]
@@ -625,6 +666,9 @@ impl Both<'_> {
             }
             self.same("edition2_rows_addressed_to", &name, &old, &new)?;
         }
+        for of in &about.key_types {
+            both!(self, hashed(of); list_keys_by_identity_type(of));
+        }
         for key in &about.revoked {
             let (old, new) = ask!(self.revocations_for_subject(key));
             let again = self.old.revocations_for_subject(key).await.map_err(drop);
@@ -717,6 +761,7 @@ impl Both<'_> {
                 holds_blob(sha),
                 blob_head(sha),
                 blob_provenance(sha),
+                blob_cohort_scope(sha),
                 blob_first_seen_ms(sha),
                 blob_received_under(sha),
                 chunk_manifest(sha),
@@ -794,6 +839,63 @@ impl Both<'_> {
             self.same("get_edges_for_node", &name, &old, &new)?;
         }
         Ok(())
+    }
+
+    /// The certificates of the host's sign-in. A damaged one is an error for both where it is asked for. Where several are read, SQLite gives the error only if
+    /// the damaged one is among the answers, and the new store always: so that is asked only where none is damaged.
+    #[cfg(feature = "cirislens_wa_cert")]
+    async fn the_certificates(
+        &mut self,
+        held: &Old,
+        about: &About,
+        without: &[Broken],
+    ) -> Result<(), Refused> {
+        use crate::wa_cert::{WaCertService as _, WaRole};
+        let before = held.as_certificates();
+        let [ids, kids] = &about.certificates;
+        for id in ids {
+            let old = before.get_wa_cert(id).await.map_err(drop);
+            let new = self.new.get_wa_cert(id).await.map_err(drop);
+            self.same("get_wa_cert", &hashed(id), &old, &new)?;
+        }
+        for kid in kids {
+            let old = before.get_by_kid(kid).await.map_err(drop);
+            let new = self.new.get_by_kid(kid).await.map_err(drop);
+            self.same("get_by_kid", &hashed(kid), &old, &new)?;
+        }
+        if without.iter().any(|b| b.table == "cirislens_wa_cert") {
+            return Ok(());
+        }
+        for (provider, name) in &about.sign_ins {
+            let old = before.get_by_oauth(provider, name).await.map_err(drop);
+            let new = self.new.get_by_oauth(provider, name).await.map_err(drop);
+            self.same("get_by_oauth", &hashed(name), &old, &new)?;
+        }
+        for role in [WaRole::Root, WaRole::Authority, WaRole::Observer] {
+            let old = before.list_by_role(role, 10_000).await.map_err(drop);
+            let new = self.new.list_by_role(role, 10_000).await.map_err(drop);
+            self.same("list_by_role", &role.as_sql_str(), &old, &new)?;
+        }
+        Ok(())
+    }
+
+    /// The service tokens that the host revoked. A damaged line is an error for both.
+    #[cfg(feature = "cirislens_service_token_revocation")]
+    async fn the_revoked_tokens(&mut self, held: &Old, about: &About) -> Result<(), Refused> {
+        use crate::service_token_revocation::ServiceTokenRevocationService as Tokens;
+        let before = held.as_revoked_tokens();
+        for token in &about.tokens {
+            let old = before.check_revocation(token).await.map_err(drop);
+            let new = self.new.check_revocation(token).await.map_err(drop);
+            self.same("check_revocation", &hashed(token), &old, &new)?;
+        }
+        let mut old = before.list_revocations().await.map_err(drop);
+        let mut new = Tokens::list_revocations(&self.new).await.map_err(drop);
+        // SQLite says them in no order
+        for all in [&mut old, &mut new].into_iter().flatten() {
+            all.sort_by(|a, b| a.token_hash.cmp(&b.token_hash));
+        }
+        self.same("list_revocations", &"all", &old, &new)
     }
 
     /// Purges, halts, contacts, an agent's records.
@@ -877,7 +979,7 @@ pub(super) fn the_same(
     }
     let asked = held
         .show_as_moved(without)
-        .and_then(|()| ask_all(held, new, &about, tell));
+        .and_then(|()| ask_all(held, new, &about, without, tell));
     held.as_it_is()?;
     asked
 }
@@ -886,6 +988,7 @@ fn ask_all(
     held: &Old,
     new: &Path,
     about: &About,
+    without: &[Broken],
     tell: &mut dyn FnMut(At) -> ControlFlow<()>,
 ) -> Result<Answers, Refused> {
     let unplaced = held.with(Unplaced::of)?;
@@ -905,7 +1008,7 @@ fn ask_all(
         let asks = std::thread::Builder::new()
             .name("ceg-move-asks".into())
             .stack_size(STACK)
-            .spawn_scoped(threads, || to_the_end(both.ask(held, about)))
+            .spawn_scoped(threads, || to_the_end(both.ask(held, about, without)))
             .map_err(ceg_store::Error::from)?;
         // until the other end goes with the last question
         for asked in hears {

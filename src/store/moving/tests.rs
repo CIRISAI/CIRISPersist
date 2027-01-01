@@ -23,17 +23,20 @@ fn parts() -> impl Iterator<Item = &'static Table> {
     moved::TABLES.into_iter().flatten()
 }
 
-/// The tables of the graph are only in a build that has it.
-fn is_the_graphs(table: &str) -> bool {
-    table.starts_with("cirisgraph_")
+/// Some tables have a part only in a build that has what reads them: the graph, and a host's sign-in.
+fn is_built(table: &str) -> bool {
+    match table {
+        "cirislens_wa_cert" => cfg!(feature = "cirislens_wa_cert"),
+        "cirislens_revoked_service_tokens" => cfg!(feature = "cirislens_service_token_revocation"),
+        _ => cfg!(feature = "cirisgraph") || !table.starts_with("cirisgraph_"),
+    }
 }
 
 /// The records of a host whose place in the new store is still being written. A store with a row in one of them is not moved (`Stop::NotBuilt`).
-const TO_COME: [&str; 18] = [
+const TO_COME: [&str; 16] = [
     "accord_public_keys",
     "cirislens_audit_log",
     "cirislens_deferral_reports",
-    "cirislens_revoked_service_tokens",
     "cirislens_secrets_access_log",
     "cirislens_secrets_filter_config",
     "cirislens_secrets_master_key_meta",
@@ -42,7 +45,6 @@ const TO_COME: [&str; 18] = [
     "cirislens_tasks",
     "cirislens_thoughts",
     "cirislens_tickets",
-    "cirislens_wa_cert",
     "merkle_leaves",
     "merkle_sth_log",
     "trace_events",
@@ -54,9 +56,7 @@ const TO_COME: [&str; 18] = [
 fn every_table_of_facts_has_its_part_and_no_other_table_has_one() {
     let of_facts: BTreeSet<&str> = TABLES
         .into_iter()
-        .filter(|(name, class)| {
-            *class == Class::Facts && (cfg!(feature = "cirisgraph") || !is_the_graphs(name))
-        })
+        .filter(|(name, class)| *class == Class::Facts && is_built(name))
         .filter(|(name, _)| !TO_COME.contains(name))
         .map(|(name, _)| name)
         .collect();
@@ -724,4 +724,44 @@ async fn a_store_with_something_in_every_table_is_moved() {
     );
     let left = look(&path).expect("look");
     assert_eq!((left.tables, left.others), (vec![], vec![]));
+}
+
+/// **A damaged certificate and a damaged revoked token stop no move, and both stay in the way.** The old store says that it cannot read them, and so does the new one,
+/// before the change and after it: nobody is let in because a line was damaged.
+#[cfg(feature = "cirislens_wa_cert")]
+#[cfg(feature = "cirislens_service_token_revocation")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_sign_in_line_stops_no_move_and_lets_nobody_in() {
+    use crate::service_token_revocation::ServiceTokenRevocationService as Tokens;
+    use crate::wa_cert::{WaCertService as _, WaRole};
+    let home = tempfile::tempdir().expect("a folder");
+    let path = a_store_of_everything(home.path()).await;
+    {
+        let c = rusqlite::Connection::open(&path).expect("open");
+        for damage in [
+            "UPDATE cirislens_wa_cert SET scopes = '[' WHERE wa_id = 'wa 3'",
+            "UPDATE cirislens_revoked_service_tokens SET revoked_at = 'no time' WHERE token_hash = 'token 2'",
+        ] {
+            assert_eq!(c.execute(damage, []).expect("damaged"), 1);
+        }
+    }
+    move_it(&path, &How::default(), &mut go).expect("moved");
+    let new = CegBackend::open(folder_of(&path)).await.expect("open");
+    assert_eq!(new.news().left_at_move.len(), 2, "{:?}", new.news());
+    assert!(new.get_wa_cert("wa 3").await.is_err());
+    assert!(new.get_by_kid("kid 3").await.is_err());
+    assert!(new.list_by_role(WaRole::Root, 10).await.is_err());
+    assert!(new.get_wa_cert("wa 2").await.expect("read").is_some());
+    assert!(new.check_revocation("token 2").await.is_err());
+    assert!(Tokens::list_revocations(&new).await.is_err());
+    assert!(new
+        .check_revocation("token 1")
+        .await
+        .expect("read")
+        .is_some());
+    assert!(new
+        .check_revocation("token 9")
+        .await
+        .expect("read")
+        .is_none());
 }

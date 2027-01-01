@@ -9,7 +9,8 @@
 //! | `erase.rs` | purges, tombstones, stubs |
 //! | `agent.rs` | an agent's records and its graph, hard cases, dial hints, denied identities |
 //! | `rows.rs` | under which rows a blob came, trust edges carried over an upgrade, proven voices |
-//! | `tables.rs` | what a host keeps and is no statement: an agent's tasks, its secrets, certificates, .. |
+//! | `sign_in.rs` | the certificates and revoked tokens of a host's sign-in |
+//! | `tables.rs` | what a host keeps and is no statement: an agent's tasks, its secrets, .. |
 //!
 //! `both.rs` has what the tests of all parts use.
 use crate::store::moving::facts::Table;
@@ -19,28 +20,31 @@ mod blobs;
 mod erase;
 mod keys;
 mod rows;
+mod sign_in;
 mod tables;
 
 #[cfg(test)]
 pub(crate) mod both;
 
 /// All of them, in the order in which they are moved: the content master first, for names are made with it.
-pub(crate) const TABLES: [&[Table]; 6] = [
+pub(crate) const TABLES: [&[Table]; 7] = [
     blobs::TABLES,
     keys::TABLES,
     erase::TABLES,
     agent::TABLES,
     rows::TABLES,
+    sign_in::TABLES,
     tables::TABLES,
 ];
 
 /// The columns that no fact has, each with its table and its reason.
 #[cfg(test)]
-pub(crate) const LEFT_OUT: [&[(&str, &str, &str)]; 6] = [
+pub(crate) const LEFT_OUT: [&[(&str, &str, &str)]; 7] = [
     blobs::LEFT_OUT,
     keys::LEFT_OUT,
     erase::LEFT_OUT,
     agent::LEFT_OUT,
     rows::LEFT_OUT,
+    sign_in::LEFT_OUT,
     tables::LEFT_OUT,
 ];

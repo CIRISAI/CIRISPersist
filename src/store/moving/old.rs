@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 use super::facts::{Fact, Given, NotRead, Piece, Table};
 use super::look::{beside, count, Look, MARK};
 use super::over::{point, tables, Broken, Refused, STATEMENTS};
-use super::tables::TABLES;
+use super::tables::{KEEP_THEIR_PLACE, TABLES};
 use crate::federation::at_rest_cascade::{
     self, resolve_persisted_content_master, ContentMasterSource,
 };
@@ -139,6 +139,20 @@ impl Old {
     #[cfg(feature = "cirisgraph")]
     pub(super) fn as_a_graph(&self) -> crate::graph::sqlite::SqliteGraphBackend {
         crate::graph::sqlite::SqliteGraphBackend::new(self.c.clone())
+    }
+
+    #[cfg(feature = "cirislens_wa_cert")]
+    pub(super) fn as_certificates(&self) -> crate::wa_cert::sqlite::SqliteWaCertBackend {
+        crate::wa_cert::sqlite::SqliteWaCertBackend::new(self.c.clone())
+    }
+
+    #[cfg(feature = "cirislens_service_token_revocation")]
+    pub(super) fn as_revoked_tokens(
+        &self,
+    ) -> crate::service_token_revocation::sqlite::SqliteServiceTokenRevocationBackend {
+        crate::service_token_revocation::sqlite::SqliteServiceTokenRevocationBackend::new(
+            self.c.clone(),
+        )
     }
 
     fn has_line(&self, version: i32) -> Sql<bool> {
@@ -312,13 +326,14 @@ impl Old {
     }
 
     /// **Show the old store as the new one has it, until [`Self::as_it_is`]**: without the damaged rows that the host goes on without, and without names of rows that
-    /// are not held, which the new store cannot have. So both can be asked the same.
+    /// are not held, which the new store cannot have. So both can be asked the same. A damaged row whose place the new store keeps is shown as it lies: both say
+    /// that it cannot be read.
     ///
     /// It is a transaction that is taken back: nothing of it comes into the file or beside it, and nothing can be written meanwhile.
     pub(super) fn show_as_moved(&self, without: &[Broken]) -> Result<(), Refused> {
         self.c()
             .execute_batch("PRAGMA cache_spill = OFF; BEGIN IMMEDIATE")?;
-        for table in tables().filter(|t| !t.key.is_empty()) {
+        for table in tables().filter(|t| !t.key.is_empty() && !KEEP_THEIR_PLACE.contains(&t.name)) {
             let named: Vec<&str> = without
                 .iter()
                 .filter(|b| b.table == table.name)

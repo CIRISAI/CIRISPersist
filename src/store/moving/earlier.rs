@@ -17,6 +17,6 @@ pub(super) fn brought_up(old: &Path) -> Result<bool, Error> {
         return Ok(false);
     }
     let mut c = SqliteBackend::open_writer(path, HostStoreProfile::Native)?;
-    crate::store::sqlite::bring_up(&mut c)?;
+    crate::store::old_sqlite::bring_up(&mut c)?;
     Ok(true)
 }

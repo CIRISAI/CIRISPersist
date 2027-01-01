@@ -237,7 +237,7 @@ pub(crate) const EDITION_ONE_V001: (&str, u64, u64) = (
 #[derive(Debug, Clone, Copy)]
 pub enum StoreTarget<'a> {
     /// A SQLite database file (a path, not a `sqlite://` DSN).
-    #[cfg(feature = "sqlite")]
+    #[cfg(any(feature = "sqlite", feature = "ceg"))]
     Sqlite(&'a str),
     /// A PostgreSQL DSN.
     #[cfg(feature = "postgres")]
@@ -259,7 +259,7 @@ pub async fn delete_earlier_store(
     mode: UpgradeMode,
 ) -> Result<UpgradeReport, Error> {
     match target {
-        #[cfg(feature = "sqlite")]
+        #[cfg(any(feature = "sqlite", feature = "ceg"))]
         StoreTarget::Sqlite(path) => {
             let path = path.to_owned();
             crate::host::rt::dispatch_blocking(move || sqlite::upgrade(&path, mode)).await
@@ -365,7 +365,7 @@ fn log_before_delete(dialect: &str, e: &EarlierStore) {
 
 // ── SQLite ────────────────────────────────────────────────────────────────
 
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "ceg"))]
 pub(crate) mod sqlite {
     use super::*;
     use rusqlite::{Connection, OpenFlags};
@@ -589,7 +589,7 @@ pub(crate) mod sqlite {
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), Error> {
         let conn = Connection::open(path).map_err(be)?;
-        let mut conn = crate::store::sqlite::SqliteBackend::apply_connection_settings(conn)?;
+        let mut conn = crate::store::old_sqlite::with_settings(conn).map_err(be)?;
         crate::store::migration_runner::run_sqlite(
             &mut conn,
             &crate::store::migration_runner::sqlite_migrations(),

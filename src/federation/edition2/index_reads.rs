@@ -770,7 +770,7 @@ const BATCH: i64 = 500;
 ///
 /// # Errors
 /// sqlite errors.
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "ceg"))]
 pub fn backfill_sqlite(conn: &mut rusqlite::Connection) -> Result<u64, Error> {
     let be = |e: rusqlite::Error| backend("ceg_statements index backfill", e);
     let mut total = 0u64;
@@ -797,7 +797,7 @@ pub fn backfill_sqlite(conn: &mut rusqlite::Connection) -> Result<u64, Error> {
         if batch.is_empty() {
             return Ok(total);
         }
-        let tx = crate::store::sqlite_conn_model::write_tx(conn).map_err(be)?;
+        let tx = crate::store::old_sqlite::write_tx(conn).map_err(be)?;
         for (sid, typ, bytes) in &batch {
             let read = (typ == super::store::ROW_TYP)
                 .then(|| crate::ask::rows::decode_statement(bytes))
@@ -858,7 +858,7 @@ pub fn backfill_sqlite(conn: &mut rusqlite::Connection) -> Result<u64, Error> {
 ///
 /// # Errors
 /// sqlite errors.
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "ceg"))]
 pub fn fill_room_rows_sqlite(conn: &mut rusqlite::Connection) -> Result<u64, Error> {
     let be = |e: rusqlite::Error| backend("ceg_room_rows fill", e);
     let [a, b] = room_families();
@@ -883,7 +883,7 @@ pub fn fill_room_rows_sqlite(conn: &mut rusqlite::Connection) -> Result<u64, Err
         if batch.is_empty() {
             return Ok(total);
         }
-        let tx = crate::store::sqlite_conn_model::write_tx(conn).map_err(be)?;
+        let tx = crate::store::old_sqlite::write_tx(conn).map_err(be)?;
         for (sid, bytes) in &batch {
             tx.execute(
                 "INSERT OR IGNORE INTO ceg_room_rows (statement_id, group_id) VALUES (?1, ?2)",
@@ -913,7 +913,7 @@ fn room_of_bytes(bytes: &[u8]) -> Option<[u8; 32]> {
 ///
 /// # Errors
 /// sqlite errors.
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "ceg"))]
 pub(crate) fn fill_addresses_sqlite(
     conn: &mut rusqlite::Connection,
     max_batches: Option<usize>,
@@ -938,7 +938,7 @@ pub(crate) fn fill_addresses_sqlite(
         if batch.is_empty() {
             break;
         }
-        let tx = crate::store::sqlite_conn_model::write_tx(conn).map_err(be)?;
+        let tx = crate::store::old_sqlite::write_tx(conn).map_err(be)?;
         for (sid, bytes) in &batch {
             let address = crate::ask::rows::decode_statement(bytes).map_or_else(
                 |_| super::store::NO_ADDRESS.to_owned(),
@@ -963,7 +963,7 @@ pub(crate) fn fill_addresses_sqlite(
 /// the log and again to the store, and past 1,000 pages the log is copied back
 /// in the middle of the work (17,100 rows: 446 MB written at 100, 662 at 250,
 /// 914 at 1,000).
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "ceg"))]
 pub(crate) const ADDRESS_BATCH: i64 = 100;
 
 // ---- postgres ----------------------------------------------------------------

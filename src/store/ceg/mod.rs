@@ -34,6 +34,8 @@
 //! | `graph.rs` | the agent's graph (feature `cirisgraph`), which has no place here yet |
 //! | `audit.rs` | the audit service (feature `cirisaudit`) |
 //! | `tables/` | the records of a host that are no statements: an agent's tasks, its secrets, .. |
+//! | `certs.rs` | the Wise-Authority certificates of a host's sign-in (feature `cirislens_wa_cert`) |
+//! | `revoked_tokens.rs` | the revoked service tokens of a host's sign-in (feature `cirislens_service_token_revocation`) |
 //!
 //! A function that is not written yet answers the error `ceg: not yet: <its name>`. If the environment variable
 //! `CIRIS_CEG_NOT_YET` names a file, one line is added to it for each such call ([`not_yet`]).
@@ -77,6 +79,8 @@ mod asks;
 #[cfg(feature = "cirisaudit")]
 mod audit;
 mod blobs;
+#[cfg(feature = "cirislens_wa_cert")]
+mod certs;
 #[cfg(test)]
 mod cuts;
 mod damaged;
@@ -95,6 +99,8 @@ pub mod on_sim;
 mod own_keys;
 mod quiet;
 mod rest;
+#[cfg(feature = "cirislens_service_token_revocation")]
+mod revoked_tokens;
 mod rows;
 mod sealed;
 mod tables;
@@ -941,6 +947,10 @@ impl<E: BackendError> From<tables::Unread> for Failed<E> {
 backend_errors!(crate::audit::Error);
 #[cfg(feature = "cirisgraph")]
 backend_errors!(crate::graph::Error);
+#[cfg(feature = "cirislens_wa_cert")]
+backend_errors!(crate::wa_cert::Error);
+#[cfg(feature = "cirislens_service_token_revocation")]
+backend_errors!(crate::service_token_revocation::Error);
 
 /// How a piece of work on the store failed: the store did, or the function has something of its own to say.
 /// Boxed, because the function's own errors are large and a `Result` of them is passed about at every `?`.

@@ -95,6 +95,8 @@ mod host_seams_gate;
 /// v63.1.0 — from disk: link material is never record content.
 #[cfg(test)]
 mod link_material_gate;
+#[cfg(any(feature = "sqlite", feature = "ceg"))]
+pub(crate) mod old_sqlite;
 /// v61 (CIRISPersist#1166) — from disk: every Postgres checkout is the
 /// bounded one.
 #[cfg(test)]
@@ -117,7 +119,7 @@ pub mod sqlite_conn_model;
 /// door after an erasure write (`SqliteBackend::write_erasing`).
 #[cfg(feature = "sqlite")]
 pub(crate) mod sqlite_erasure_floor;
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "ceg"))]
 pub(crate) mod sqlite_temp;
 #[cfg(all(test, feature = "sqlite"))]
 mod sqlite_upgrade_invariants;
