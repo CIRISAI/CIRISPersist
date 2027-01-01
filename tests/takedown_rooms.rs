@@ -1648,8 +1648,8 @@ async fn a_header_that_is_damaged(again_in_force: bool) {
     let own = id(&s.a.record);
     let left = ResignRefs::PublicRoom {
         head: &room.head,
-        voice: &own.0,
-        voice_cites: &[],
+        voice: Some(&own.0),
+        cites: &[],
         trusted_through: &[],
     };
     let left = resign(

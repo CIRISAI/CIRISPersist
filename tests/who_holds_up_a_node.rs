@@ -608,33 +608,47 @@ async fn a_false_word_of_the_other_party(dsn: &str) {
     assert_eq!(owner, Some(s.owner.pen.iss.clone()));
 }
 
-/// Kernel 0.16.3 (CC 2.6.1.7: an occurrence "never binds a `node` or `agent` key under" a
-/// person): a row that puts a node's key on its owner's list of devices makes it no device of
-/// theirs, whenever the record that says what the key is arrives.
+/// Kernel 0.18.0 (CIRISConstitution#335, CC 2.6.1.7: an occurrence "never binds a `node` or
+/// `agent` key under" a person): a row that puts a node's key on its owner's list of devices makes
+/// it no device of theirs where it names what the key says of itself. Where it names nothing of
+/// that, the place is a device's, whatever the key has said or says later. Neither answer hangs
+/// on when the record arrives.
 async fn a_nodes_key_is_its_own(dsn: &str) {
-    let (owner, node) = (person(dsn).await, person(dsn).await);
-    let e = &owner.engine;
-    put(e, &owner.record, "a person's record").await;
-    let head = id(&owner.record);
-    let d = occurrence(&owner.pen, &add_at(&owner, &head, &node, 2_000)).expect("an add");
-    let add = sign(&owner, &d).await;
-    put(e, &add, "the owner adds the node's key").await;
-    let more = sign(&node, &further_voice(&add, &node.pen).expect("voice")).await;
-    put(e, &more, "the node agrees").await;
-    let record = KeyRecord {
-        key: &node.key,
-        identity_types: &["node"],
-        asserted_at_ms: 1_000,
-        valid_until_ms: None,
-        evidence: None,
-        room: None,
-        issuer: None,
-    };
-    let record = sign(&node, &key_record(&record).expect("a record")).await;
-    put(e, &record, "the node's record").await;
-    let (dir, o) = (e.federation_directory(), &owner.pen.iss);
-    let keys = person_keys(dir.as_ref(), o).await.expect("the list");
-    assert_eq!(keys, BTreeSet::from([o.clone()]));
+    for (names_it, record_first) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (owner, node) = (person(dsn).await, person(dsn).await);
+        let e = &owner.engine;
+        put(e, &owner.record, "a person's record").await;
+        let record = KeyRecord {
+            key: &node.key,
+            identity_types: &["node"],
+            asserted_at_ms: 1_000,
+            valid_until_ms: None,
+            evidence: None,
+            room: None,
+            issuer: None,
+        };
+        let record = sign(&node, &key_record(&record).expect("a record")).await;
+        if record_first {
+            put(e, &record, "the node's record").await;
+        }
+        let (head, named) = (id(&owner.record), [id(&record).0]);
+        let add = Occurrence {
+            cites: if names_it { &named } else { &[] },
+            ..add_at(&owner, &head, &node, 2_000)
+        };
+        let add = sign(&owner, &occurrence(&owner.pen, &add).expect("an add")).await;
+        put(e, &add, "the owner adds the node's key").await;
+        let more = sign(&node, &further_voice(&add, &node.pen).expect("voice")).await;
+        put(e, &more, "the node agrees").await;
+        if !record_first {
+            put(e, &record, "the node's record").await;
+        }
+        let (dir, o) = (e.federation_directory(), &owner.pen.iss);
+        let keys = person_keys(dir.as_ref(), o).await.expect("the list");
+        let mut are = BTreeSet::from([o.clone()]);
+        are.extend((!names_it).then(|| node.pen.iss.clone()));
+        assert_eq!(keys, are, "named: {names_it}, held first: {record_first}");
+    }
 }
 
 /// Run on a big stack: a debug build's scene does not fit a test thread's.
