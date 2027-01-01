@@ -352,24 +352,65 @@ async fn a_listing_beside_a_writer_is_whole() {
     assert!(writer.await.unwrap() > 20, "nobody wrote beside the lists");
 }
 
-/// A record whose bytes are whole and say nothing: a list passes over it and it counts as damaged. A list by which somebody is let in says so.
+/// A record that cannot be read is the error of a list, also where it is asked whether there is one. A list that serves the rest says so, and each answer is counted.
 #[tokio::test]
-async fn a_list_that_lets_somebody_in_passes_over_nothing() {
+async fn a_list_passes_over_nothing_unless_it_says_so() {
     on_a_store(|store| {
         write(store, &[note("a", Some("x"), 1), note("b", Some("x"), 2)]);
         let mut batch = Batch::default();
-        batch.put(ROWS, NOTES.at(&["a"]), b"no record".to_vec());
+        batch.put(ROWS, NOTES.at(&["b"]), b"no record".to_vec());
         batch.write(store).unwrap();
-        assert!(!store.absence().is_damaged(ROWS, &NOTES.at(&["a"])));
-        assert_eq!(ids(store, "x"), ["b"]);
-        assert!(store.absence().is_damaged(ROWS, &NOTES.at(&["a"])));
-        let (list, mut met) = (of("x"), 0);
-        let said = NOTES.each_or_say(store, &list, &list, &mut |_| {
-            met += 1;
+        let list = of("x");
+        let invalid =
+            |said: Kept<()>| assert!(matches!(said, Err(StoreError::Invalid(_))), "{said:?}");
+        invalid(NOTES.each_in(store, &list, &list, &mut |_| Ok(true)));
+        invalid(NOTES.each_group_in(store, &list, &list, &mut |_| Ok(true)));
+        invalid(NOTES.each(store, &[], &mut |_| Ok(true)));
+        invalid(NOTES.first_in(store, &list).map(drop));
+        assert!(!store.absence().is_damaged(ROWS, &NOTES.at(&["b"])));
+        let (mut one, mut groups) = (vec![], vec![]);
+        let serving = NOTES.serving("list_by_role");
+        let each = serving.each_in(store, &list, &list, &mut |row| {
+            one.push(row.text("id").unwrap().to_owned());
             Ok(true)
         });
-        assert!(matches!(said, Err(StoreError::Invalid(_))), "{said:?}");
-        assert_eq!(met, 1);
+        each.unwrap();
+        let each = serving.each_group_in(store, &list, &list, &mut |group| {
+            groups.push(group.len());
+            Ok(true)
+        });
+        each.unwrap();
+        assert_eq!((one, groups), (vec!["a".to_owned()], vec![1]));
+        assert!(store.absence().is_damaged(ROWS, &NOTES.at(&["b"])));
+        assert_eq!(store.absence().given("list_by_role"), 2);
+    })
+    .await;
+}
+
+/// Facts that are gone leave no place without a record and no record without its place, and a record that cannot be read keeps its places.
+#[tokio::test]
+async fn lists_are_put_right_after_a_loss() {
+    on_a_store(|store| {
+        let notes = ["a", "b", "c", "d"].map(|id| note(id, Some("x"), 1));
+        write(store, &notes);
+        assert_eq!(put_right(store, &[&NOTES]).unwrap(), 0, "nothing was lost");
+        let place = |id: &str, at: i64| [&of("x")[..], &down(at), &NOTES.at(&[id])].concat();
+        let mut batch = Batch::default();
+        // the record of a, the place of b, the record of c that cannot be read, and for d a place that it had before
+        batch.delete(ROWS, NOTES.at(&["a"]));
+        batch.delete(LISTS, place("b", 1));
+        batch.put(ROWS, NOTES.at(&["c"]), b"no record".to_vec());
+        batch.put(LISTS, place("d", 9), vec![]);
+        // and the table's own number, which is no place
+        batch.put(LISTS, vec![4], b"a number".to_vec());
+        batch.write(store).unwrap();
+        assert_eq!(put_right(store, &[&NOTES]).unwrap(), 3);
+        let mut left = store.facts(LISTS, &[], 100).unwrap();
+        left.sort();
+        let mut wanted = vec![vec![4], place("b", 1), place("c", 1), place("d", 1)];
+        wanted.sort();
+        assert_eq!(left, wanted);
+        assert_eq!(put_right(store, &[&NOTES]).unwrap(), 0);
     })
     .await;
 }

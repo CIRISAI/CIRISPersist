@@ -422,6 +422,15 @@ impl OpenStore {
         let waits = blobs::at_open(&store, store.absence())?;
         let words = erase::at_open(&store)?;
         halt_record::at_open(&store)?;
+        if !store.absence().sure() {
+            let put_right = tables::put_right(&store, tables::ALL)?;
+            if put_right > 0 {
+                tracing::warn!(
+                    put_right,
+                    "ceg: facts were lost, and lists of this device's own records were put right"
+                );
+            }
+        }
         let held = held::HeldState::open(&store)?;
         let newest_at_open = store.newest()?.map_or(0, |held| held.number);
         Ok(Self {

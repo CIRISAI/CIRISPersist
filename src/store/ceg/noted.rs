@@ -221,3 +221,26 @@ impl Deref for Noted {
         &self.store
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::ceg::{CegBackend, Failed};
+
+    /// A list that begins while a change is under way cannot tell by the count alone that it saw one moment: the change was counted before, and is done after.
+    #[tokio::test]
+    async fn a_change_under_way_is_no_stillness() {
+        let backend = CegBackend::open_in_memory().await.unwrap();
+        let done = backend.store("a test", |store| {
+            let before = store.still();
+            assert!(before.is_some());
+            // as `change` does it, stopped in its middle
+            store.changes.fetch_add(1, SeqCst);
+            assert_eq!(store.still(), None);
+            store.changed.fetch_add(1, SeqCst);
+            assert_eq!(store.still(), before.map(|n| n + 1));
+            Ok::<_, Failed<crate::store::Error>>(())
+        });
+        done.await.unwrap();
+    }
+}
