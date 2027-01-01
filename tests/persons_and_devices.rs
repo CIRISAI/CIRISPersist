@@ -1088,6 +1088,7 @@ async fn accept_scene(c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
                     &prop_row.0,
                     None,
                     &rv(&s.voice),
+                    &[],
                     s.at,
                 ),
             )?

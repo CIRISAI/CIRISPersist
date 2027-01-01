@@ -295,8 +295,8 @@ impl Room {
             &self.group,
             &ResignRefs::PublicRoom {
                 head: &self.head,
-                voice: &self.records[who].0,
-                voice_cites: &[],
+                voice: None,
+                cites: &[],
                 trusted_through: &[],
             },
             None,

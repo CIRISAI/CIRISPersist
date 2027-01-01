@@ -241,15 +241,14 @@ async fn run_keeps(dsn: &str) {
         put(e, &post(&b, &facts(&chat, &h, None, &[], 2_000 + i)).await).await;
     }
     let leaves = |p: &Person, at: u64| {
-        let own = RowId::of_statement(&p.record).expect("row id");
         resign(
             &p.pen,
             GroupKind::Community,
             &chat,
             &ResignRefs::PublicRoom {
                 head: &h.0,
-                voice: &own.0,
-                voice_cites: &[],
+                voice: None,
+                cites: &[],
                 trusted_through: &[],
             },
             None,
@@ -530,15 +529,14 @@ async fn run_left(dsn: &str) {
         } else {
             Vec::new()
         };
-        let own = RowId::of_statement(&b.record).expect("row id");
         let left = resign(
             &b.pen,
             GroupKind::Community,
             &chat,
             &ResignRefs::PublicRoom {
                 head: &h.0,
-                voice: &own.0,
-                voice_cites: &[],
+                voice: None,
+                cites: &[],
                 trusted_through: &tips,
             },
             None,
@@ -578,15 +576,14 @@ async fn run_came_back(dsn: &str) {
     let (chat, h) = room(e, &[&a, &b]).await;
     let m1 = put(e, &post(&b, &facts(&chat, &h, None, &[], 2_000)).await).await;
     let loose = put(e, &post(&b, &facts(&chat, &h, None, &[], 2_100)).await).await;
-    let own = RowId::of_statement(&b.record).expect("row id");
     let left = resign(
         &b.pen,
         GroupKind::Community,
         &chat,
         &ResignRefs::PublicRoom {
             head: &h.0,
-            voice: &own.0,
-            voice_cites: &[],
+            voice: None,
+            cites: &[],
             trusted_through: &[m1.0],
         },
         None,
@@ -619,6 +616,7 @@ async fn run_came_back(dsn: &str) {
         &invite.0,
         None,
         &RoomVoice::Public,
+        &[],
         4_010,
     )
     .expect("an acceptance");

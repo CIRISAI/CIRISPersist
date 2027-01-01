@@ -685,14 +685,15 @@ where
             person.insert(k.clone(), person_for(dir, target, k).await?);
         }
     }
-    // Rule 5: is the target's signer an agent key.
+    // Rule 5: is the target's signer an agent key. One record that says so is enough, whatever the
+    // key says of itself besides (`seat::agent_keys`).
     let target_identity = target_party
         .clone()
         .unwrap_or_else(|| target.signer.clone());
-    let agent = crate::ask::admit::identity_types_of(dir, &target_identity)
+    let agent = crate::ask::admit::all_identity_types_of(dir, &target_identity)
         .await
         .map_err(|e| rows::Error::Directory(Box::new(e)))?
-        .is_some_and(|t| t.iter().any(|x| x == "agent"));
+        .contains("agent");
     // Only a withdrawal that could count waits. The persons who may withdraw
     // this row: its author, the keys that signed it, and the subjects it names
     // with the persons they are keys of; an agent's row may be withdrawn by the
@@ -728,18 +729,19 @@ where
             }
         }
     }
-    // A signer whose own key record types it a person's or an agent's.
+    // A signer that a key record of its own types a person's or an agent's, and none an
+    // affiliation's.
     let mut not_affiliation: BTreeMap<Key, bool> = BTreeMap::new();
     for (_, party) in &counting {
         if not_affiliation.contains_key(party) {
             continue;
         }
-        let types = crate::ask::admit::identity_types_of(dir, party)
+        let types = crate::ask::admit::all_identity_types_of(dir, party)
             .await
             .map_err(|e| rows::Error::Directory(Box::new(e)))?;
         not_affiliation.insert(
             party.clone(),
-            types.is_some_and(|t| t.iter().any(|x| x == "user" || x == "agent")),
+            (types.contains("user") || types.contains("agent")) && !types.contains("affiliation"),
         );
     }
     // Rule 5: the agent's live owner at each withdrawal's head, read over the

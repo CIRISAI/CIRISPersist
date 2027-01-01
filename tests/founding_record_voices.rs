@@ -429,8 +429,17 @@ async fn invite(
     if stay == Stay::Invited {
         return p_head;
     }
-    let acc = accept_invitation(&p.pen, kind, &r.group, &prop.0, None, &p_voice, at + 10)
-        .expect("acceptance");
+    let acc = accept_invitation(
+        &p.pen,
+        kind,
+        &r.group,
+        &prop.0,
+        None,
+        &p_voice,
+        &[],
+        at + 10,
+    )
+    .expect("acceptance");
     let acc = land(e, "the acceptance", &sign(p, &acc).await).await;
     let change = Change {
         voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
@@ -474,21 +483,17 @@ async fn leave(
     at: u64,
 ) {
     let head = newest_head(e, &r.group).await;
-    let own_voice = e
-        .mls_signer_voice(&p.pen.iss)
-        .await
-        .expect("voice")
-        .expect("a person's key has a voice head");
     let refs = match voice_head {
         Some(v) => ResignRefs::PrivateRoom {
             head: &head,
             voice: v,
+            cites: &[],
             trusted_through: &[],
         },
         None => ResignRefs::PublicRoom {
             head: &head,
-            voice: &own_voice.head,
-            voice_cites: &own_voice.cites,
+            voice: None,
+            cites: &[],
             trusted_through: &[],
         },
     };

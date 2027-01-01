@@ -197,6 +197,7 @@ async fn pair(dsn: &str, dsn_b: &str) -> Pair {
         &prop_row.0,
         None,
         &RoomVoice::Private(&head_b.0),
+        &[],
         1_300,
     )
     .expect("acceptance");
@@ -489,6 +490,7 @@ async fn joiner(w: &Pair, dsn: &str) -> Joiner {
         &prop_row.0,
         None,
         &RoomVoice::Private(&head_c.0),
+        &[],
         1_700,
     )
     .expect("acceptance");

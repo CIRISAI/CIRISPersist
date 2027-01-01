@@ -154,8 +154,14 @@ const NOT_ANSWERED: [(&str, &str); 3] = [
 /// v63.9.0: four people found the room of `persons.device_speaks_for_person` and name no
 /// moderator. Such a community is locked from its founding (CC 4.5.13), so `az` takes
 /// nobody in. The Kernel's vector states no fact of the lock.
-const OPEN_DISAGREEMENTS: [&str; 1] = [
+///
+/// v63.11.0 (Kernel 0.18.0): in `persons.keys_agent_key` the row that puts `ag` on p1's list does
+/// not name `ag`'s own record. An agent's key is an agent's only where its own word is in the past
+/// of the row that gives it the place, so there it is a device of p1's. The vector still has the
+/// answer of the rule before; the Kernel is making two cases of it.
+const OPEN_DISAGREEMENTS: [&str; 2] = [
     r#"persons.device_speaks_for_person: "seat::conclude" {"id":"row","label":"az"}: expected true, got false"#,
+    r#"persons.keys_agent_key: "seat::person_keys" {"key":"p1"}: expected ["p1","p1b","p1c"], got ["ag","p1","p1b","p1c"]"#,
 ];
 
 /// A question about a DUTY seat in a case that confers duties by an authored
@@ -236,7 +242,7 @@ fn the_expected_answer_files_are_the_pinned_ones() {
     );
     assert_eq!(
         sha256_of("kernel_expected", "key_person.json"),
-        "cbfef94ffa2dc445ad2fb060cd16b7fed88eeb5a2576925ce2e4bca3d9cb7448"
+        "15c4887b9b25c45bbc715ad78fc537e9fecf05a6c57c297db71d53aaed5184e3"
     );
     assert_eq!(
         sha256_of("kernel_cases", "kernel_voices_69bcd6a.json"),
@@ -471,7 +477,7 @@ async fn takes_somebody_in() {
     };
     let ask = propose_member(&w.ra.pen, &x.iss, &ask).expect("proposal");
     let ask = w.put(&world::sign(&w.ra, &ask).await, "a proposal").await;
-    let yes = accept_invitation(x, kind, &w.group, &ask.0, None, &voice, 2_100);
+    let yes = accept_invitation(x, kind, &w.group, &ask.0, None, &voice, &[], 2_100);
     let yes = world::sign(&w.x, &yes.expect("acceptance")).await;
     let yes = w.put(&yes, "an acceptance").await;
     let change = Change {

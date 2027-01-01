@@ -1854,6 +1854,18 @@ async fn run_kept(dsn: &str) {
         "a named subject withdraws a row off the kept list (rule 2)"
     );
     assert!(by_signer);
+    // And so they do where their key says of itself besides that it is a machine's: that takes
+    // nothing back of what they withdrew (CIRISConstitution#335).
+    for (seed, what) in [(0xE7, "agent"), (0xE8, "node")] {
+        let c = person(seed, dsn).await;
+        let word = person_typed(seed, "sqlite::memory:", what).await.record;
+        for st in [&c.record, &word] {
+            let kept = a.engine.put_edition2_statement(st, None).await;
+            kept.expect("the door keeps both records of the key");
+        }
+        let said = kept_case(&a, &c, "chat:*", "chat:message:v1", 7_200).await;
+        assert_eq!(said, (true, true), "{what}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

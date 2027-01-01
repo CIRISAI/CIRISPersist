@@ -39,7 +39,6 @@ fn cut() -> PersistCut<'static> {
         key_view: None,
         trust_root: None,
         links: None,
-        held_records: &[],
         rosters: Default::default(),
     }
 }

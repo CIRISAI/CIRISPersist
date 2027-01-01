@@ -1693,7 +1693,7 @@ where
         let v = v.or_else(|| named.contains(k).then(|| k.clone()));
         if let Some(p) = &v {
             if !keys.contains_key(p) {
-                let ks = crate::ask::seats::person_keys_in(dir, p, room.as_deref())
+                let ks = crate::ask::seats::persons_own_keys_in(dir, p, room.as_deref())
                     .await
                     .map_err(AudienceError::from)?;
                 keys.insert(p.clone(), ks);

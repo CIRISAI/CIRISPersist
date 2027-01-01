@@ -565,6 +565,7 @@ async fn family_body(
         &prop_row.0,
         None,
         &RoomVoice::Public,
+        &[],
         3100,
     )
     .expect("accept");

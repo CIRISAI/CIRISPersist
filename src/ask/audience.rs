@@ -1667,7 +1667,8 @@ pub(crate) struct InRoomBinding {
     pub(crate) row: RowId,
     /// The voice it speaks as.
     pub(crate) voice: Key,
-    /// The key of the owner's statement, if it has exactly one.
+    /// The key it is asked by first: the one of the owner's statement, if it has exactly one
+    /// ([`in_room_bindings`]), or the first key of the person ([`owners_bindings_in`]).
     pub(crate) key: Option<Key>,
 }
 

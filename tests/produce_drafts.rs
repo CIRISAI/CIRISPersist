@@ -391,6 +391,7 @@ async fn the_room_ceremony_drafts_have_the_shape_of_the_minted_rows_and_verify_p
         &proposal,
         None,
         &RoomVoice::Public,
+        &[],
         3000,
     )
     .expect("accept");
@@ -443,8 +444,8 @@ async fn the_room_ceremony_drafts_have_the_shape_of_the_minted_rows_and_verify_p
         &ResignRefs::PublicRoom {
             head: &founding_row,
             // a draft only: the voice head is any row id
-            voice: &founding_row,
-            voice_cites: &[],
+            voice: Some(&founding_row),
+            cites: &[],
             trusted_through: &[],
         },
         None,
@@ -731,6 +732,7 @@ async fn private_room_membership_rows_carry_the_voice() {
         &hash(0xD4),
         None,
         &RoomVoice::Private(&voice),
+        &[],
         3000,
     )
     .expect("accept");
@@ -1364,6 +1366,7 @@ async fn private_room_grant_and_resignation_name_the_voice_head() {
         &ResignRefs::PrivateRoom {
             head: &hash(0xF3),
             voice: &voice,
+            cites: &[],
             trusted_through: &[],
         },
         None,
@@ -1471,8 +1474,17 @@ async fn a_private_row_cannot_be_drafted_without_its_head_nor_a_public_row_with_
     for v in [RoomVoice::Public, RoomVoice::Private(&voice)] {
         let rm = counted_removal(&a.pen, &change(v), 1, &[], None).unwrap();
         let wd = counted_widening(&a.pen, &change(v), &hash(1), None, 1).unwrap();
-        let ac =
-            accept_invitation(&a.pen, GroupKind::Community, GROUP, &hash(2), None, &v, 1).unwrap();
+        let ac = accept_invitation(
+            &a.pen,
+            GroupKind::Community,
+            GROUP,
+            &hash(2),
+            None,
+            &v,
+            &[],
+            1,
+        )
+        .unwrap();
         // Both privacies read Valid at Verify (a counted row's single voice).
         let kd_a = keys_of(&[&a]);
         for (what, d) in [("removal", &rm), ("widening", &wd), ("acceptance", &ac)] {
@@ -1558,6 +1570,7 @@ async fn a_private_row_cannot_be_drafted_without_its_head_nor_a_public_row_with_
         &ResignRefs::PrivateRoom {
             head: &head,
             voice: &voice,
+            cites: &[],
             trusted_through: &[],
         },
         None,
@@ -3438,6 +3451,7 @@ async fn a_founder_only_family_seats_by_its_founder_on(dsn: &str) {
         &proposal,
         None,
         &RoomVoice::Public,
+        &[],
         3000,
     )
     .unwrap();

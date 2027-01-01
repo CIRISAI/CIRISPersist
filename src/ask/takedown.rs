@@ -1068,20 +1068,26 @@ where
     let Loaded::Row(r) = rows::load_row(dir, row).await.map_err(rows_err)? else {
         return Ok(None);
     };
-    if r.family != FILE_FAMILY {
-        return Ok(None);
-    }
-    let carries = r
-        .payload
-        .as_ref()
-        .and_then(|p| p.get_text("body"))
-        .and_then(|b| b.get_text("bytes"))
-        .is_some();
-    Ok(if carries {
+    Ok(if is_a_small_file(&r) {
         seats::file_digest_of(&r)
     } else {
         None
     })
+}
+
+/// Whether `r` is a file that carries its bytes in its row (CC 3.1.3.4).
+fn is_a_small_file(r: &crate::present::PRow) -> bool {
+    let body = r.payload.as_ref().and_then(|p| p.get_text("body"));
+    r.family == FILE_FAMILY && body.and_then(|b| b.get_text("bytes")).is_some()
+}
+
+/// v63.11.0 (CC 2.7.10, CC 6.1.5) — whether the row `r` goes whole when its author withdraws it, or
+/// with a takedown: a small file, and a row of a family that descends to `row`. Whoever did not
+/// hold it by then never does, and waits for good with what stands on it.
+pub(crate) fn goes_whole(r: &crate::present::PRow) -> bool {
+    use crate::present::k5::erasure::{descent_of, Descent};
+    let family = crate::present::audience::registry_pattern(&r.family);
+    is_a_small_file(r) || descent_of(&family) == Some(Descent::Row)
 }
 
 /// The notice that withholds the row `row` whole, or `None`: a steward

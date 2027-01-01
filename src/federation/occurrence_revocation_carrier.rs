@@ -274,20 +274,18 @@ where
         for row in rows.keys() {
             super::edition2::fold::reads(super::edition2::fold::Dep::Row(*row));
         }
-        // 63.3.0 (Kernel 0.8.1; CC 2.4.1.1, CC 2.6.1.7) — a key's type is
-        // what ANY held record of it says, in any arrival order: every
-        // founding record of the key, its first or a renewal, is the same
-        // genesis head, and none is picked.
+        // v63.11.0 (CIRISConstitution#335; Kernel 0.18.0) — a list whose first
+        // record is no word of a machine is a person's list and stays one,
+        // whatever its first key signs later. Of several founding records one
+        // that is none is enough, in any arrival order, and none is picked.
         if rows.is_empty() {
             return Err(super::edition2::fold::hold(
                 super::edition2::fold::reason::LINK_UNHELD,
                 Error::unknown_signer(identity, "occurrence_revocation_genesis_record"),
             ));
         }
-        return Ok(rows
-            .values()
-            .flatten()
-            .any(|t| t == identity_type::NODE || t == identity_type::AGENT));
+        let is_a_machines = |t: &String| t == identity_type::NODE || t == identity_type::AGENT;
+        return Ok(rows.values().all(|types| types.iter().any(is_a_machines)));
     }
     // An earlier-form identity (the JSON carrier, never inside a fold
     // attempt): its stored key row, declared as `key:<identity>`.
@@ -467,22 +465,17 @@ mod founding_record_type_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_key_is_a_nodes_where_any_founding_record_says_node() {
-        assert!(
-            Box::pin(type_of([&["user"], &["node"]])).await,
-            "user first, node second"
-        );
-        assert!(
-            Box::pin(type_of([&["node"], &["user"]])).await,
-            "node first, user second"
-        );
-        assert!(
-            Box::pin(type_of([&["agent"], &["user"]])).await,
-            "agent first"
-        );
-        assert!(
-            !Box::pin(type_of([&["user"], &["user"]])).await,
-            "two user records"
-        );
+    async fn a_list_is_a_persons_where_any_founding_record_is_no_word_of_a_machine() {
+        for (types, is_a_machines) in [
+            ([&["user"][..], &["node"]], false),
+            ([&["node"], &["user"]], false),
+            ([&["agent"], &["user"]], false),
+            ([&["user"], &["user"]], false),
+            ([&["node"], &["node"]], true),
+            ([&["agent"], &["node"]], true),
+        ] {
+            let said = Box::pin(type_of(types)).await;
+            assert_eq!(said, is_a_machines, "{types:?}");
+        }
     }
 }

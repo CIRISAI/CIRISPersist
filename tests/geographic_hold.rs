@@ -278,6 +278,7 @@ async fn scenario(
             &row_of(&prop),
             None,
             &RoomVoice::Public,
+            &[],
             at + 2000,
         )
         .unwrap(),

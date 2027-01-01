@@ -401,6 +401,9 @@ pub struct Founding<'a> {
     pub membership: Option<&'a str>,
     /// A private room's founding cites its rows under `refs.also.cites`
     /// (the vector `g/m1` of `seat.private.removed_room_key_not_reseated`).
+    /// In every room it cites the records of a listed key that is an agent's or a
+    /// node's ([`crate::ask::seats::a_machines_first_records`]): the key is one here
+    /// where the row names its word for it (CIRISConstitution#335).
     pub cites: &'a [Digest32],
     /// A private room's `refs.also.voice` (a set of exactly one): REQUIRED
     /// when `membership` is `Some("private")`, REFUSED otherwise.
@@ -646,10 +649,15 @@ pub fn found_room(pen: &Pen, founding: &Founding<'_>) -> Result<FoundedRoom, Err
 /// `kind` are the proposal's own. `role`, where the proposal offered one, is
 /// restated.
 ///
+/// `own_records`: what [`crate::ask::seats::own_first_records`] answers for the signer. The row
+/// cites them, and so the place that it is given is read as what they say (CIRISConstitution#335):
+/// an agent's key is on no list, so nothing else in the row's past says that it is an agent's.
+///
 /// SHAPE ORACLE: `acc.md/D` of `seat.duty.r5_resignation_ends_duty_seats`.
 ///
 /// # Errors
 /// `edition2_payload_invalid` when the row fails persist's own payload check.
+#[allow(clippy::too_many_arguments)]
 pub fn accept_invitation(
     pen: &Pen,
     kind: GroupKind,
@@ -657,9 +665,16 @@ pub fn accept_invitation(
     proposal: &Digest32,
     role: Option<&str>,
     voice: &RoomVoice<'_>,
+    own_records: &[Digest32],
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
     const DIM: &str = "membership:acceptance:v1";
+    // the one it names as its voice is in its past already
+    let own_records: Vec<Digest32> = own_records
+        .iter()
+        .filter(|r| Some(*r) != voice.head())
+        .copied()
+        .collect();
     let mut m = stage_members(kind, group, DIM, asserted_at_ms);
     m.push((t("author"), t(&pen.iss)));
     m.push((
@@ -667,6 +682,7 @@ pub fn accept_invitation(
         Refs {
             answers: Some(proposal),
             voice: voice.value(),
+            cites: &own_records,
             ..Refs::default()
         }
         .value(),
@@ -940,12 +956,11 @@ pub fn membership_keeps(pen: &Pen, k: &Keeps<'_>) -> Result<Draft, Error> {
 /// `sub` are `pen.iss`). Day-one rule: under the member's GENESIS key, so the
 /// caller passes the pen of the genesis key.
 ///
-/// INPUTS THE CALLER SUPPLIES. [`ResignRefs`]: in a public room `head`, the
-/// roster version the member acts from (`refs.head`; the rule crate's head
-/// for the room) and the head of the leaver's own device list
-/// (`refs.also.voice`); in a private room the same two, the voice head being
-/// the leaver's room voice. Both required in both. The caller says which;
-/// nothing is inferred. The stay being ended is not named by the row.
+/// INPUTS THE CALLER SUPPLIES. [`ResignRefs`]: `head`, the roster version the
+/// member acts from (`refs.head`; the rule crate's head for the room), and the
+/// leaver's voice head (`refs.also.voice`), required in a private room. The
+/// caller says which; nothing is inferred. The stay being ended is not named by
+/// the row.
 ///
 /// THE MEMBERS stated are those of `membership-resignation`
 /// (`family_payloads_v2.cddl`, pre14: `author`, `member`, `group_kind`,
@@ -978,16 +993,14 @@ pub fn resign(
         ResignRefs::PublicRoom {
             head,
             voice,
-            voice_cites,
+            cites,
             trusted_through,
         } => {
             check_trusted_through("resign", trusted_through)?;
             Refs {
                 head: Some(head),
-                voice: Some(VoiceRef {
-                    set: set_of(&[**voice]),
-                    cites: voice_cites.to_vec(),
-                }),
+                voice: voice.map(|v| VoiceRef::plain(set_of(&[*v]))),
+                cites,
                 trusted_through,
                 ..Refs::default()
             }
@@ -995,12 +1008,14 @@ pub fn resign(
         ResignRefs::PrivateRoom {
             head,
             voice,
+            cites,
             trusted_through,
         } => {
             check_trusted_through("resign", trusted_through)?;
             Refs {
                 head: Some(head),
                 voice: Some(VoiceRef::plain(set_of(&[**voice]))),
+                cites,
                 trusted_through,
                 ..Refs::default()
             }
@@ -1019,18 +1034,24 @@ pub fn resign(
 /// What a resignation names, by the kind of room (required, no default).
 #[derive(Clone, Copy, Debug)]
 pub enum ResignRefs<'a> {
-    /// A public room: `refs.head` the roster version the member acts from
-    /// (as the minted `wd/D`) and `refs.also.voice` the head of the signer's
-    /// own device list (a set of exactly one).
+    /// A public room: `refs.head`, the roster version the member acts from
+    /// (as the minted `wd/D`), and the head of the signer's own device list
+    /// where there is one that the others have.
     PublicRoom {
         /// The roster head (the rule crate's answer).
         head: &'a Digest32,
-        /// The head of the signer's own device list, `refs.also.voice`: always
-        /// written.
-        voice: &'a Digest32,
-        /// v63.1.0 — the answers through which that place landed
-        /// ([`SignerVoice::cites`]), written under `refs.also.cites`.
-        voice_cites: &'a [Digest32],
+        /// The head of the signer's own device list, `refs.also.voice`: what
+        /// [`crate::ask::seats::voice_to_name`] answers.
+        ///
+        /// v63.11.0 (CC 2.6.1.4, CC 4.5.4) — none for a key that is on no list,
+        /// an agent's, which could not leave such a room before. And none
+        /// where that row is placed at `self`, as a person's is from their
+        /// second device on: the other members are owed it (CC 3.3.6.4) and
+        /// get it afterwards, and until then a resignation that names it waits.
+        voice: Option<&'a Digest32>,
+        /// v63.11.0 — `refs.also.cites`: the leaver's open reports that are to
+        /// go on ([`crate::ask::moderation::reports_to_name`]).
+        cites: &'a [Digest32],
         /// `refs.trusted_through`: the leaver's newest rows held good, at
         /// most 64. Empty names none.
         trusted_through: &'a [Digest32],
@@ -1044,6 +1065,8 @@ pub enum ResignRefs<'a> {
         head: &'a Digest32,
         /// The leaver's voice-roster head.
         voice: &'a Digest32,
+        /// v63.11.0 — as in a public room.
+        cites: &'a [Digest32],
         /// `refs.trusted_through`: the leaver's newest rows held good, at
         /// most 64. Empty names none.
         trusted_through: &'a [Digest32],
