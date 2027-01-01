@@ -229,7 +229,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
     ]),
     ("it is the way to the store, or a help for tests", &[
         "content_master_kind_if_there", "keyed", "open", "open_in_memory", "open_whatever_is_beside", "open_with", "pause_after_tombstone_precheck", "seed_content_master",
-        "statements", "store",
+        "listing", "statements", "store",
     ]),
 ];
 
