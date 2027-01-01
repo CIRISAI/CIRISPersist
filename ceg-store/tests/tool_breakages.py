@@ -92,7 +92,9 @@ M = [
     # lost facts
     ("facts-lost is not told", [(VIEW, "self.has_said(FACTS_LOST)?", "false")], [CMD]),
     ("facts-indexed is not told", [(VIEW, "!self.has_said(FACTS_INDEXED)?", "true")], [CMD]),
-    ("an empty facts-lost says nothing", [(VIEW, "Ok(self.look.on_disk(file)?.is_some())", "Ok(self.look.on_disk(file)?.is_some_and(|f| f.metadata().is_ok_and(|m| m.len() > 0)))")], [CMD]),
+    ("an empty facts-lost says nothing", [(VIEW, "Ok(self.look.on_disk(name)?.is_some())", "Ok(self.look.on_disk(name)?.is_some_and(|f| f.metadata().is_ok_and(|m| m.len() > 0)))")], [CMD]),
+    ("only the first of a word's two files says it", [(VIEW, "Ok(there(word)? || there(&[word, \"-2\"].concat())?)", "there(word)")], [CMD]),
+    ("only the second does", [(VIEW, "Ok(there(word)? || there(&[word, \"-2\"].concat())?)", "there(&[word, \"-2\"].concat())")], [CMD]),
     ("an index that does not fit is not to be kept", [(VIEW, "} else if matches!(self.index, Found::OfAnotherLog) {", "} else if false {")], [CMD]),
     ("a name that was taken along is damage", [(CHECK, "(at.len == 0 || !files.contains(&at.segment))", "!files.contains(&at.segment)")], [CMD, INDEX]),
     ("a given up segment is damage", [(CHECK, "(at.len == 0 || !files.contains(&at.segment))", "at.len == 0")], [CMD, INDEX]),

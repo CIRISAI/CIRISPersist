@@ -167,7 +167,7 @@ type LogFiles<F> = mistakes::MistakenFiles<F>;
 /// What only a store writes that was used: that something was lost, or that names of facts are on their way. A first open that
 /// was cut short leaves none of these. It may leave the index and the notes of how far the logs go, so those say nothing by being
 /// there, only by what is in them; so does the word of a close (`distrust`). An empty one says nothing either: a file that was deleted may come back so.
-pub(crate) const NOTES: &[&str] = &[lost::LOST, lost::INDEXED, lost::STATEMENTS];
+pub(crate) const NOTES: [lost::Word; 3] = [lost::LOST, lost::INDEXED, lost::STATEMENTS];
 /// The index's file, as the design names it.
 const INDEX: &str = "index";
 /// Where the store ended when it was closed, on a disk that does not keep syncs.
@@ -439,7 +439,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         settings: Settings,
         evidence: &mut Found,
     ) -> Result<(Self, Opening)> {
-        let mended = distrust(&*files, &log_files, settings.log, evidence)?;
+        distrust(&*files, &log_files, settings.log, evidence)?;
         let (had, free) = (room_for(&*files, 0), files.free_space().ok().flatten());
         // the log takes this first
         let kept = log::RESERVE_WHOLE.saturating_sub(size(&*files, "reserve"));
@@ -499,14 +499,6 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         // where the index is gone, what the one before it knew
         let knew = covered.or(evidence.asked);
         let mut news = lost::news(&log, (a, b), knew, !fits)?;
-        // the index was not looked at, so nobody has the names of what was lost then
-        for d in evidence.losses().filter(|d| mended && d.fact.is_none()) {
-            if lost::is_of_facts(d) {
-                news.lost.push(lost::mark(d));
-            } else if lost::hides_statements(d) {
-                news.statements.push(lost::mark(d));
-            }
-        }
         // before the index can go past it, or is deleted
         evidence.add(&news.damage);
         // also what an open before this one found, and mended
@@ -540,9 +532,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
                         return Err(Error::Full);
                     }
                     waits = true;
-                    // the walk may have gone past some of it
-                    let damage = log.look_through(from, &lost::NoRule, &mut |_| Ok(()))?;
-                    Some(Walked { damage, since: 0, something: false, loose: vec![], given: 0 })
+                    // what the walk may have gone past is in the evidence
+                    Some(Walked { damage: vec![], since: 0, something: false, loose: vec![], given: 0 })
                 }
                 // one that cannot be brought up to date is made again: it is only a cache
                 Err(e) => {
@@ -640,9 +631,13 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// every open tells of [`log::Harm::BegunAnew`]. The store
     /// itself never calls this. After an error or a power cut some may be left: the next open names them.
     pub fn remove_aside(&self, log: Which) -> Result<()> {
-        let mut w = self.writer()?;
-        let removed = w.log.remove_aside(log);
-        self.done(&w, removed)
+        self.changing(|w| {
+            let removed = w.log.remove_aside(log);
+            self.done(w, removed)?;
+            // whoever judges a loss has heard of it: what the open found goes with the next step, as with a change
+            w.told = w.told.map(|_| Default::default());
+            Ok(())
+        })
     }
 
     /// This is news and nothing depends on it, so an error here does not keep the store from being opened.
@@ -936,7 +931,7 @@ fn open_log<F: Files>(
         log::with_room(&**files, &mut || evidence.write(&**files))?;
         for d in damage.iter().filter(|d| d.kind != log::Harm::Cut && lost::is_of_facts(d)) {
             let what = lost::what_to_say(d);
-            let mark = match known.iter().any(|k| found::same(k, d)) {
+            let mark = match known.contains(d) {
                 true => lost::mark(d),
                 false => lost::new_mark(&**files, what, d)?,
             };
@@ -990,7 +985,7 @@ fn more_than(free: Option<u64>, least: u64) -> u64 {
 /// kept, delete an index the store was not closed with, before anybody reads it.
 ///
 /// For that the log is opened once before it is opened for good. What it finds damaged and mends then is not
-/// found again, so it is in the evidence. True: it looked, or the index went unread.
+/// found again, so it is in the evidence.
 ///
 /// The word and the index are two that know how far the log went. An error leaves both as they are, for nobody has written down then what they say.
 fn distrust<F: Files>(
@@ -998,7 +993,7 @@ fn distrust<F: Files>(
     log_files: &Arc<LogFiles<F>>,
     settings: log::Settings,
     evidence: &mut Found,
-) -> Result<bool> {
+) -> Result<()> {
     let closed = read_closed(files)?;
     // the system's files know what a sync promises only once a file that is there was opened
     let is_there = files.open(INDEX, false)?.is_some();
@@ -1015,8 +1010,7 @@ fn distrust<F: Files>(
         files.delete(INDEX)?;
     }
     // The word counts once. It goes when what it alone could say is written down, and before anybody touches the index
-    lost::take_away(files, CLOSED)?;
-    Ok(closed.is_some() || !trusted)
+    lost::take_away(files, CLOSED)
 }
 
 fn write_closed<F: Files>(files: &F, covers: (Position, Position)) -> Result<()> {

@@ -26,7 +26,7 @@ use std::{
     sync::Arc,
 };
 
-/// The files in which a store writes down for ever that its log of facts lost records: their keys are not known...
+/// The words that a store writes down for ever, each in a file of this name and in a second one ([`View::has_said`]): its log of facts lost records whose keys are not known...
 pub const FACTS_LOST: &str = "facts-lost";
 /// ... or the index still names them, and the log has no trace of them.
 pub const FACTS_INDEXED: &str = "facts-indexed";
@@ -546,9 +546,10 @@ impl View {
         files.iter().map(|(hash, _)| is_named(hash)).collect()
     }
 
-    /// Whether the store has written one of these three files. Only that it is there counts.
-    pub fn has_said(&self, file: &str) -> Result<bool> {
-        Ok(self.look.on_disk(file)?.is_some())
+    /// Whether the store has written one of these three words. Only that one of its two files is there counts.
+    pub fn has_said(&self, word: &str) -> Result<bool> {
+        let there = |name: &str| -> Result<bool> { Ok(self.look.on_disk(name)?.is_some()) };
+        Ok(there(word)? || there(&[word, "-2"].concat())?)
     }
 
     /// Whether the store has written down that facts were lost: what is not there may have been. `None`: it

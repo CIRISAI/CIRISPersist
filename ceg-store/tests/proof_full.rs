@@ -906,7 +906,6 @@ const UNTRUSTED: &str = "an undisturbed open cut off a statement of which only a
 const LISTS: &str = "a list, and no value";
 const TRUE_OF_THE_BYTES: &str = "more damage or more bytes cut, and the bytes say that it is so";
 const OLDER: &str = "an index is called an older one that is none";
-const END_TWICE: &str = "one lost end, marked again where its header was made whole";
 const WORD_TOO: &str = "a damaged last word that both opens tell, and the later one alone marks";
 
 /// What is told otherwise than at once and is known, each kind as narrow as its case; [`Told::silent`] asks besides that nothing is lost by it. `cut`: the
@@ -952,21 +951,6 @@ fn known(
         && more.iter().all(|m| m.0 == "facts-lost" && (m.1 == 1 || m.1 >> 60 == 7))
     {
         return Some(ALARM);
-    }
-    // The last segment of the facts has lost its end and a part of its header. The stopped open marked that, wrote the header whole and was stopped; the
-    // next one finds the end of what is there behind the header, and marks the same loss there. A count may say more than there is, never less.
-    if let (["more losses counted"], [("facts-lost", again)]) = (other, &more[..]) {
-        let of = format!("own-{:08}", again >> 32 & 0xFFF_FFFF);
-        let short = scene.disk.0.get(&of).map_or(0, |b| b.len() as u64);
-        let is_that_end = |m: &(&str, u64)| m.0 == "facts-lost" && m.1 == (again >> 32) << 32 | short;
-        if (new.len(), missing.len(), less.len()) == (0, 0, 0)
-            && (again >> 60, *again as u32) == (2, 1024)
-            && short < 1024
-            && once.1.iter().any(is_that_end)
-            && left.0.get(&of).is_some_and(|b| b.len() == 1024)
-        {
-            return Some(END_TWICE);
-        }
     }
     // The word of how far the facts went is damaged and both tell it; of the marks of a loss the later open writes one for it too.
     if let (["more losses counted"], [("facts-lost", word)]) = (other, &more[..]) {

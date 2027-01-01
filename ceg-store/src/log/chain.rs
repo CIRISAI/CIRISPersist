@@ -15,7 +15,7 @@ use crate::{
 use std::sync::Arc;
 
 /// Where the first record of a segment begins.
-pub(super) const HEADER: u32 = 1024;
+pub(crate) const HEADER: u32 = 1024;
 const COPY: usize = 512;
 const HEADER_LEN: usize = 48;
 /// The last byte is the format's number: see "A newer program" in the log's own words.

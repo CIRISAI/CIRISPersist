@@ -1475,7 +1475,7 @@ fn the_store_has_said_that_facts_were_lost() {
     assert!(check.out.contains("  1 facts are lost in the log, and only this index"), "{check:?}");
     // if the store has not said it, nobody knows why the index has it, and it is told as before
     let mut files = indexed.files();
-    files.remove("facts-indexed");
+    assert!(files.remove("facts-indexed").is_some() && files.remove("facts-indexed-2").is_some());
     let check = Folder::of(&files).run("check", &[]);
     assert!(check.code == 1 && check.out.contains("DAMAGED index: own facts: a fact in space 3 at"), "{check:?}");
 
@@ -1507,7 +1507,13 @@ fn the_store_has_said_that_facts_were_lost() {
     // the store opens without that index: now it says it itself, whatever is in the file
     let lost = close(&without, open(&without));
     assert_eq!(names(&lost), [true, true]);
+    for gone in ["facts-lost", "facts-lost-2"] {
+        let mut files = lost.files();
+        assert!(files.remove(gone).is_some());
+        says(&Folder::of(&files), "facts were lost: what is not there may have been");
+    }
     lost.write("facts-lost", b"");
+    lost.write("facts-lost-2", b"");
     says(&lost, "facts were lost: what is not there may have been");
     let check = lost.run("check", &[]);
     assert!(check.code == 0 && check.out.ends_with(last), "{check:?}");

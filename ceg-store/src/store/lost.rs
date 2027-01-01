@@ -4,7 +4,7 @@
 //! made again nobody knows the key, and an open tells of such damage only while the index has not gone past it: the next
 //! one reads on behind it. The log also mends its notes, and a tidying that gives up what is damaged leaves no
 //! trace. So an index that is made again takes the names along from the old one ([`names`]), and it is written down
-//! before any of that, in one of two files that the store never removes:
+//! before any of that, as one of two words that the store never takes back ([`Word`]):
 //!
 //! - `facts-lost`: the keys are not known;
 //! - `facts-indexed`: the index names them and the log has no trace of them any more. If the index goes, they are lost.
@@ -15,27 +15,30 @@
 use crate::{
     files::{File, Files},
     index::{Fact, Index, Walk},
-    log::{Damage, Harm, Log, Which, LOOSE},
+    log::{Damage, Harm, Log, Which, HEADER, LOOSE},
     types::{At, Position, Reading, Rule, Space},
     Error, Result,
 };
 use std::{collections::HashSet, hash::BuildHasher};
 
-/// That one of them is there says it, whatever is in it: a wrong bit takes nothing away.
-pub(super) const LOST: &str = "facts-lost";
-pub(super) const INDEXED: &str = "facts-indexed";
+/// That something is lost for good, in two files: one that goes, or of which a cut leaves a part, takes nothing along. That one of them is there says it, whatever
+/// is in it, so a wrong bit takes nothing away either. The marks in both count, and each open writes again what one of the two lacks.
+pub(super) type Word = [&'static str; 2];
+pub(super) const LOST: Word = ["facts-lost", "facts-lost-2"];
+pub(super) const INDEXED: Word = ["facts-indexed", "facts-indexed-2"];
 /// The same of the statements: some are lost, and nobody knows which.
-pub(super) const STATEMENTS: &str = "statements-lost";
+pub(super) const STATEMENTS: Word = ["statements-lost", "statements-lost-2"];
 
-pub(super) fn is_said<F: Files>(files: &F, what: &str) -> Result<bool> {
-    Ok(files.open(what, false)?.is_some())
+pub(super) fn is_said<F: Files>(files: &F, what: Word) -> Result<bool> {
+    let [one, two] = what;
+    Ok(files.open(one, false)?.is_some() || files.open(two, false)?.is_some())
 }
 
 /// So a file of these begins. After it come the marks of what was lost, 8 bytes each.
 const BEGIN: &[u8; 24] = b"records are lost; where:";
 
-/// The marks in it, each once. A file without any says one thing: it is of an older version, or the power went when it was begun.
-pub(super) fn marks<F: Files>(files: &F, what: &str) -> Result<Vec<u64>> {
+/// The marks in either of the two, each once. A word without any says one thing: it is of an older version, or the power went when it was begun.
+pub(super) fn marks<F: Files>(files: &F, what: Word) -> Result<Vec<u64>> {
     let marks = placed(files, what)?;
     Ok(if marks.is_empty() && is_said(files, what)? { vec![NO_PLACE] } else { marks })
 }
@@ -43,9 +46,28 @@ pub(super) fn marks<F: Files>(files: &F, what: &str) -> Result<Vec<u64>> {
 /// The mark of a loss of which nobody knows the place.
 pub(super) const NO_PLACE: u64 = 1;
 
-/// The marks that are written there. Zeros are none: a write whose length arrived and whose bytes did not.
-fn placed<F: Files>(files: &F, what: &str) -> Result<Vec<u64>> {
-    let Some(f) = files.open(what, false)? else { return Ok(vec![]) };
+/// The marks that are written there.
+fn placed<F: Files>(files: &F, what: Word) -> Result<Vec<u64>> {
+    let mut all = vec![];
+    for name in what {
+        if let Some(f) = files.open(name, false)? {
+            add(&mut all, &placed_in(&f)?);
+        }
+    }
+    Ok(all)
+}
+
+/// These too, each once, as long as there is room for them in a file.
+fn add(to: &mut Vec<u64>, more: &[u64]) {
+    for mark in more {
+        if !to.contains(mark) && (to.len() + 1) * 8 + BEGIN.len() <= MOST {
+            to.push(*mark);
+        }
+    }
+}
+
+/// Zeros are none: a write whose length arrived and whose bytes did not.
+fn placed_in<F: File>(f: &F) -> Result<Vec<u64>> {
     let mut b = vec![0; usize::try_from(f.size()?).unwrap_or(0).min(MOST)];
     let n = f.read_at(&mut b, 0)?;
     let all = b.get(BEGIN.len()..n).unwrap_or_default().chunks_exact(8);
@@ -55,28 +77,38 @@ fn placed<F: Files>(files: &F, what: &str) -> Result<Vec<u64>> {
 /// As long as such a file gets: with 131,069 marks. A loss after that has none, and [`Counts`] stays as it is.
 const MOST: usize = 1 << 20;
 
-/// Write down that these are lost. One that is there already is not written again, so that the same loss found again is no new
-/// one. `Error::Full`: there is no room for it. It can be done again then, and what is there of it says no more than that something is lost.
-pub(super) fn say<F: Files>(files: &F, what: &str, lost: &[u64]) -> Result<()> {
-    let mut all = placed(files, what)?;
-    let before = all.len();
-    for mark in lost {
-        if !all.contains(mark) && (all.len() + 1) * 8 + BEGIN.len() <= MOST {
-            all.push(*mark);
-        }
-    }
-    if all.len() == before {
+/// Write down that these are lost, in both files. One that is there already is not written again, so that the same loss found again is no new
+/// one. What one of the two lacks it gets, also if nothing is new. For now one is enough: the other waits for room, and the next open comes by here again.
+///
+/// `Error::Full`: there is no room for either. It can be done again then, and what is there of it says no more than that something is lost.
+pub(super) fn say<F: Files>(files: &F, what: Word, lost: &[u64]) -> Result<()> {
+    if lost.is_empty() && !is_said(files, what)? {
         return Ok(());
     }
-    let Some(f) = files.open(what, true)? else { return Err(Error::Invalid("a file layer that makes no file")) };
+    let mut all = placed(files, what)?;
+    add(&mut all, lost);
     // the old ones again at their places: what a cut leaves of this is no less than there was
     let bytes: Vec<u8> = BEGIN.iter().copied().chain(all.iter().flat_map(|m| m.to_le_bytes())).collect();
-    f.write_at(&bytes, 0)?;
+    let mut said = Err(Error::Full);
+    for name in what {
+        let has = files.open(name, false)?.map(|f| placed_in(&f)).transpose()?;
+        // the first is safe before the second is touched
+        match if has.is_some_and(|m| m.len() == all.len()) { Ok(()) } else { write(files, name, &bytes) } {
+            Err(Error::Full) => {}
+            done => said = Ok(done?),
+        }
+    }
+    said
+}
+
+fn write<F: Files>(files: &F, name: &str, bytes: &[u8]) -> Result<()> {
+    let Some(f) = files.open(name, true)? else { return Err(Error::Invalid("a file layer that makes no file")) };
+    f.write_at(bytes, 0)?;
     f.sync()
 }
 
 /// The mark of a loss that is new. A note is written anew, so one that is lost was not lost before, and counts again.
-pub(super) fn new_mark<F: Files>(files: &F, what: &str, d: &Damage) -> Result<u64> {
+pub(super) fn new_mark<F: Files>(files: &F, what: Word, d: &Damage) -> Result<u64> {
     let (mut mark, all) = (mark(d), marks(files, what)?);
     while mark >> 60 == 7 && all.contains(&mark) {
         mark += 1;
@@ -101,6 +133,8 @@ pub(super) fn mark_of(kind: Harm, file: &str, at: u64) -> u64 {
     };
     // the notes, of which there are few
     let segment = segment_of(file).unwrap_or(file.len() as u32);
+    // An end that is lost up into the header: an open writes that whole again first, and may be stopped in it. Behind it all is gone in each case, so it is one loss.
+    let at = if kind == 2 { at.max(HEADER.into()) } else { at };
     kind << 60 | u64::from(segment) << 32 | at & 0xffff_ffff
 }
 
@@ -162,9 +196,9 @@ impl Rule for NoRule {
     }
 }
 
-/// Which of the two files is for damage in the facts that the log is about to write over. Where the facts begin is before
+/// Which of the two words is for damage in the facts that the log is about to write over. Where the facts begin is before
 /// all that an index covers, so one that is kept has the keys.
-pub(super) fn what_to_say(d: &Damage) -> &'static str {
+pub(super) fn what_to_say(d: &Damage) -> Word {
     match &d.file[..] {
         "own-first" => INDEXED,
         _ => LOST,

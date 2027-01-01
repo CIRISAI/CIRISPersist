@@ -305,7 +305,7 @@ use crate::{
     types::{At, Entry, Id, Number, Position, Put, Rule, Space},
     Error, Result,
 };
-pub(crate) use chain::refuse_newer;
+pub(crate) use chain::{refuse_newer, HEADER};
 use chain::{Chain, Found, Kind, New, Place};
 pub use pieces::PieceWriter;
 pub use reader::Reader;
@@ -576,7 +576,7 @@ fn is_unused<F: Files>(files: &F, statements: &Place) -> Result<bool> {
     // the note of the statements' newest segment says it too, where that log is gone
     used = used || !statements.is_there && chain::is_said(files, statements.newest);
     let notes = [chain::first_note(Kind::Own), chain::first_note(Kind::Statements), tidy::NOTE];
-    for note in notes.iter().chain(crate::store::NOTES) {
+    for note in notes.iter().chain(crate::store::NOTES.as_flattened()) {
         used = used || files.open(note, false)?.map_or(Ok(0), |f| f.size())? > 0;
     }
     // With all of those lost the folder still shows later segments. The first of each log says nothing: a first open that was
