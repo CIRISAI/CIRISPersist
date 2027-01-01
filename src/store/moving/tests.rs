@@ -23,17 +23,20 @@ fn parts() -> impl Iterator<Item = &'static Table> {
     moved::TABLES.into_iter().flatten()
 }
 
-/// The tables of the graph are only in a build that has it.
-fn is_the_graphs(table: &str) -> bool {
-    table.starts_with("cirisgraph_")
+/// Some tables have a part only in a build that has what reads them: the graph, and a host's sign-in.
+fn is_built(table: &str) -> bool {
+    match table {
+        "cirislens_wa_cert" => cfg!(feature = "cirislens_wa_cert"),
+        "cirislens_revoked_service_tokens" => cfg!(feature = "cirislens_service_token_revocation"),
+        _ => cfg!(feature = "cirisgraph") || !table.starts_with("cirisgraph_"),
+    }
 }
 
 /// The records of a host whose place in the new store is still being written. A store with a row in one of them is not moved (`Stop::NotBuilt`).
-const TO_COME: [&str; 18] = [
+const TO_COME: [&str; 16] = [
     "accord_public_keys",
     "cirislens_audit_log",
     "cirislens_deferral_reports",
-    "cirislens_revoked_service_tokens",
     "cirislens_secrets_access_log",
     "cirislens_secrets_filter_config",
     "cirislens_secrets_master_key_meta",
@@ -42,7 +45,6 @@ const TO_COME: [&str; 18] = [
     "cirislens_tasks",
     "cirislens_thoughts",
     "cirislens_tickets",
-    "cirislens_wa_cert",
     "merkle_leaves",
     "merkle_sth_log",
     "trace_events",
@@ -54,9 +56,7 @@ const TO_COME: [&str; 18] = [
 fn every_table_of_facts_has_its_part_and_no_other_table_has_one() {
     let of_facts: BTreeSet<&str> = TABLES
         .into_iter()
-        .filter(|(name, class)| {
-            *class == Class::Facts && (cfg!(feature = "cirisgraph") || !is_the_graphs(name))
-        })
+        .filter(|(name, class)| *class == Class::Facts && is_built(name))
         .filter(|(name, _)| !TO_COME.contains(name))
         .map(|(name, _)| name)
         .collect();

@@ -26,19 +26,19 @@ use crate::wa_cert::{Error, WaCert, WaCertService, WaRole};
 /// are kept as their text, as SQLite keeps them, so each comes back as it went in (`null` too) and at any depth that
 /// SQLite reads.
 #[derive(Serialize, Deserialize)]
-struct Kept {
-    seq: u64,
+pub(super) struct Kept {
+    pub(super) seq: u64,
     /// The certificate with its four JSON values taken out.
-    cert: WaCert,
-    texts: Texts,
+    pub(super) cert: WaCert,
+    pub(super) texts: Texts,
 }
 
 #[derive(Serialize, Deserialize)]
-struct Texts {
-    oauth_links: Option<String>,
-    scopes: String,
-    custom_permissions: Option<String>,
-    adapter_metadata: Option<String>,
+pub(super) struct Texts {
+    pub(super) oauth_links: Option<String>,
+    pub(super) scopes: String,
+    pub(super) custom_permissions: Option<String>,
+    pub(super) adapter_metadata: Option<String>,
 }
 
 impl Kept {
@@ -70,7 +70,7 @@ impl Kept {
     }
 
     /// The whole certificate; none where a text is not JSON that can be read.
-    fn open(&self) -> Option<WaCert> {
+    pub(super) fn open(&self) -> Option<WaCert> {
         let parse = |t: &str| serde_json::from_str::<Value>(t).ok();
         let opt = |t: &Option<String>| match t {
             Some(t) => parse(t).map(Some),
@@ -105,7 +105,7 @@ fn validate(c: &WaCert) -> Result<(), Error> {
 }
 
 /// An instant as SQLite keeps it: in microseconds, cut.
-fn micros(at: DateTime<Utc>) -> DateTime<Utc> {
+pub(super) fn micros(at: DateTime<Utc>) -> DateTime<Utc> {
     at.trunc_subsecs(6)
 }
 
