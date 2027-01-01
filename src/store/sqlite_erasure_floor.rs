@@ -293,15 +293,7 @@ fn size_read_due(tick: &AtomicU64) -> bool {
         .is_multiple_of(WAL_CHECK_EVERY)
 }
 
-/// The path of the main database file, or `None` for an in-memory or
-/// temporary database.
-pub(crate) fn main_file(conn: &Connection) -> Option<std::path::PathBuf> {
-    let p = conn.path()?;
-    if p.is_empty() || p == ":memory:" || p.starts_with("file::memory:") {
-        return None;
-    }
-    Some(std::path::PathBuf::from(p))
-}
+pub(crate) use crate::store::old_sqlite::main_file;
 
 pub(crate) fn sibling(path: &std::path::Path, suffix: &str) -> std::path::PathBuf {
     let mut s = path.as_os_str().to_owned();

@@ -428,31 +428,7 @@ impl Drop for ReadGuard<'_> {
 
 // ── the write transaction ─────────────────────────────────────────────────
 
-/// CIRISPersist#1238 — **the one way a SQLite write transaction begins:
-/// `BEGIN IMMEDIATE`.**
-///
-/// rusqlite's `Connection::transaction()` is `BEGIN DEFERRED`: the
-/// transaction takes no lock until its first statement, and a read-then-write
-/// body (`store_planned_key_record` reads `sqlite_next_key_serve_position`,
-/// then INSERTs) holds a SHARED read snapshot when it reaches the write.
-/// SQLite does not run the busy handler for that read-to-write upgrade (a
-/// waiting reader could deadlock the writer it waits on), so when another
-/// PROCESS on the same file holds the write lock the upgrade fails
-/// `SQLITE_BUSY` at once and `busy_timeout = 30000` never applies. Edge saw
-/// every multi-process writer on one file fail in 1–3 ms.
-///
-/// `BEGIN IMMEDIATE` takes the write lock at `BEGIN`, before any read, and a
-/// `BEGIN` that finds the lock held DOES run the busy handler: the second
-/// writer waits up to the busy timeout instead of failing.
-///
-/// Read-only transactions stay deferred (`unchecked_transaction` on the read
-/// door, where the connection is `SQLITE_OPEN_READ_ONLY`). The from-disk gate
-/// `every_sqlite_write_transaction_is_immediate_1238` refuses a bare
-/// `.transaction()` anywhere a rusqlite connection is in scope, and names
-/// each deferred read-only site with its reason.
-pub fn write_tx(conn: &mut Connection) -> rusqlite::Result<rusqlite::Transaction<'_>> {
-    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-}
+pub use crate::store::old_sqlite::write_tx;
 
 // ── the classification table and its gate ─────────────────────────────────
 
