@@ -1892,6 +1892,13 @@ async fn a_mark_that_is_not_written_leaves_the_old_store() {
     assert_eq!(moves(&path).expect("moved"), moved(&path));
 }
 
+/// A file as SQLite's own addresses name it, on Windows too.
+fn as_address(path: &Path) -> String {
+    let path = path.display().to_string().replace('\\', "/");
+    let root = if path.starts_with('/') { "" } else { "/" };
+    format!("file://{root}{path}?cache=private")
+}
+
 /// By whichever door the old store is opened again, a copy that was left unfinished goes first: what is erased from now on must not stay in it.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_door_of_the_old_store_wipes_a_copy() {
@@ -1899,7 +1906,7 @@ async fn every_door_of_the_old_store_wipes_a_copy() {
     use ciris_persist::outbound::sqlite_open::EdgeOutboundQueueSqlite;
     let home = tempfile::tempdir().expect("tempdir");
     let path = old_store_of(home.path(), FEW_ROWS).await;
-    let address = format!("file://{}?cache=private", path.display());
+    let address = as_address(&path);
     for door in ["directory", "queue", "backend", "address", "alone"] {
         let stopped = move_store(&path, &How::default(), &mut |_| ControlFlow::Break(()));
         assert!(
