@@ -517,6 +517,23 @@ async fn update_status(svc: &impl TicketService) {
     }
 }
 
+/// Tickets with one time come in the order of their ids, the last first.
+async fn a_tie_is_by_id(svc: &impl TicketService) {
+    for id in ["k", "c", "h", "a", "f", "m", "d", "b", "z", "q"] {
+        let mut t = ticket(id, TicketStatus::Pending);
+        t.deadline = Some(at(5));
+        svc.upsert_ticket(t).await.unwrap();
+    }
+    let want = ["z", "q", "m", "k", "h", "f", "d", "c", "b", "a"];
+    assert_eq!(ids(svc, all()).await, want);
+    let mut due = all();
+    due.deadline_before = Some(at(5));
+    assert_eq!(ids(svc, due).await, want);
+    let mut f = all();
+    f.email = Some("a@example.org".into());
+    assert_eq!(ids(svc, f).await, want);
+}
+
 /// Each scene on both.
 macro_rules! scenes {
     ($($name:ident),* $(,)?) => {$(
@@ -538,6 +555,7 @@ scenes!(
     filters_and_cursor,
     assign,
     update_status,
+    a_tie_is_by_id,
 );
 
 /// What needs both: the new store is there.

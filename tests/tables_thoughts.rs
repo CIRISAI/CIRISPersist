@@ -884,9 +884,17 @@ mod on_both {
             if let Step::Upsert(t) = &mut what {
                 let parents = ids_and_parents(&sql_thoughts).await;
                 if let Some(p) = &t.parent_thought_id {
-                    if makes_a_ring(&parents, &t.thought_id, p) {
+                    // a thought that is its own parent is allowed, and is deleted alone
+                    if *p != t.thought_id && makes_a_ring(&parents, &t.thought_id, p) {
                         t.parent_thought_id = None;
                     }
+                }
+            }
+            if let Step::Descendants(_) = &what {
+                // SQLite's walk never ends under a thought that is its own parent
+                let parents = ids_and_parents(&sql_thoughts).await;
+                if parents.iter().any(|(k, v)| k == v) {
+                    what = Step::Get(an_id(&mut c));
                 }
             }
             let (one, other) = (
@@ -929,6 +937,7 @@ mod on_both {
             "{made:?}"
         );
         assert!(made.keys().any(|k| k == "descendants true"), "{made:?}");
+        assert!(made.keys().any(|k| k == "delete true"), "{made:?}");
     }
 
     async fn ids_and_parents(
