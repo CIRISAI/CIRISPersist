@@ -733,6 +733,196 @@ mod plain {
         }
     }
 
+    fn trace_row(
+        trace: &str,
+        agent: &str,
+        scope: &str,
+        target: Option<&str>,
+        minute: i64,
+    ) -> ciris_persist::store::types::TraceEventRow {
+        use ciris_persist::schema::{ReasoningEventType, TraceLevel};
+        use ciris_persist::store::VerificationSource;
+        ciris_persist::store::types::TraceEventRow {
+            trace_id: trace.to_owned(),
+            thought_id: format!("th-{trace}"),
+            task_id: None,
+            step_point: None,
+            event_type: ReasoningEventType::ActionResult,
+            attempt_index: 0,
+            ts: "2026-04-30T00:00:00Z".parse::<DateTime<Utc>>().unwrap()
+                + chrono::Duration::minutes(minute),
+            agent_name: None,
+            agent_id_hash: agent.to_owned(),
+            cognitive_state: None,
+            trace_level: TraceLevel::Generic,
+            payload: serde_json::Map::new(),
+            cost_llm_calls: None,
+            cost_tokens: None,
+            cost_usd: None,
+            signature: "c2ln".to_owned(),
+            signing_key_id: "k1".to_owned(),
+            signature_verified: true,
+            verification_source: VerificationSource::Persist,
+            schema_version: "2.7.0".to_owned(),
+            pii_scrubbed: false,
+            agent_role: None,
+            agent_template: None,
+            deployment_domain: None,
+            deployment_type: None,
+            deployment_region: None,
+            deployment_trust_mode: None,
+            original_content_hash: None,
+            scrub_key_id: None,
+            scrub_timestamp: None,
+            admitted_at: None,
+            scrub_ner_ran: None,
+            scrub_applied_trace_level: None,
+            scrub_model_digest: None,
+            cohort_scope: scope.to_owned(),
+            cohort_target_id: target.map(str::to_owned),
+            signature_ml_dsa_65: None,
+            pubkey_ml_dsa_65: None,
+            pqc_key_id: None,
+        }
+    }
+
+    /// Ten traces of two agents and two scopes, and the reads that must keep what they are asked: the scope, the filter,
+    /// the cursor and the limit. A store that keeps no trace rows takes none at the put, and the test ends there.
+    pub(super) async fn the_trace_reads_keep_scope_filter_cursor_and_limit(p: &Place) {
+        use ciris_persist::store::Backend as _;
+        let e = p.open().await;
+        let mut rows = vec![];
+        for n in 1..=5 {
+            rows.push(trace_row(
+                &format!("a-{n}"),
+                "agent-a",
+                "federation",
+                None,
+                n,
+            ));
+        }
+        for n in 1..=3 {
+            rows.push(trace_row(
+                &format!("b-{n}"),
+                "agent-b",
+                "federation",
+                None,
+                10 + n,
+            ));
+        }
+        for n in 1..=2 {
+            rows.push(trace_row(
+                &format!("s-{n}"),
+                "agent-a",
+                "self",
+                Some("owner-key"),
+                20 + n,
+            ));
+        }
+        let put = match e.backend() {
+            BackendDispatch::Sqlite(b) => b.insert_trace_events_batch(&rows).await,
+            #[cfg(feature = "ceg")]
+            BackendDispatch::Ceg(b) => b.insert_trace_events_batch(&rows).await,
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => b.insert_trace_events_batch(&rows).await,
+        };
+        if p.is_new_store() {
+            // the new store keeps no trace rows yet: a put takes none. When it does, this test is the one to widen.
+            assert_eq!(put.expect("a put").inserted, 0);
+            return;
+        }
+        assert_eq!(put.expect("put").inserted, 10);
+
+        let key = "owner-key".to_owned();
+        let owner = CallerScope::Authenticated {
+            admission: ciris_persist::scope::build_caller_admission(&e, &key)
+                .await
+                .expect("admission"),
+        };
+        let by_agent = |a: &str| TraceFilter {
+            agent_id_hash: Some(a.to_owned()),
+            ..TraceFilter::default()
+        };
+        let count = |f: TraceFilter, s: CallerScope| {
+            let e = &e;
+            async move { e.count_traces(f, s).await.expect("count") }
+        };
+        // the scope: a stranger sees the commons only, the owner sees its own as well
+        assert_eq!(
+            count(TraceFilter::default(), CallerScope::Unauthenticated).await,
+            8
+        );
+        assert_eq!(count(TraceFilter::default(), owner.clone()).await, 10);
+        // the filter
+        assert_eq!(
+            count(by_agent("agent-a"), CallerScope::Unauthenticated).await,
+            5
+        );
+        assert_eq!(
+            count(by_agent("agent-b"), CallerScope::Unauthenticated).await,
+            3
+        );
+        assert_eq!(count(by_agent("agent-a"), owner.clone()).await, 7);
+        // one trace, by its id, through the scope
+        let one = |id: &'static str, s: CallerScope| {
+            let e = &e;
+            async move { e.get_trace_summary(id, s).await.expect("read") }
+        };
+        assert!(one("s-1", CallerScope::Unauthenticated).await.is_none());
+        assert!(one("s-1", owner.clone()).await.is_some());
+        assert!(one("a-1", CallerScope::Unauthenticated).await.is_some());
+        // the pages: newest first, the limit kept, the cursor taken on
+        let mut seen = vec![];
+        let (mut cursor, mut sizes) = (None, vec![]);
+        // a store that ignores the cursor never ends: the walk is cut at six pages
+        for _ in 0..6 {
+            let page = e
+                .list_trace_summaries(
+                    TraceFilter::default(),
+                    cursor,
+                    3,
+                    CallerScope::Unauthenticated,
+                )
+                .await
+                .expect("a page");
+            sizes.push(page.items.len());
+            seen.extend(page.items.iter().map(|i| i.trace_id.clone()));
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert!(cursor.is_none(), "the last page has no cursor");
+        assert_eq!(sizes, vec![3, 3, 2]);
+        assert_eq!(
+            seen,
+            ["b-3", "b-2", "b-1", "a-5", "a-4", "a-3", "a-2", "a-1"]
+        );
+        let all = e
+            .list_trace_summaries(by_agent("agent-a"), None, 100, owner.clone())
+            .await
+            .expect("a page");
+        let ids: Vec<&str> = all.items.iter().map(|i| i.trace_id.as_str()).collect();
+        assert_eq!(ids, ["s-2", "s-1", "a-5", "a-4", "a-3", "a-2", "a-1"]);
+        // the events: in the order they came, the limit and the agent kept, and the scope is not asked
+        let mut after = 0;
+        let mut sizes = vec![];
+        loop {
+            let page = e.trace_events_page(after, 4, None).await.expect("a page");
+            let Some(last) = page.last() else { break };
+            assert!(page.iter().all(|(id, _)| *id > after));
+            after = last.0;
+            sizes.push(page.len());
+        }
+        assert_eq!(sizes, vec![4, 4, 2]);
+        let b = e
+            .trace_events_page(0, 100, Some("agent-b"))
+            .await
+            .expect("a page");
+        assert_eq!(b.len(), 3);
+        assert!(b.iter().all(|(_, r)| r.agent_id_hash == "agent-b"));
+    }
+
     pub(super) async fn the_content_keys_are_made_once_and_stay(p: &Place) {
         let first = p
             .open()
@@ -957,6 +1147,7 @@ mod plain_on {
     scenes! { plain:
         the_maintenance_door_runs_the_upkeep,
         the_trace_doors_read_an_empty_store,
+        the_trace_reads_keep_scope_filter_cursor_and_limit,
         the_content_keys_are_made_once_and_stay,
         the_node_key_is_told_to_the_backend,
         a_look_at_bytes_marks_none_as_used,
