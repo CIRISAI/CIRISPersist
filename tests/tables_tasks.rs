@@ -1,0 +1,881 @@
+//! `TaskService` on SQLite and on the new store: the same calls, the same answers (CIRISPersist#1389, step 5).
+//!
+//! 1. The scenes of `src/tasks/sqlite.rs`, each run on both.
+//! 2. The same calls by chance on both, for several seeds.
+//! 3. A call that touches a handful of facts, whatever the number of tasks.
+#![cfg(all(feature = "ceg", feature = "sqlite", feature = "cirislens_tasks"))]
+
+use chrono::{DateTime, Duration, TimeZone, Utc};
+use ciris_persist::host::clock::{install, FixedClock};
+use ciris_persist::store::ceg::CegBackend;
+use ciris_persist::store::sqlite::SqliteBackend;
+use ciris_persist::store::Backend;
+use ciris_persist::tasks::sqlite::SqliteTaskBackend;
+use ciris_persist::tasks::types::TaskUpsertOutcome;
+use ciris_persist::tasks::{Error, Task, TaskCursor, TaskFilter, TaskService, TaskStatus};
+use ciris_persist::ClaimResult;
+use serde_json::json;
+use std::sync::Arc;
+
+const STATUSES: [TaskStatus; 7] = [
+    TaskStatus::Pending,
+    TaskStatus::Active,
+    TaskStatus::Completed,
+    TaskStatus::Failed,
+    TaskStatus::Cancelled,
+    TaskStatus::Deferred,
+    TaskStatus::Rejected,
+];
+
+async fn on_sqlite() -> (SqliteBackend, SqliteTaskBackend) {
+    let backend = SqliteBackend::open_in_memory().await.unwrap();
+    backend.run_migrations().await.unwrap();
+    let svc = SqliteTaskBackend::new(backend.conn_handle());
+    (backend, svc)
+}
+
+async fn on_ceg() -> CegBackend {
+    CegBackend::open_in_memory().await.unwrap()
+}
+
+fn at(s: i64) -> DateTime<Utc> {
+    Utc.timestamp_opt(1_790_000_000 + s, 123_456_000).unwrap()
+}
+
+fn task(id: &str, status: TaskStatus, occurrence: &str) -> Task {
+    Task {
+        task_id: id.into(),
+        channel_id: "chan".into(),
+        description: format!("desc-{id}"),
+        status,
+        priority: 0,
+        created_at: at(0),
+        updated_at: at(0),
+        parent_task_id: None,
+        context: None,
+        outcome: None,
+        retry_count: 0,
+        signed_by: None,
+        signature: None,
+        signed_at: None,
+        updated_info_available: false,
+        updated_info_content: None,
+        agent_occurrence_id: occurrence.into(),
+        images: None,
+    }
+}
+
+fn kind<T>(r: &Result<T, Error>) -> String {
+    match r {
+        Ok(_) => "ok".into(),
+        Err(e) => e.kind().into(),
+    }
+}
+
+fn all() -> TaskFilter {
+    TaskFilter::default()
+}
+
+async fn ids(svc: &impl TaskService, f: TaskFilter) -> Vec<String> {
+    let page = svc.list_tasks(f, None, 10_000).await.unwrap();
+    page.items.into_iter().map(|t| t.task_id).collect()
+}
+
+/// Every column goes in and comes back; a parent has to be there.
+async fn round_trip_and_parent(svc: &impl TaskService) {
+    assert!(svc.get_task("nope").await.unwrap().is_none());
+    assert_eq!(kind(&svc.get_task("").await), "tasks_invalid_argument");
+    let parent = task("parent", TaskStatus::Pending, "occ-1");
+    svc.upsert_task(parent).await.unwrap();
+    let child = Task {
+        task_id: "child".into(),
+        channel_id: "chan-x".into(),
+        description: "do the thing".into(),
+        status: TaskStatus::Active,
+        priority: 7,
+        created_at: at(1),
+        updated_at: at(2),
+        parent_task_id: Some("parent".into()),
+        context: Some(json!({"k": "v", "n": 42, "f": 1.5, "correlation_id": "c-1"})),
+        outcome: Some(json!({"ok": true})),
+        retry_count: 2,
+        signed_by: Some("agent-key".into()),
+        signature: Some("sig==".into()),
+        signed_at: Some(at(3)),
+        updated_info_available: true,
+        updated_info_content: Some("see addendum".into()),
+        agent_occurrence_id: "occ-1".into(),
+        images: Some(json!(["sha:aaa"])),
+    };
+    let stored = svc.upsert_task(child.clone()).await.unwrap();
+    assert_eq!(stored, TaskUpsertOutcome::Stored(child.clone()));
+    assert_eq!(svc.get_task("child").await.unwrap(), Some(child.clone()));
+
+    // the parent is not there, or is the task itself
+    let mut orphan = task("orphan", TaskStatus::Pending, "occ-1");
+    orphan.parent_task_id = Some("ghost".into());
+    assert_eq!(
+        kind(&svc.upsert_task(orphan.clone()).await),
+        "tasks_conflict"
+    );
+    assert_eq!(
+        kind(&svc.try_claim_shared_task(orphan.clone()).await),
+        "tasks_conflict"
+    );
+    assert!(svc.get_task("orphan").await.unwrap().is_none());
+    orphan.parent_task_id = Some("orphan".into());
+    svc.upsert_task(orphan).await.unwrap();
+    assert!(svc.delete_task("orphan").await.unwrap());
+
+    // refused: empty texts, a negative count
+    for bad in [
+        Task {
+            task_id: String::new(),
+            ..child.clone()
+        },
+        Task {
+            channel_id: String::new(),
+            ..child.clone()
+        },
+        Task {
+            description: String::new(),
+            ..child.clone()
+        },
+        Task {
+            agent_occurrence_id: String::new(),
+            ..child.clone()
+        },
+        Task {
+            retry_count: -1,
+            ..child.clone()
+        },
+    ] {
+        assert_eq!(
+            kind(&svc.upsert_task(bad.clone()).await),
+            "tasks_invalid_argument"
+        );
+        assert_eq!(
+            kind(&svc.try_claim_shared_task(bad).await),
+            "tasks_invalid_argument"
+        );
+    }
+}
+
+/// The same data is no change, other data overwrites, and the caller's `created_at` is taken also on an update.
+async fn upsert_overwrites(svc: &impl TaskService) {
+    let mut t = task("t", TaskStatus::Pending, "occ-1");
+    svc.upsert_task(t.clone()).await.unwrap();
+    svc.upsert_task(t.clone()).await.unwrap();
+    assert_eq!(svc.get_task("t").await.unwrap(), Some(t.clone()));
+    t.description = "second".into();
+    t.status = TaskStatus::Active;
+    t.updated_at = at(5);
+    t.created_at = at(-86_400);
+    t.context = Some(json!({"correlation_id": "x"}));
+    svc.upsert_task(t.clone()).await.unwrap();
+    assert_eq!(svc.get_task("t").await.unwrap(), Some(t.clone()));
+    // a column that is not given is NULL again
+    t.context = None;
+    t.signed_at = None;
+    svc.upsert_task(t.clone()).await.unwrap();
+    assert_eq!(svc.get_task("t").await.unwrap(), Some(t));
+}
+
+async fn filters_and_cursor(svc: &impl TaskService) {
+    let put = |id: &str, st, occ: &str, ch: &str, parent: Option<&str>, up: i64, cr: i64| {
+        let mut t = task(id, st, occ);
+        t.channel_id = ch.into();
+        t.parent_task_id = parent.map(str::to_owned);
+        t.updated_at = at(up);
+        t.created_at = at(cr);
+        t
+    };
+    let set = [
+        put("a", TaskStatus::Pending, "o1", "c1", None, 10, 1),
+        put("b", TaskStatus::Active, "o1", "c1", None, 20, 2),
+        put("c", TaskStatus::Completed, "o1", "c2", Some("a"), 20, 3),
+        put("d", TaskStatus::Active, "o2", "c1", Some("a"), 30, 4),
+        put("ab", TaskStatus::Active, "o2", "c2", Some("b"), 20, 5),
+    ];
+    for t in &set {
+        svc.upsert_task(t.clone()).await.unwrap();
+    }
+    assert_eq!(ids(svc, all()).await, ["d", "c", "b", "ab", "a"]);
+    let f = |g: fn(&mut TaskFilter)| {
+        let mut f = all();
+        g(&mut f);
+        f
+    };
+    assert_eq!(
+        ids(svc, f(|f| f.agent_occurrence_id = Some("o1".into()))).await,
+        ["c", "b", "a"]
+    );
+    assert_eq!(
+        ids(svc, f(|f| f.status = Some(TaskStatus::Active))).await,
+        ["d", "b", "ab"]
+    );
+    assert_eq!(
+        ids(
+            svc,
+            f(|f| {
+                f.status = Some(TaskStatus::Active);
+                f.agent_occurrence_id = Some("o2".into());
+            })
+        )
+        .await,
+        ["d", "ab"]
+    );
+    assert_eq!(
+        ids(svc, f(|f| f.channel_id = Some("c2".into()))).await,
+        ["c", "ab"]
+    );
+    assert_eq!(
+        ids(svc, f(|f| f.parent_task_id = Some("a".into()))).await,
+        ["d", "c"]
+    );
+    assert_eq!(
+        ids(svc, f(|f| f.updated_after = Some(at(20)))).await,
+        ["d", "c", "b", "ab"]
+    );
+    assert_eq!(
+        ids(svc, f(|f| f.updated_before = Some(at(20)))).await,
+        ["c", "b", "ab", "a"]
+    );
+    assert_eq!(
+        ids(svc, f(|f| f.created_before = Some(at(3)))).await,
+        ["b", "a"]
+    );
+    assert_eq!(
+        ids(svc, f(|f| f.created_after = Some(at(3)))).await,
+        ["d", "c", "ab"]
+    );
+    assert_eq!(
+        ids(svc, f(|f| f.channel_id = Some("none".into()))).await,
+        Vec::<String>::new()
+    );
+
+    // pages, one by one, over a tie of three
+    let mut seen = vec![];
+    let mut cursor = None;
+    loop {
+        let page = svc.list_tasks(all(), cursor, 2).await.unwrap();
+        seen.extend(page.items.iter().map(|t| t.task_id.clone()));
+        match page.next_cursor {
+            Some(c) => cursor = Some(c),
+            None => break,
+        }
+    }
+    assert_eq!(seen, ["d", "c", "b", "ab", "a"]);
+    let page = svc.list_tasks(all(), None, 5).await.unwrap();
+    assert!(page.next_cursor.is_some(), "a full page has a cursor");
+    assert!(svc
+        .list_tasks(all(), None, 6)
+        .await
+        .unwrap()
+        .next_cursor
+        .is_none());
+    for bad in [0, -1, 10_001] {
+        assert_eq!(
+            kind(&svc.list_tasks(all(), None, bad).await),
+            "tasks_invalid_argument"
+        );
+    }
+    let mut c = TaskCursor::from_trailing(at(20), "b".into());
+    c.version = "v2".into();
+    assert_eq!(
+        kind(&svc.list_tasks(all(), Some(c), 5).await),
+        "tasks_invalid_argument"
+    );
+}
+
+async fn every_status_in_all_three_doors(svc: &impl TaskService) {
+    for (n, status) in STATUSES.into_iter().enumerate() {
+        let (a, b) = (format!("t-{n}"), format!("m-{n}"));
+        svc.upsert_task(task(&a, status, "occ")).await.unwrap();
+        svc.upsert_task(task(&b, TaskStatus::Active, "occ"))
+            .await
+            .unwrap();
+        assert!(svc.update_task_status(&b, status, None).await.unwrap());
+        assert_eq!(svc.get_task(&b).await.unwrap().unwrap().status, status);
+        let mut f = all();
+        f.agent_occurrence_id = Some("occ".into());
+        f.status = Some(status);
+        let listed = ids(svc, f).await;
+        assert!(
+            listed.contains(&a) && listed.contains(&b),
+            "{status:?}: {listed:?}"
+        );
+    }
+}
+
+async fn update_status(svc: &impl TaskService) {
+    let clock = Arc::new(FixedClock::new(at(500)));
+    install(clock.clone());
+    assert!(!svc
+        .update_task_status("ghost", TaskStatus::Active, None)
+        .await
+        .unwrap());
+    assert_eq!(
+        kind(&svc.update_task_status("", TaskStatus::Active, None).await),
+        "tasks_invalid_argument"
+    );
+    svc.upsert_task(task("t", TaskStatus::Pending, "occ"))
+        .await
+        .unwrap();
+    assert!(svc
+        .update_task_status("t", TaskStatus::Active, None)
+        .await
+        .unwrap());
+    let got = svc.get_task("t").await.unwrap().unwrap();
+    assert_eq!(
+        (got.status, got.outcome.clone(), got.updated_at),
+        (TaskStatus::Active, None, at(500))
+    );
+    // a given outcome is written, none given keeps it, a null is written
+    clock.set(at(501));
+    svc.update_task_status("t", TaskStatus::Completed, Some(json!({"done": 1})))
+        .await
+        .unwrap();
+    svc.update_task_status("t", TaskStatus::Failed, None)
+        .await
+        .unwrap();
+    let got = svc.get_task("t").await.unwrap().unwrap();
+    assert_eq!(
+        (got.outcome.clone(), got.updated_at),
+        (Some(json!({"done": 1})), at(501))
+    );
+    svc.update_task_status("t", TaskStatus::Failed, Some(json!(null)))
+        .await
+        .unwrap();
+    assert_eq!(
+        svc.get_task("t").await.unwrap().unwrap().outcome,
+        Some(json!(null))
+    );
+    // it moves in the list
+    svc.upsert_task(task("u", TaskStatus::Pending, "occ"))
+        .await
+        .unwrap();
+    assert_eq!(ids(svc, all()).await, ["t", "u"]);
+    clock.set(at(-5));
+    svc.update_task_status("t", TaskStatus::Failed, None)
+        .await
+        .unwrap();
+    assert_eq!(ids(svc, all()).await, ["u", "t"]);
+}
+
+async fn claim(svc: &impl TaskService) {
+    let mut t = task("shared", TaskStatus::Pending, "occ");
+    let ClaimResult::Stored(first) = svc.try_claim_shared_task(t.clone()).await.unwrap() else {
+        panic!("not stored");
+    };
+    assert_eq!(first, t);
+    t.description = "another".into();
+    let ClaimResult::AlreadyClaimed(held) = svc.try_claim_shared_task(t.clone()).await.unwrap()
+    else {
+        panic!("not claimed");
+    };
+    assert_eq!(held.description, "desc-shared");
+    assert_eq!(
+        svc.get_task("shared").await.unwrap().unwrap().description,
+        "desc-shared"
+    );
+}
+
+async fn delete(svc: &impl TaskService) {
+    assert!(!svc.delete_task("t").await.unwrap());
+    assert_eq!(kind(&svc.delete_task("").await), "tasks_invalid_argument");
+    svc.upsert_task(task("t", TaskStatus::Pending, "occ"))
+        .await
+        .unwrap();
+    let mut child = task("k", TaskStatus::Pending, "occ");
+    child.parent_task_id = Some("t".into());
+    svc.upsert_task(child).await.unwrap();
+    assert_eq!(kind(&svc.delete_task("t").await), "tasks_conflict");
+    assert!(svc.get_task("t").await.unwrap().is_some());
+    assert!(svc.delete_task("k").await.unwrap());
+    assert!(svc.delete_task("t").await.unwrap());
+    assert!(!svc.delete_task("t").await.unwrap());
+    assert!(ids(svc, all()).await.is_empty());
+    // two that are each other's parent hold each other
+    svc.upsert_task(task("x", TaskStatus::Pending, "occ"))
+        .await
+        .unwrap();
+    let mut y = task("y", TaskStatus::Pending, "occ");
+    y.parent_task_id = Some("x".into());
+    svc.upsert_task(y.clone()).await.unwrap();
+    let mut x = task("x", TaskStatus::Pending, "occ");
+    x.parent_task_id = Some("y".into());
+    svc.upsert_task(x).await.unwrap();
+    assert_eq!(kind(&svc.delete_task("x").await), "tasks_conflict");
+    assert_eq!(kind(&svc.delete_task("y").await), "tasks_conflict");
+}
+
+async fn correlation(svc: &impl TaskService) {
+    let with = |id: &str, occ: &str, cid: serde_json::Value| {
+        let mut t = task(id, TaskStatus::Pending, occ);
+        t.context = Some(json!({ "correlation_id": cid }));
+        t
+    };
+    let first = with("a", "occ-1", json!("c"));
+    assert!(matches!(
+        svc.upsert_task(first.clone()).await.unwrap(),
+        TaskUpsertOutcome::Stored(_)
+    ));
+    // the same task again is stored, another task with the same correlation is not
+    assert!(matches!(
+        svc.upsert_task(first.clone()).await.unwrap(),
+        TaskUpsertOutcome::Stored(_)
+    ));
+    let TaskUpsertOutcome::AlreadyExists(held) = svc
+        .upsert_task(with("b", "occ-1", json!("c")))
+        .await
+        .unwrap()
+    else {
+        panic!("stored twice");
+    };
+    assert_eq!(held, first);
+    assert!(svc.get_task("b").await.unwrap().is_none());
+    // another occurrence, another correlation, none, null
+    for t in [
+        with("c", "occ-2", json!("c")),
+        with("d", "occ-1", json!("d")),
+        with("e", "occ-1", json!(null)),
+        with("f", "occ-1", json!(null)),
+        task("g", TaskStatus::Pending, "occ-1"),
+    ] {
+        assert!(matches!(
+            svc.upsert_task(t).await.unwrap(),
+            TaskUpsertOutcome::Stored(_)
+        ));
+    }
+    // a task that moves onto a held correlation does not move
+    let TaskUpsertOutcome::AlreadyExists(held) = svc
+        .upsert_task(with("d", "occ-1", json!("c")))
+        .await
+        .unwrap()
+    else {
+        panic!("moved");
+    };
+    assert_eq!(held.task_id, "a");
+    assert_eq!(
+        svc.get_task("d").await.unwrap().unwrap().context,
+        Some(json!({"correlation_id": "d"}))
+    );
+    // after a delete, or a change of correlation, it is free
+    svc.upsert_task(with("a", "occ-1", json!("z")))
+        .await
+        .unwrap();
+    assert!(matches!(
+        svc.upsert_task(with("b", "occ-1", json!("c")))
+            .await
+            .unwrap(),
+        TaskUpsertOutcome::Stored(_)
+    ));
+    assert!(svc.delete_task("b").await.unwrap());
+    assert!(matches!(
+        svc.upsert_task(with("h", "occ-1", json!("c")))
+            .await
+            .unwrap(),
+        TaskUpsertOutcome::Stored(_)
+    ));
+    // the claim that meets a held correlation finds nothing to read back
+    let r = svc
+        .try_claim_shared_task(with("i", "occ-1", json!("c")))
+        .await;
+    assert_eq!(kind(&r), "tasks_backend");
+    // a correlation that is no text: the index holds it, and the text is not there to find it again
+    svc.upsert_task(with("n1", "occ-1", json!(5)))
+        .await
+        .unwrap();
+    assert_eq!(
+        kind(&svc.upsert_task(with("n2", "occ-1", json!(5))).await),
+        "tasks_backend"
+    );
+    assert_eq!(
+        kind(&svc.upsert_task(with("n3", "occ-1", json!(5.0))).await),
+        "tasks_backend"
+    );
+    assert_eq!(
+        kind(&svc.upsert_task(with("e1", "occ-1", json!(""))).await),
+        "ok"
+    );
+    assert_eq!(
+        kind(&svc.upsert_task(with("e2", "occ-1", json!(""))).await),
+        "tasks_backend"
+    );
+}
+
+/// Each scene on both.
+macro_rules! scenes {
+    ($($name:ident),* $(,)?) => {$(
+        mod $name {
+            use super::*;
+            #[tokio::test]
+            async fn on_sqlite_and_on_the_store() {
+                let (_keep, sqlite) = on_sqlite().await;
+                super::$name(&sqlite).await;
+                super::$name(&on_ceg().await).await;
+            }
+        }
+    )*};
+}
+scenes!(
+    round_trip_and_parent,
+    upsert_overwrites,
+    filters_and_cursor,
+    every_status_in_all_three_doors,
+    update_status,
+    claim,
+    delete,
+    correlation,
+);
+
+/// The store is closed and opened again.
+#[tokio::test]
+async fn the_tasks_are_there_after_a_close_and_an_open() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("store");
+    let mut child = task("child", TaskStatus::Active, "occ");
+    child.parent_task_id = Some("parent".into());
+    child.context = Some(json!({"correlation_id": "c"}));
+    {
+        let svc = CegBackend::open(&path).await.unwrap();
+        svc.upsert_task(task("parent", TaskStatus::Pending, "occ"))
+            .await
+            .unwrap();
+        svc.upsert_task(child.clone()).await.unwrap();
+    }
+    let svc = CegBackend::open(&path).await.unwrap();
+    assert_eq!(svc.get_task("child").await.unwrap(), Some(child.clone()));
+    assert_eq!(ids(&svc, all()).await.len(), 2);
+    let mut other = child.clone();
+    other.task_id = "other".into();
+    assert!(matches!(
+        svc.upsert_task(other).await.unwrap(),
+        TaskUpsertOutcome::AlreadyExists(_)
+    ));
+    assert_eq!(kind(&svc.delete_task("parent").await), "tasks_conflict");
+    assert!(svc.delete_task("child").await.unwrap());
+    assert!(svc.delete_task("parent").await.unwrap());
+}
+
+// ---- the same calls by chance
+
+struct Chance(u64);
+
+impl Chance {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+    fn pick<'a, T>(&mut self, from: &'a [T]) -> &'a T {
+        &from[self.below(from.len())]
+    }
+    fn one_in(&mut self, n: usize) -> bool {
+        self.below(n) == 0
+    }
+}
+
+const IDS: [&str; 7] = ["a", "b", "ab", "t1", "t2", "Z", "é"];
+const OCCS: [&str; 2] = ["o1", "o2"];
+const CHANNELS: [&str; 2] = ["c1", "c2"];
+
+fn a_time(c: &mut Chance) -> DateTime<Utc> {
+    // few instants, and two that differ below a microsecond
+    let base = at(*c.pick(&[0, 1, 1, 2, 3, 3600, 86_400]));
+    if c.one_in(5) {
+        base + Duration::nanoseconds(400)
+    } else {
+        base
+    }
+}
+
+fn a_context(c: &mut Chance) -> Option<serde_json::Value> {
+    Some(match c.below(10) {
+        0 | 1 | 2 => return None,
+        3 => json!({"other": 1}),
+        4 => json!(["correlation_id"]),
+        5 => json!({"correlation_id": 1}),
+        6 => json!({"correlation_id": null}),
+        7 => json!({"correlation_id": "", "k": 2.5}),
+        _ => json!({"correlation_id": *c.pick(&["x", "y"])}),
+    })
+}
+
+fn a_task(c: &mut Chance) -> Task {
+    let id = *c.pick(&IDS);
+    let mut t = task(id, *c.pick(&STATUSES), c.pick(&OCCS));
+    t.channel_id = (*c.pick(&CHANNELS)).into();
+    if c.one_in(40) {
+        t.channel_id.clear();
+    }
+    if c.one_in(40) {
+        t.description.clear();
+    }
+    t.priority = c.below(5) as i32 - 1;
+    t.created_at = a_time(c);
+    t.updated_at = a_time(c);
+    t.parent_task_id = match c.below(5) {
+        0 | 1 => Some((*c.pick(&IDS)).into()),
+        2 if c.one_in(3) => Some("ghost".into()),
+        _ => None,
+    };
+    t.context = a_context(c);
+    t.outcome = c.one_in(3).then(|| json!({"n": c.below(9)}));
+    t.retry_count = if c.one_in(30) { -1 } else { c.below(3) as i32 };
+    t.signed_at = c.one_in(3).then(|| a_time(c));
+    t.signed_by = c.one_in(3).then(|| "key".into());
+    t.updated_info_available = c.one_in(2);
+    t.updated_info_content = c.one_in(3).then(|| "news".into());
+    t.images = c.one_in(4).then(|| json!(["a", "b"]));
+    t
+}
+
+fn a_filter(c: &mut Chance) -> TaskFilter {
+    let mut f = all();
+    if c.one_in(2) {
+        f.agent_occurrence_id = Some((*c.pick(&OCCS)).into());
+    }
+    if c.one_in(3) {
+        f.status = Some(*c.pick(&STATUSES));
+    }
+    if c.one_in(4) {
+        f.channel_id = Some((*c.pick(&CHANNELS)).into());
+    }
+    if c.one_in(4) {
+        f.parent_task_id = Some((*c.pick(&IDS)).into());
+    }
+    if c.one_in(4) {
+        f.updated_after = Some(a_time(c));
+    }
+    if c.one_in(4) {
+        f.updated_before = Some(a_time(c));
+    }
+    if c.one_in(5) {
+        f.created_before = Some(a_time(c));
+    }
+    if c.one_in(5) {
+        f.created_after = Some(a_time(c));
+    }
+    f
+}
+
+#[derive(Debug, PartialEq)]
+enum Said {
+    Stored(Task),
+    Existing(Task),
+    Claimed(Task),
+    Lost(Task),
+    Task(Option<Task>),
+    Page(Vec<Task>, Option<(DateTime<Utc>, String, String)>),
+    Flag(bool),
+    Refused(String),
+}
+
+fn said<T>(r: Result<T, Error>, f: impl FnOnce(T) -> Said) -> Said {
+    r.map_or_else(|e| Said::Refused(e.kind().into()), f)
+}
+
+async fn step(svc: &impl TaskService, what: &Step) -> Said {
+    match what {
+        Step::Upsert(t) => said(svc.upsert_task(t.clone()).await, |o| match o {
+            TaskUpsertOutcome::Stored(t) => Said::Stored(t),
+            TaskUpsertOutcome::AlreadyExists(t) => Said::Existing(t),
+        }),
+        Step::Claim(t) => said(svc.try_claim_shared_task(t.clone()).await, |o| match o {
+            ClaimResult::Stored(t) => Said::Claimed(t),
+            ClaimResult::AlreadyClaimed(t) => Said::Lost(t),
+        }),
+        Step::Get(id) => said(svc.get_task(id).await, Said::Task),
+        Step::Update(id, st, out) => said(
+            svc.update_task_status(id, *st, out.clone()).await,
+            Said::Flag,
+        ),
+        Step::Delete(id) => said(svc.delete_task(id).await, Said::Flag),
+        Step::List(f, cursor, limit) => said(
+            svc.list_tasks(f.clone(), cursor.clone(), *limit).await,
+            |p| {
+                Said::Page(
+                    p.items,
+                    p.next_cursor.map(|c| (c.last_ts, c.last_id, c.version)),
+                )
+            },
+        ),
+    }
+}
+
+enum Step {
+    Upsert(Task),
+    Claim(Task),
+    Get(String),
+    Update(String, TaskStatus, Option<serde_json::Value>),
+    Delete(String),
+    List(TaskFilter, Option<TaskCursor>, i64),
+}
+
+fn a_step(c: &mut Chance, cursor: &Option<TaskCursor>) -> Step {
+    let id = || ();
+    let _ = id;
+    match c.below(20) {
+        0..=7 => Step::Upsert(a_task(c)),
+        8 => Step::Claim(a_task(c)),
+        9 | 10 => Step::Get(if c.one_in(30) {
+            String::new()
+        } else {
+            (*c.pick(&IDS)).into()
+        }),
+        11..=13 => Step::Update(
+            if c.one_in(30) {
+                String::new()
+            } else {
+                (*c.pick(&IDS)).into()
+            },
+            *c.pick(&STATUSES),
+            match c.below(4) {
+                0 => Some(json!({"o": c.below(3)})),
+                1 => Some(json!(null)),
+                _ => None,
+            },
+        ),
+        14 | 15 => Step::Delete(if c.one_in(30) {
+            String::new()
+        } else {
+            (*c.pick(&IDS)).into()
+        }),
+        _ => {
+            let limit = *c.pick(&[1, 1, 2, 3, 5, 100, 0, 10_001]);
+            let cursor = match c.below(4) {
+                0 => cursor.clone(),
+                1 => {
+                    let mut k = TaskCursor::from_trailing(a_time(c), (*c.pick(&IDS)).into());
+                    if c.one_in(10) {
+                        k.version = "v9".into();
+                    }
+                    Some(k)
+                }
+                _ => None,
+            };
+            Step::List(a_filter(c), cursor, limit)
+        }
+    }
+}
+
+/// The same calls, by chance, for one seed: after each the same answer, and now and then the same whole list.
+async fn the_same_by_chance(seed: u64, steps: usize) {
+    let clock = Arc::new(FixedClock::new(at(0)));
+    install(clock.clone());
+    let (_keep, sqlite) = on_sqlite().await;
+    let ceg = on_ceg().await;
+    let mut c = Chance(seed | 1);
+    let mut cursor = None;
+    let mut made = std::collections::BTreeMap::<String, usize>::new();
+    for n in 0..steps {
+        clock.set(a_time(&mut c));
+        let what = a_step(&mut c, &cursor);
+        let (one, other) = (step(&sqlite, &what).await, step(&ceg, &what).await);
+        let name = match &what {
+            Step::Upsert(_) => "upsert",
+            Step::Claim(_) => "claim",
+            Step::Get(_) => "get",
+            Step::Update(..) => "update",
+            Step::Delete(_) => "delete",
+            Step::List(..) => "list",
+        };
+        let how = match &one {
+            Said::Refused(k) => k.clone(),
+            Said::Existing(_) => "existing".into(),
+            Said::Lost(_) => "lost".into(),
+            Said::Flag(b) => b.to_string(),
+            _ => "ok".into(),
+        };
+        *made.entry(format!("{name} {how}")).or_default() += 1;
+        if let Said::Page(_, Some((ts, id, _))) = &one {
+            cursor = Some(TaskCursor::from_trailing(*ts, id.clone()));
+        }
+        assert_eq!(one, other, "seed {seed}, step {n}");
+        if n % 7 == 0 {
+            let whole = Step::List(all(), None, 10_000);
+            assert_eq!(
+                step(&sqlite, &whole).await,
+                step(&ceg, &whole).await,
+                "seed {seed}, step {n}, all"
+            );
+        }
+    }
+    eprintln!("seed {seed}: {made:?}");
+    // what was tried has met: refusals, existing, claims lost, children
+    assert!(
+        made.keys().any(|k| k.starts_with("upsert tasks_conflict")),
+        "{made:?}"
+    );
+}
+
+macro_rules! chance {
+    ($($name:ident = $seed:expr),* $(,)?) => {$(
+        #[tokio::test]
+        async fn $name() {
+            the_same_by_chance($seed, 2_500).await;
+        }
+    )*};
+}
+chance!(
+    by_chance_1 = 0x9E37_79B9_7F4A_7C15,
+    by_chance_2 = 0xD1B5_4A32_D192_ED03,
+    by_chance_3 = 0x2545_F491_4F6C_DD1D,
+    by_chance_4 = 0x1234_5678_9ABC_DEF1,
+);
+
+// ---- how much a call costs
+
+/// `n` tasks, each in a few places; then 1,000 updates and 1,000 gets, each on a task that is there.
+async fn time_of_calls(
+    svc: &impl TaskService,
+    n: usize,
+) -> (std::time::Duration, std::time::Duration) {
+    for i in 0..n {
+        let mut t = task(&format!("task-{i}"), TaskStatus::Pending, "occ");
+        t.channel_id = format!("chan-{}", i % 10);
+        t.updated_at = at(i as i64 % 1000);
+        t.context = Some(json!({"correlation_id": format!("c-{i}")}));
+        svc.upsert_task(t).await.unwrap();
+    }
+    let started = std::time::Instant::now();
+    for i in 0..1000 {
+        let id = format!("task-{}", (i * 7) % n);
+        assert!(svc
+            .update_task_status(&id, TaskStatus::Active, None)
+            .await
+            .unwrap());
+    }
+    let updates = started.elapsed();
+    let started = std::time::Instant::now();
+    for i in 0..1000 {
+        let id = format!("task-{}", (i * 7) % n);
+        svc.get_task(&id).await.unwrap().unwrap();
+    }
+    (updates, started.elapsed())
+}
+
+#[tokio::test]
+async fn a_call_costs_the_same_among_20_and_among_20000_tasks() {
+    install(Arc::new(FixedClock::new(at(2000))));
+    let (small, big) = (on_ceg().await, on_ceg().await);
+    let (few_up, few_get) = time_of_calls(&small, 20).await;
+    let (many_up, many_get) = time_of_calls(&big, 20_000).await;
+    eprintln!("1,000 updates: {few_up:?} among 20, {many_up:?} among 20,000");
+    eprintln!("1,000 gets:    {few_get:?} among 20, {many_get:?} among 20,000");
+    // the same work: not ten times more, where a scan would be a thousand times more
+    assert!(
+        many_up < few_up * 4 + std::time::Duration::from_millis(200),
+        "updates"
+    );
+    assert!(
+        many_get < few_get * 4 + std::time::Duration::from_millis(200),
+        "gets"
+    );
+}
