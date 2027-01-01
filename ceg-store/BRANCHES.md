@@ -1,7 +1,7 @@
 # The conditions that came out only one way
 
-**In short:** 90 conditions of the library came out one way only in the whole suite. 72 come out the other way now, in tests that are green. Two do so only in tests that are red and marked
-`#[ignore]`, for there the log does something wrong. 16 are not reached: 14 cannot be by what the code says, and two can on other hosts than the one here.
+**In short:** 90 conditions of the library came out one way only in the whole suite. 74 come out the other way now, two of them since what they showed was mended.
+16 are not reached: 14 cannot be by what the code says, and two can on other hosts than the one here.
 
 ## What was measured
 
@@ -10,23 +10,22 @@ out one way only. 19 of them are in `src/sim` and `src/bin`, and 43 in `#[cfg(te
 
 What is reached now was measured in the same way, over the new tests and the library's own unit tests alone. **The whole suite was not measured again**, so there is no new percentage here.
 
-Each test was seen red: in a copy of the crate the condition was taken out or turned, and the test that the table names failed. For two conditions nothing can fail, and the table says so. No line of the store was changed: in
-`src` there are only new unit tests, in the `mod tests` of `files/system.rs` and `index/blocks.rs`, where no public door leads.
+Each test was seen red: in a copy of the crate the condition was taken out or turned, and the test that the table names failed. For two conditions nothing can fail, and the table says so. Where no public door leads the tests are unit tests, in the `mod tests` of `files/system.rs` and `index/blocks.rs`.
 
-## What is wrong
+## What was wrong, and is mended
 
-Each has a test that is red and ignored. None of it was mended, for `src` was not to be changed. Run them with `cargo test --test log_other_side --test store_other_side -- --ignored`.
+Six tests were red when this page was first written. What they showed is mended, and they are green. A property was asked behind them for each kind of last commit, each byte of it and any number of wrong reads in a row, and that showed two things more (5 and 6).
 
-1. **An erasure can be passed over without a word, and the text stays** (`log/chain.rs`:630 and `Log::finish`). An erasure was synced and the process died before the text was overwritten. The next open finds that commit sound, and reads it once more to do its work.
-   If this second reading goes wrong twice in a row, the open skips the record. Then the index says "erased", no damage is told, and the text is in the file. One wrong read does no harm.
-   `two_wrong_reads_in_a_row_do_not_cost_an_erasure`
-2. **An open can write a wrong bit over a sound last commit** (`Chain::read_twice`). It writes the last commit once more, and takes its bytes for right if two reads in a row give the same. It does not compare a checksum. The same wrong bit in both reads is then on the disk for good.
-   `two_wrong_reads_in_a_row_do_not_hurt_the_last_commit`
-3. **A row or a fact can be refused for ever as "not there"** (`log/chain.rs`:1056). Three damages have to meet: the head of a record was hurt, so its erasure wrote over all of it; the record of that erasure was lost, so the index has the row still; and the file lost its end within that place. Then erasing the row,
-   or writing the fact anew, gives `Error::Invalid`. Without the lost end it is done. No text is left in any case. With the condition at 1056 taken out the three tests are green, and so were nine other test files of the log and the store; the whole suite was not run with that.
+1. **An erasure could be passed over without a word, and the text stayed.** An erasure was synced and the process died before the text was overwritten. The next open found that commit sound, and read it once more to do its work. If this second reading went wrong twice in a row, the open skipped the record: the index said "erased", no damage was told, and the text was in the file.
+   What is read there is taken only by its checksums now (`Chain::commit`), and if it cannot be read the open is an error and the next one does it. `wrong_reads_in_a_row_do_not_cost_an_erasure`
+2. **An open could write a wrong bit over a sound last commit.** It writes the last commit once more, and took its bytes for right if two reads in a row gave the same. The same function compares the checksums now. `wrong_reads_in_a_row_do_not_hurt_the_last_commit`
+3. **A row or a fact could be refused for ever as "not there"**, where three damages met: the head of a record was hurt, so its erasure wrote over all of it; the record of that erasure was lost; and the file lost its end within that place.
    `erasing_twice_is_erasing_once_also_where_the_end_is_lost`, `a_fact_can_be_written_anew_where_the_end_of_the_old_one_is_lost`, `a_row_can_be_erased_whose_erasure_was_lost_and_the_end_of_its_segment`
-4. **A store that has stopped and whose index is broken reads nothing by its place** (`Store::read`). Its words say that without an index the text is read from the place that is given, and those of `Trouble` that reads go on in a store that has stopped. With both at once it gives `Error::Stopped`, though the text is there. No wrong answer is given.
-   `a_store_that_has_stopped_reads_a_place_without_an_index`
+4. **A store that has stopped and whose index is broken read nothing by its place**, though its words say it does. `a_store_that_has_stopped_reads_a_place_without_an_index`
+5. **One wrong bit in the list of an erasure, and the process died before the overwriting:** the index heard "erased", no damage was told, and the text stayed for good. The head of the record says the row, and the texts are found by that now. `no_wrong_bit_lets_anybody_hear_of_work_that_is_not_done`, `an_open_that_is_stopped_leaves_the_work_to_the_next`, `a_row_keeps_its_places_where_the_list_of_its_erasure_is_hurt`
+6. **The word of a tidying is damaged and its old file is back, and the last commit is an erasure that came after that tidying and was not done:** it was not carried out in the new file. `the_word_of_a_tidying_that_an_open_writes_does_not_say_that_an_erasure_was_done`
+
+The rule behind 1, 5 and 6, as the tests ask it: **nobody is told of an erasure, or that a fact was replaced or deleted, before the text is in no file.** The log's own words have it under "What no erasure would reach".
 
 Smaller, with no test: `Wiped::files` also counts names that were in the list and had no file, and its words say "how many files there were".
 
@@ -62,7 +61,7 @@ Smaller, with no test: `Wiped::files` also counts names that were in the list an
 | `log/chain.rs`:368 | `len > MAX_COMMIT.into()` | true | `log_other_side`: `a_commit_of_more_than_a_gibibyte_is_refused` |
 | `log/chain.rs`:530 | `again.end > t.end` | true | `log_other_side`: `a_last_commit_that_is_read_wrong_twice_stays` |
 | `log/chain.rs`:535 | `t.sure <= s.size` | false | `log_forged`: `an_end_that_names_a_place_behind_the_file_is_cut_off` |
-| `log/chain.rs`:630 | `let Item::Record(h, b) = i` | false | **red:** `log_other_side`: `two_wrong_reads_in_a_row_do_not_cost_an_erasure`. See "What is wrong", 1 |
+| `log/chain.rs`:630 | `let Item::Record(h, b) = i` | false | `log_other_side`: `wrong_reads_in_a_row_do_not_cost_an_erasure`. The condition is gone with the mend: "What was wrong", 1 |
 | `log/chain.rs`:712 | `start == at` | false | `log_forged`: `an_end_of_another_commit_is_no_word_of_a_tidying` |
 | `log/chain.rs`:743 | `b.len() == (to - from) as usize` | false | `log_other_side`: `an_open_does_not_write_a_last_commit_that_it_cannot_read_whole` |
 | `log/chain.rs`:753 | `Some(at) = offset.checked_sub(END as u32)` | false | **none:** both callers ask only for places behind the header, so at 1024 or more, and an end record has 56 bytes. |
@@ -71,7 +70,7 @@ Smaller, with no test: `Wiped::files` also counts names that were in the list an
 | `log/chain.rs`:1019 | `end.segment == self.last` | false | `log_other_side`: `an_erasure_that_is_said_again_in_a_new_segment` |
 | `log/chain.rs`:1027 | `at.segment == 0` | true | `log_other_side`: `a_place_in_no_segment_is_refused` |
 | `log/chain.rs`:1053 | `is(&h.what)` | false | `log_other_side`: `an_erasure_leaves_a_record_of_another_row_that_lost_its_end` |
-| `log/chain.rs`:1056 | `h.at.offset.saturating_add(h.at.len) <= last` | false | **red:** `log_other_side`: `erasing_twice_is_erasing_once_also_where_the_end_is_lost`. See "What is wrong", 3 |
+| `log/chain.rs`:1056 | `h.at.offset.saturating_add(h.at.len) <= last` | false | `log_other_side`: `erasing_twice_is_erasing_once_also_where_the_end_is_lost`. The condition is gone with the mend: "What was wrong", 3 |
 | `log/chain.rs`:1158 | `self.lowest.is_some()` | false | **none:** the only caller asks `is_begun_anew` first, and that is this very question. |
 | `log/chain.rs`:1158 | `self.first > 1` | false | **none:** a log that was begun anew begins behind the lost one, so at segment 2 or later; a note that says otherwise is not taken (`read_note` wants the lowest below the first). |
 | `log/chain.rs`:1200 | `lowest > 0` | false | `log_forged`: `a_note_that_begins_with_segment_0_removes_nothing` |
