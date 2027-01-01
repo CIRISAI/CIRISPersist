@@ -218,3 +218,44 @@ impl CegBackend {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ceg_store::log::Change;
+    use std::time::Duration;
+
+    /// Work of two commits under the backend's lock is in a copy whole, or not at all.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_work_is_copied_in_its_middle() {
+        let home = tempfile::tempdir().unwrap();
+        let store = CegBackend::open(home.path().join("store")).await.unwrap();
+        let (half, is_half) = std::sync::mpsc::channel();
+        let work = store.statements::<_, crate::store::Error, _>("a test", move |s| {
+            let _lock = s.lock();
+            let put = |key: &[u8]| {
+                let (space, value) = (spaces::TASKS, Some(&b"x"[..]));
+                s.store.change(&[Change { space, key, value }])
+            };
+            put(b"first")?;
+            half.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+            put(b"second")?;
+            Ok(())
+        });
+        let to = home.path().join("copy");
+        let copy = async {
+            tokio::task::spawn_blocking(move || is_half.recv().unwrap())
+                .await
+                .unwrap();
+            store.copy_store(&to).await.unwrap();
+        };
+        let (worked, ()) = tokio::join!(work, copy);
+        worked.unwrap();
+        let copy = CegBackend::open(&to).await.unwrap();
+        let has = copy.store::<_, crate::store::Error, _>("a test", |s| {
+            Ok(s.facts(spaces::TASKS, &[], 9)?)
+        });
+        assert_eq!(has.await.unwrap(), [b"first".to_vec(), b"second".to_vec()]);
+    }
+}
