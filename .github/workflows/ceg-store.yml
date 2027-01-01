@@ -1,0 +1,63 @@
+# The tests of the store crate `ceg-store/` (CIRISPersist#1389). It has a workspace of its own, so no job of `ci.yml` builds
+# its tests. It runs only where its files change: about 40 minutes of tests on one runner, in two halves.
+# macOS and Windows run in the fork (`ceg-store/ci/`).
+name: ceg-store
+
+on:
+  pull_request:
+    paths:
+      - 'ceg-store/**'
+      - '.github/workflows/ceg-store.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ceg-store-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ceg-store (${{ matrix.half }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # A: the test files `proof_*`, `store_*`, `log_*`. B: the library's own tests, `index_*`, `sim_*`, `tool_*`, `check_*`,
+        # and every other step.
+        half: [A, B]
+    defaults:
+      run:
+        working-directory: ceg-store
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          components: clippy, rustfmt
+      # a test file whose name begins with none of the seven words would run in neither half, and nobody would see it
+      - name: every test file is in one half
+        run: |
+          left=$(ls tests/*.rs | grep -Ev '^tests/(proof|store|log|index|sim|tool|check)_' || true)
+          if [ -n "$left" ]; then echo "in neither half: $left"; exit 1; fi
+      - name: test, half A
+        if: ${{ !cancelled() && matrix.half == 'A' }}
+        run: cargo test --locked --no-fail-fast --test 'proof_*' --test 'store_*' --test 'log_*'
+      - name: test, half B
+        if: ${{ !cancelled() && matrix.half == 'B' }}
+        run: cargo test --locked --no-fail-fast --lib --bins --test 'index_*' --test 'sim_*' --test 'tool_*' --test 'check_*'
+      # the six deliberate mistakes that the simulator must find; without the feature their files are empty
+      - name: the six mistakes
+        if: ${{ !cancelled() && matrix.half == 'B' }}
+        run: cargo test --locked --features mistakes --lib --test store_mistakes --test proof_mistakes
+      - name: fmt, and clippy in three ways
+        if: ${{ !cancelled() && matrix.half == 'B' }}
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --features mistakes -- -D warnings
+          cargo clippy --locked --lib --no-default-features -- -D warnings
