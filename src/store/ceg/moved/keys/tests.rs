@@ -739,8 +739,6 @@ async fn what_does_not_read_is_an_error() {
         ),
         // a read of a row that has no line
         ("ceg_fold_reads", "row_id", "zeroblob(32)", "1", "row_id"),
-        // a key of an earlier edition has no place
-        ("federation_keys", "edition", "'1'", "1", "edition"),
         (
             "federation_keys",
             "valid_from",
@@ -912,28 +910,6 @@ async fn what_does_not_read_is_an_error() {
             "binding_provenance",
         ),
         ("transport_destinations", "epoch", "-1", "1", "epoch"),
-        // a signed route has no place here
-        (
-            "transport_destinations",
-            "signature",
-            "'sig'",
-            "1",
-            "signature",
-        ),
-        (
-            "transport_destinations",
-            "signed_envelope",
-            "'{}'",
-            "1",
-            "signed_envelope",
-        ),
-        (
-            "transport_destinations",
-            "attesting_key_id",
-            "'k'",
-            "1",
-            "attesting_key_id",
-        ),
         (
             "ceg_accord_rescan",
             "skipped_at_ms",
@@ -1058,6 +1034,36 @@ async fn the_same_skips_on_both_stores() {
         format!("{:?}", empty.accord_skips().await),
         format!("{:?}", new.accord_skips().await)
     );
+}
+
+/// Of a key of an earlier edition and of a signed route nothing comes, and they are no damage.
+#[tokio::test]
+async fn nothing_comes_of_a_row_without_a_place() {
+    let (old, given) = (the_old_store().await, Given::default());
+    let conn = old.conn_handle();
+    let conn = conn.lock();
+    for (table, set) in [
+        ("federation_keys", "edition = 1"),
+        ("transport_destinations", "signature = 'sig'"),
+        ("transport_destinations", "signed_envelope = '{}'"),
+        ("transport_destinations", "attesting_key_id = 'k'"),
+    ] {
+        let of = TABLES.iter().find(|t| t.name == table).expect("its part");
+        let nothing = || {
+            let lines = lines_of(&conn, of, &given).into_iter();
+            let empty = lines.map(|(_, facts)| facts.expect("it reads").is_empty());
+            empty.filter(|is| *is).count()
+        };
+        conn.execute_batch("PRAGMA ignore_check_constraints = ON; SAVEPOINT form")
+            .expect("a savepoint");
+        assert_eq!(nothing(), 0, "{set}");
+        let sql =
+            format!("UPDATE {table} SET {set} WHERE rowid = (SELECT min(rowid) FROM {table})");
+        assert_eq!(conn.execute(&sql, []).expect("set"), 1, "{set}");
+        assert_eq!(nothing(), 1, "{set}");
+        conn.execute_batch("ROLLBACK TO form; RELEASE form")
+            .expect("as it was");
+    }
 }
 
 /// At the limit of feeds a further feed's first skip is not recorded, on either store, also after a move; clearing one makes room.

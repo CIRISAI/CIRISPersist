@@ -320,6 +320,12 @@ pub enum Error {
     /// [`crate::store::edition_upgrade`].
     #[error("{0}")]
     EarlierStore(crate::store::edition_upgrade::EarlierStoreRefusal),
+
+    /// CIRISPersist#1389 — the store of SQLite beside the folder could not be moved into it, and nothing was opened. The older store is as it was,
+    /// unless the reason says otherwise.
+    #[cfg(feature = "ceg")]
+    #[error("the older store was not moved: {0}")]
+    NotMoved(Box<crate::store::moving::over::Refused>),
 }
 
 // Bridge schema errors into the store layer.
@@ -358,6 +364,8 @@ impl Error {
             Error::Migration { .. } => "store_migration",
             Error::MigrationLockTimeout { .. } => "store_migration_lock_timeout",
             Error::EarlierStore(r) => r.kind(),
+            #[cfg(feature = "ceg")]
+            Error::NotMoved(_) => "store_not_moved",
             Error::FountainAdmit(e) => e.kind(),
             Error::FountainIntegrity(_) => "fountain_integrity",
             Error::AggregationMetaRejected(e) => e.kind(),

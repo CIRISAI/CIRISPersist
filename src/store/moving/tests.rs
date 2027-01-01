@@ -9,9 +9,9 @@ use rusqlite::Connection;
 
 use super::answers::{family_said, the_same, Answers};
 use super::facts::{Given, Piece, Table};
-use super::look::{look, Uses};
+use super::look::look;
 use super::old::Old;
-use super::over::{compare, folder_of, move_store, whole, All, At, How, Outcome, Refused};
+use super::over::{compare, folder_of, move_it, whole, All, At, How, OldFile, Outcome, Refused};
 use super::tables::{Class, TABLES};
 use crate::federation::FederationDirectory as _;
 use crate::store::ceg::copy::Copy;
@@ -28,6 +28,28 @@ fn is_the_graphs(table: &str) -> bool {
     table.starts_with("cirisgraph_")
 }
 
+/// The records of a host whose place in the new store is still being written. A store with a row in one of them is not moved (`Stop::NotBuilt`).
+const TO_COME: [&str; 18] = [
+    "accord_public_keys",
+    "cirislens_audit_log",
+    "cirislens_deferral_reports",
+    "cirislens_revoked_service_tokens",
+    "cirislens_secrets_access_log",
+    "cirislens_secrets_filter_config",
+    "cirislens_secrets_master_key_meta",
+    "cirislens_secrets_secrets",
+    "cirislens_service_correlations",
+    "cirislens_tasks",
+    "cirislens_thoughts",
+    "cirislens_tickets",
+    "cirislens_wa_cert",
+    "merkle_leaves",
+    "merkle_sth_log",
+    "trace_events",
+    "trace_llm_calls",
+    "trace_thought_signatures",
+];
+
 #[test]
 fn every_table_of_facts_has_its_part_and_no_other_table_has_one() {
     let of_facts: BTreeSet<&str> = TABLES
@@ -35,6 +57,7 @@ fn every_table_of_facts_has_its_part_and_no_other_table_has_one() {
         .filter(|(name, class)| {
             *class == Class::Facts && (cfg!(feature = "cirisgraph") || !is_the_graphs(name))
         })
+        .filter(|(name, _)| !TO_COME.contains(name))
         .map(|(name, _)| name)
         .collect();
     let with_a_part: BTreeSet<&str> = parts().map(|t| t.name).collect();
@@ -207,7 +230,7 @@ const NOT_ASKED: [(&str, &[&str]); 7] = [
         ],
     ),
     (
-        "of an earlier form: always none. A row of it stops the move, or the host does without it (`Uses::still_read`)",
+        "of an earlier form: always none",
         &[
             "list_canonical_withdrawals",
             "list_identity_occurrences_by_occurrence_key",
@@ -397,16 +420,17 @@ struct Copied {
 impl Copied {
     async fn of_everything(home: &Path) -> Self {
         let path = a_store_of_everything(home).await;
-        let stopped = move_store(&path, &How::default(), &mut |at| match at {
+        let stopped = move_it(&path, &How::default(), &mut |at| match at {
             At::Compared(..) => ControlFlow::Break(()),
             _ => ControlFlow::Continue(()),
         });
+        let stopped = stopped.map(|(done, _)| done);
         assert!(matches!(stopped, Err(Refused::Stopped)), "{stopped:?}");
         let held = Old::take(&path).expect("nobody else has it");
         let given = Given {
             master: held.master().expect("it reads"),
         };
-        let all = whole(&held, &BTreeSet::new(), &given).expect("nothing is damaged");
+        let all = whole(&held, &How::default(), &given).expect("nothing is damaged");
         Self {
             held,
             folder: folder_of(&path),
@@ -499,7 +523,9 @@ async fn one_wrong_fact_in_any_space_is_found() {
         std::fs::remove_dir_all(&copied.folder).expect("away");
         copy_folder(&sound, &copied.folder);
     };
-    for &(name, space) in Copy::SPACES {
+    // the records of a host whose part is still to come
+    let to_come = |space: &ceg_store::types::Space| (70..=102).contains(space);
+    for &(name, space) in Copy::SPACES.iter().filter(|(_, space)| !to_come(space)) {
         let mut all = vec![];
         copied.change(|copy| {
             all.extend(copy.keys(space).into_iter().map(|key| {
@@ -663,12 +689,12 @@ async fn wrong_bytes_are_found() {
     assert!(differs(), "too many");
 }
 
-/// The store with something in all tables goes over whole, and the new one is well. Nothing of any moved table is left in the old file.
+/// The store with something in all tables goes over whole, and the new one is well. At the next start nothing of Persist's is left in the old file but its history.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_store_with_something_in_every_table_is_moved() {
     let home = tempfile::tempdir().expect("a folder");
     let path = a_store_of_everything(home.path()).await;
-    let before = look(&path, &Uses::default()).expect("look");
+    let before = look(&path).expect("look");
     assert_eq!(before.stops, []);
     for (table, class, rows) in &before.tables {
         let has_rows = *class != Class::Facts || *rows > 0;
@@ -676,25 +702,26 @@ async fn a_store_with_something_in_every_table_is_moved() {
         assert!(has_rows || !has_a_part, "{table} has no line in this test");
     }
     let mut said = vec![];
-    let done = move_store(&path, &How::default(), &mut |at| {
+    let done = move_it(&path, &How::default(), &mut |at| {
         said.push(at);
         ControlFlow::Continue(())
     });
-    let new = Outcome::New {
+    let in_use = |old| Outcome::New {
         folder: folder_of(&path),
-        old_still_holds: None,
-        left: vec![],
+        old,
     };
-    assert_eq!(done.expect("moved"), new);
+    assert_eq!(done.expect("moved").0, in_use(OldFile::Whole));
     assert!(said
         .iter()
         .any(|at| matches!(at, At::Facts(n, all) if n == all)));
+    let after = look(&path).expect("look");
+    assert_eq!(after.tables, before.tables, "something went out of it");
     let new = CegBackend::open(folder_of(&path)).await.expect("open");
     let news = new.news();
-    assert!(news.is_well(), "{news:?}");
-    let left = look(&path, &Uses::default()).expect("look");
-    for (table, class, rows) in left.tables {
-        let is_moved = matches!(class, Class::Facts | Class::Statements | Class::MadeAgain);
-        assert!(!is_moved, "{table} is still there with {rows} rows");
-    }
+    assert!(
+        news.is_well() && news.old_file == OldFile::Empty,
+        "{news:?}"
+    );
+    let left = look(&path).expect("look");
+    assert_eq!((left.tables, left.others), (vec![], vec![]));
 }

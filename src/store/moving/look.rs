@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags};
 
-use super::tables::{Class, Group, Holds, ReadBy, FROM, TABLES};
+use super::tables::{Class, FROM, TABLES};
 use crate::store::ceg::moved;
 
 /// The history's version that says "moved". No migration of SQLite reaches it.
@@ -24,13 +24,9 @@ const FOR_EACH_LINE: u64 = 1_000;
 /// For a step of the index, and for the write-ahead file while the old file is emptied and made shorter (`Old::shrink`).
 const BESIDE: u64 = 64_000_000;
 
-/// The rows that the new store has no place for, though their table is moved or made again: the table, the condition, and what they are.
-const NOT_PLACED: [(&str, &str, &str); 5] = [
-    (
-        "ceg_statements",
-        "index_v = 2",
-        "a statement that does not decode",
-    ),
+/// The rows that the new store has no place for, though their table is moved or made again: the table, the condition, and what they are. Nothing comes of them, and
+/// they go with the content of the old file.
+const NO_PLACE: [(&str, &str, &str); 5] = [
     (
         "federation_keys",
         "edition <> 2",
@@ -51,74 +47,21 @@ const NOT_PLACED: [(&str, &str, &str); 5] = [
         "NOT EXISTS (SELECT 1 FROM federation_attestations a WHERE a.attestation_id = hard_case_events.attestation_id)",
         "an event without the row that it is made from",
     ),
+    // as the agent said on 1 January 2027: it makes the first two anew, and the audit's own chain has the third
+    (
+        "cirisgraph_nodes",
+        "node_type = 'tsdb_data' AND node_id GLOB 'metric_*' \
+         OR node_type IN ('tsdb_summary', 'task_summary', 'conversation_summary', 'trace_summary', 'audit_summary') \
+         OR node_type = 'audit_entry' AND scope = 'LOCAL' AND (node_id GLOB 'audit_*' OR node_id GLOB 'incident_*')",
+        "a measurement, a summary of some, or a second copy of the audit's entries",
+    ),
 ];
 
-/// The nodes of the graph that telemetry makes (`src/telemetry/sqlite.rs`).
-const SUMS: &str = "SELECT count(*) FROM cirisgraph_nodes WHERE node_type IN \
-    ('tsdb_summary', 'task_summary', 'conversation_summary', 'trace_summary', 'audit_summary')";
-
-/// What the host says of the tables that stay in the old file.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Uses {
-    /// The groups it still uses through this engine. **Nobody asks about a group without rows**, so a host that uses one says it here: the new store has no such
-    /// table, and would refuse its first row.
-    pub used: Vec<Group>,
-    /// Those it does not use any more, and whose rows are to be deleted from the old file, written over like what was moved.
-    pub delete: Vec<Group>,
-    /// Those it does not use any more, and whose rows it keeps in the old file. **No later erasure of this store reaches them: the host
-    /// answers for that.** They are named at every start until the file is gone.
-    pub keep: Vec<Group>,
-    /// The same choice for the tables of an earlier form that nobody reads.
-    pub earlier: Option<Left>,
-    /// And for one that this release still reads ([`Stop::StillRead`]), each by its name: **the host can do without what it answers.** The new store says "none" there, or
-    /// that it has no such thing.
-    pub still_read: Vec<(String, Left)>,
-}
-
-/// What becomes of rows that are left over.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Left {
-    /// They are deleted from the old file, and written over.
-    Delete,
-    /// They stay, and the host answers for erasing in them.
-    Keep,
-}
-
-impl Uses {
-    /// What the host said of the rows of a group. `None`: nothing, or two things.
-    pub(super) fn left(&self, group: Group) -> Option<Left> {
-        match (self.delete.contains(&group), self.keep.contains(&group)) {
-            (true, false) => Some(Left::Delete),
-            (false, true) => Some(Left::Keep),
-            _ => None,
-        }
-    }
-
-    /// What the host said of a table that is still read.
-    fn of_one_still_read(&self, table: &str) -> Option<Left> {
-        let mut said = self.still_read.iter().filter(|(t, _)| t == table);
-        let first = said.next()?.1;
-        // two answers are none
-        said.all(|(_, left)| *left == first).then_some(first)
-    }
-
-    /// Whether the rows of this table are to be deleted, though they are not moved.
-    pub(super) fn deletes(&self, table: &str, class: Class) -> bool {
-        match class {
-            Class::Host(group) => {
-                !self.used.contains(&group) && self.left(group) == Some(Left::Delete)
-            }
-            Class::Earlier {
-                read_by: ReadBy::Nobody | ReadBy::Shut,
-                ..
-            } => self.earlier == Some(Left::Delete),
-            Class::Earlier {
-                read_by: ReadBy::Door | ReadBy::Public,
-                ..
-            } => self.of_one_still_read(table) == Some(Left::Delete),
-            _ => false,
-        }
-    }
+/// Which nodes of the graph stay behind.
+#[cfg(all(any(test, feature = "ceg-under-test"), feature = "cirisgraph"))]
+pub(super) fn nodes_left() -> &'static str {
+    let of = NO_PLACE.iter().find(|n| n.0 == "cirisgraph_nodes");
+    of.expect("the graph's nodes are in the list").1
 }
 
 /// Why nothing could be counted.
@@ -143,33 +86,16 @@ pub enum Error {
 pub enum Stop {
     /// It was moved already.
     Moved,
-    /// Another version than the move starts from.
+    /// Another version than the move starts from. An earlier one is brought to it first, by the move itself.
     Version(i32),
-    /// The file is of the right version, and what its own open adds to the rows that were there before was not finished: the process was killed. The next open
-    /// with the old store does the rest.
+    /// The file is of the right version, and what an open adds to the rows that were there before was not finished: the process was killed. The move does the rest first.
     NotOpenedToTheEnd,
-    /// A table that this release does not know.
-    Unknown(String, u64),
-    /// Some rows of a moved table have no place.
-    NotPlaced(&'static str, &'static str, u64),
-    /// Of an earlier form, and something still reads it.
-    StillRead(&'static str, u64),
-    /// The host uses this group.
-    InUse(Group),
-    /// There are rows, and the host has not said whether it uses the group, or whether they go or stay.
-    NotSaid(Group, u64),
-    /// Telemetry's sums stand in the graph, and the host has not said whether it still uses telemetry. They are moved with the graph, whatever it says.
-    Sums(u64),
-    /// There are rows of an earlier form that nobody reads and that can hold text, and the host has not said whether they go or stay.
-    EarlierNotSaid(u64),
     /// This build has no code that moves this table: it was made without what its rows are for.
     NotBuilt(&'static str, u64),
     /// The names of these rows are made with this device's content master, and it cannot be had. Why. Only the move itself says it: a look asks for no key.
     NoMaster(&'static str, u64, String),
     /// Too little room.
     NoRoom,
-    /// The system does not say how much is free.
-    RoomUnknown,
 }
 
 /// What is there.
@@ -181,6 +107,10 @@ pub struct Look {
     pub tables: Vec<(&'static str, Class, u64)>,
     /// Tables of the list that are not there: the file is of an earlier version.
     pub missing: Vec<&'static str>,
+    /// Tables that are not Persist's, and their rows. They stay in the old file, and nothing touches them.
+    pub others: Vec<(String, u64)>,
+    /// Rows of moved tables for which the new store has no place: the table, what they are, how many.
+    pub no_place: Vec<(&'static str, &'static str, u64)>,
     /// The bytes of the statements.
     pub statement_bytes: u64,
     /// The bytes of the blobs that are kept in the file.
@@ -201,7 +131,7 @@ pub struct Look {
 ///
 /// # Errors
 /// The file is not there, is no store of Persist, or cannot be read.
-pub fn look(path: &Path, uses: &Uses) -> Result<Look, Error> {
+pub fn look(path: &Path) -> Result<Look, Error> {
     if !path.is_file() {
         return Err(Error::NotThere);
     }
@@ -214,12 +144,12 @@ pub fn look(path: &Path, uses: &Uses) -> Result<Look, Error> {
     };
     // a file without a write-ahead file is whole in itself, until somebody opens it
     if !has_wal(path)? {
-        let seen = read(path, uses, true);
+        let seen = read(path, true);
         if !has_wal(path)? {
             return with(seen);
         }
     }
-    with(read(path, uses, false))
+    with(read(path, false))
 }
 
 /// The last migration of the file at `path`, and nothing else of it. As [`look`] it writes nothing.
@@ -359,12 +289,33 @@ fn not_finished() -> String {
     )
 }
 
-fn read(path: &Path, uses: &Uses, untouched: bool) -> Result<Look, Error> {
-    count(&open(path, untouched)?, path, uses)
+/// Whether the file is as the move starts from it, or was moved: nothing has to be added to it first. Of a file that cannot be read now this says yes, for whoever takes
+/// it says what it is.
+pub(super) fn is_finished(path: &Path, version: &Result<i32, Error>) -> Result<bool, Error> {
+    match version {
+        Ok(MARK..) => Ok(true),
+        Ok(FROM) => {
+            use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+            let left = open(path, false)?.query_row(&not_finished(), [], |r| r.get::<_, bool>(0));
+            match left {
+                // somebody holds it
+                Err(e) if matches!(e.sqlite_error_code(), Some(DatabaseBusy | DatabaseLocked)) => {
+                    Ok(true)
+                }
+                left => Ok(!left?),
+            }
+        }
+        Ok(_) | Err(Error::NotPersists) => Ok(false),
+        Err(_) => Ok(true),
+    }
+}
+
+fn read(path: &Path, untouched: bool) -> Result<Look, Error> {
+    count(&open(path, untouched)?, path)
 }
 
 /// The same on a connection that is there.
-pub(super) fn count(c: &Connection, path: &Path, uses: &Uses) -> Result<Look, Error> {
+pub(super) fn count(c: &Connection, path: &Path) -> Result<Look, Error> {
     let number = |sql: &str| -> rusqlite::Result<u64> {
         let n: Option<i64> = c.query_row(sql, [], |r| r.get(0))?;
         Ok(n.unwrap_or(0).unsigned_abs())
@@ -387,18 +338,16 @@ pub(super) fn count(c: &Connection, path: &Path, uses: &Uses) -> Result<Look, Er
         FROM => {}
         other => stops.push(Stop::Version(other)),
     }
+    let mut others = vec![];
     for name in &there {
         let known = TABLES.iter().any(|(t, _)| t == name);
         if !known && name != HISTORY && !name.starts_with("sqlite_") {
             let quoted = name.replace('"', "\"\"");
-            stops.push(Stop::Unknown(
-                name.clone(),
-                number(&format!("SELECT count(*) FROM \"{quoted}\""))?,
-            ));
+            let rows = number(&format!("SELECT count(*) FROM \"{quoted}\""))?;
+            others.push((name.clone(), rows));
         }
     }
-    let mut of_groups = vec![0; Group::ALL.len()];
-    let mut earlier = 0;
+    let has_a_part = |name| moved::TABLES.into_iter().flatten().any(|t| t.name == name);
     for (name, class) in TABLES {
         if !there.iter().any(|t| t == name) {
             missing.push(name);
@@ -406,66 +355,19 @@ pub(super) fn count(c: &Connection, path: &Path, uses: &Uses) -> Result<Look, Er
         }
         let rows = number(&format!("SELECT count(*) FROM {name}"))?;
         tables.push((name, class, rows));
-        match class {
-            _ if rows == 0 => {}
-            Class::Facts
-                if !moved::TABLES
-                    .iter()
-                    .copied()
-                    .flatten()
-                    .any(|t| t.name == name) =>
-            {
-                stops.push(Stop::NotBuilt(name, rows));
-            }
-            Class::Earlier {
-                read_by: ReadBy::Door | ReadBy::Public,
-                ..
-            } => {
-                if uses.of_one_still_read(name).is_none() {
-                    stops.push(Stop::StillRead(name, rows));
-                }
-            }
-            Class::Earlier {
-                text: Holds::Statement | Holds::Words,
-                ..
-            } => earlier += rows,
-            Class::Host(group) => {
-                for (n, g) in of_groups.iter_mut().zip(Group::ALL) {
-                    *n += if g == group { rows } else { 0 };
-                }
-            }
-            _ => {}
+        if rows > 0 && class == Class::Facts && !has_a_part(name) {
+            stops.push(Stop::NotBuilt(name, rows));
         }
     }
+    let mut no_place = vec![];
     // an earlier version may lack a column that is asked for
     if version == FROM {
-        for (table, which, what) in NOT_PLACED {
+        for (table, which, what) in NO_PLACE {
             let n = number(&format!("SELECT count(*) FROM {table} WHERE {which}"))?;
             if n > 0 {
-                stops.push(Stop::NotPlaced(table, what, n));
+                no_place.push((table, what, n));
             }
         }
-    }
-    for (group, rows) in Group::ALL.into_iter().zip(of_groups) {
-        if uses.used.contains(&group) {
-            stops.push(Stop::InUse(group));
-        } else if rows > 0 && uses.left(group).is_none() {
-            stops.push(Stop::NotSaid(group, rows));
-        }
-    }
-
-    // Telemetry's own table is empty while its sums stand in the graph, where they are moved with it. Its doors are not in the new store
-    let says_nothing =
-        !uses.used.contains(&Group::Telemetry) && uses.left(Group::Telemetry).is_none();
-    let is_told = |s: &Stop| matches!(s, Stop::NotSaid(Group::Telemetry, _));
-    if says_nothing && there.iter().any(|t| t == "cirisgraph_nodes") && !stops.iter().any(is_told) {
-        let sums = number(SUMS)?;
-        if sums > 0 {
-            stops.push(Stop::Sums(sums));
-        }
-    }
-    if earlier > 0 && uses.earlier.is_none() {
-        stops.push(Stop::EarlierNotSaid(earlier));
     }
 
     let bytes_of = |table: &str, column: &str| {
@@ -499,17 +401,16 @@ pub(super) fn count(c: &Connection, path: &Path, uses: &Uses) -> Result<Look, Er
         + BESIDE;
     let folder = std::path::absolute(path)?;
     let free = folder.parent().and_then(free_in);
-    match free {
-        // what is moved already needs no room
-        _ if version >= MARK => {}
-        None => stops.push(Stop::RoomUnknown),
-        Some(free) if free < need => stops.push(Stop::NoRoom),
-        Some(_) => {}
+    // What is moved already needs no room. Where the system does not say how much is free, it is tried
+    if version < MARK && free.is_some_and(|free| free < need) {
+        stops.push(Stop::NoRoom);
     }
     Ok(Look {
         version,
         tables,
         missing,
+        others,
+        no_place,
         statement_bytes,
         blob_bytes,
         file_bytes: std::fs::metadata(path)?.len(),
@@ -543,34 +444,9 @@ impl fmt::Display for Stop {
                 f,
                 "the file is at V{v} and the move starts from V{FROM}. The counts are of what is there"
             ),
-            Self::NotOpenedToTheEnd => write!(
-                f,
-                "the last update of the file was not finished: its next open with the old store does the rest"
-            ),
-            Self::Unknown(t, n) => write!(f, "{t}: {n} rows, a table that this release does not know"),
-            Self::NotPlaced(t, what, n) => {
-                write!(f, "{t}: {n} rows without a place in the new store ({what})")
+            Self::NotOpenedToTheEnd => {
+                write!(f, "the last update of the file was not finished. The move does the rest first")
             }
-            Self::StillRead(t, n) => write!(
-                f,
-                "{t}: {n} rows of an earlier form that this release still reads. The host can say that it does without them"
-            ),
-            Self::InUse(g) => write!(f, "waits for: {}, which the host still uses", g.name()),
-            Self::NotSaid(g, n) => write!(
-                f,
-                "{}: {n} rows. The host has to say whether it still uses them, and if not, whether they are deleted or kept",
-                g.name()
-            ),
-            Self::Sums(n) => write!(
-                f,
-                "telemetry: {n} of its sums stand in the graph. They are moved with it, and the new store has no door of telemetry that reads them there. \
-                 The host has to say whether it still uses telemetry"
-            ),
-            Self::EarlierNotSaid(n) => write!(
-                f,
-                "earlier: {n} rows of an earlier form that this release neither reads nor erases, in tables that can hold text. \
-                 The host has to say whether they are deleted or kept"
-            ),
             Self::NotBuilt(t, n) => {
                 write!(f, "{t}: {n} rows, and this build has no code that moves them")
             }
@@ -579,7 +455,6 @@ impl fmt::Display for Stop {
                 "{t}: {n} rows whose names are made with this device's content master, and it cannot be had: {why}"
             ),
             Self::NoRoom => write!(f, "too little room"),
-            Self::RoomUnknown => write!(f, "the system does not say how much room is free"),
         }
     }
 }
@@ -587,14 +462,11 @@ impl fmt::Display for Stop {
 impl fmt::Display for Look {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         type Which = fn(Class) -> bool;
-        let parts: [(&str, Which); 5] = [
+        let parts: [(&str, Which); 4] = [
             ("the statements", |c| c == Class::Statements),
             ("this device's facts and bytes", |c| c == Class::Facts),
             ("made again", |c| c == Class::MadeAgain),
-            ("stay in the old file", |c| {
-                matches!(c, Class::Host(_) | Class::Own)
-            }),
-            ("of an earlier form", |c| matches!(c, Class::Earlier { .. })),
+            ("not carried over", |c| matches!(c, Class::Left(_))),
         ];
         writeln!(f, "V{}, a file of {} bytes", self.version, self.file_bytes)?;
         for (end, bytes) in ["-wal", "-shm"].into_iter().zip(self.beside_bytes) {
@@ -608,26 +480,23 @@ impl fmt::Display for Look {
             writeln!(f, "\n{title}: {} tables, {rows} rows", of.len())?;
             for (name, class, rows) in of.into_iter().filter(|t| t.2 > 0) {
                 write!(f, "  {rows:>10}  {name}")?;
-                match class {
-                    Class::Host(g) => write!(f, "  ({})", g.name())?,
-                    Class::Earlier { read_by, text } => {
-                        let read = match read_by {
-                            ReadBy::Door => "still read",
-                            ReadBy::Shut => "read only behind a door that is shut",
-                            ReadBy::Public => "a public function reads it",
-                            ReadBy::Nobody => "this release neither reads nor erases it",
-                        };
-                        let text = match text {
-                            Holds::Statement => "can hold a statement's text",
-                            Holds::Words => "can hold words",
-                            Holds::Neither => "holds no text",
-                        };
-                        write!(f, "  ({read}; {text})")?;
-                    }
-                    _ => {}
+                if let Class::Left(why) = class {
+                    write!(f, "  ({why})")?;
                 }
                 writeln!(f)?;
             }
+        }
+        for (table, what, rows) in &self.no_place {
+            writeln!(
+                f,
+                "\n{table}: {rows} rows that are not carried over ({what})"
+            )?;
+        }
+        for (table, rows) in &self.others {
+            writeln!(
+                f,
+                "\n{table}: {rows} rows of a table that is not Persist's. It stays"
+            )?;
         }
         if !self.missing.is_empty() {
             writeln!(f, "\nnot there: {}", self.missing.join(", "))?;

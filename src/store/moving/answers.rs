@@ -94,6 +94,9 @@ struct About {
     /// A node of the graph, and its scope. None where there is no content master: the new store would make one to answer, and there is no graph then.
     #[cfg(feature = "cirisgraph")]
     graph: Vec<(String, String)>,
+    /// Those of them that stay behind with their edges.
+    #[cfg(feature = "cirisgraph")]
+    graph_left: std::collections::BTreeSet<(String, String)>,
 }
 
 /// A value that does not read is in a row that the host goes on without, for all rows were looked at before. Nobody can ask about it.
@@ -132,7 +135,7 @@ fn pairs<A: FromSql, B: FromSql>(
 
 /// So many of them, or one more, from all over the list and with its last, which neither store has.
 fn some_of(all: &[Id], so_many: usize) -> Vec<Id> {
-    let step = all.len().div_ceil(so_many).max(1);
+    let step = 1 + all.len().saturating_sub(1) / so_many;
     let (last, mut some) = (
         all.last(),
         all.iter().step_by(step).copied().collect::<Vec<_>>(),
@@ -282,6 +285,17 @@ impl About {
                     (no_name(), "LOCAL".to_owned()),
                 )?,
             },
+            #[cfg(feature = "cirisgraph")]
+            graph_left: pairs(
+                c,
+                &format!(
+                    "SELECT node_id, scope FROM cirisgraph_nodes WHERE {}",
+                    super::look::nodes_left()
+                ),
+                (no_name(), "LOCAL".to_owned()),
+            )?
+            .into_iter()
+            .collect(),
             agents_records: pairs(
                 c,
                 "SELECT agent, name_key FROM local_agent_records UNION SELECT agent, name_key FROM local_agent_record_views",
@@ -742,15 +756,22 @@ impl Both<'_> {
     async fn the_graph(&mut self, held: &Old, about: &About) -> Result<(), Refused> {
         use crate::graph::{EdgeDirection, GraphScope, GraphService as _};
         let graph = held.as_a_graph();
-        for (id, scope) in &about.graph {
-            let Some(scope) = GraphScope::from_sql_str(scope) else {
+        for (id, scope_word) in &about.graph {
+            let Some(scope) = GraphScope::from_sql_str(scope_word) else {
                 continue;
             };
             let name = hashed(id);
-            let (old, new) = (
+            let is_left = |id: &String| {
+                let node = (id.clone(), scope_word.clone());
+                about.graph_left.contains(&node)
+            };
+            let (mut old, new) = (
                 graph.get_node(id, scope).await.map_err(drop),
                 self.new.get_node(id, scope).await.map_err(drop),
             );
+            if is_left(id) {
+                old = Ok(None);
+            }
             self.same("get_node", &name, &old, &new)?;
             let both = EdgeDirection::Both;
             let (mut old, mut new) = (
@@ -763,6 +784,9 @@ impl Both<'_> {
                     .await
                     .map_err(drop),
             );
+            if let Ok(all) = &mut old {
+                all.retain(|e| !is_left(&e.source_node_id) && !is_left(&e.target_node_id));
+            }
             // SQLite leaves open in which order two of one instant come
             for all in [&mut old, &mut new].into_iter().flatten() {
                 all.sort_by(|a, b| a.edge_id.cmp(&b.edge_id));

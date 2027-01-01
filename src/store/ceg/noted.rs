@@ -13,6 +13,7 @@ use ceg_store::{Error, Result};
 
 use super::later::Later;
 use super::lost::Absence;
+use super::older::{Goes, Older};
 use super::quiet::Quiet;
 use super::{CegRule, HostFiles};
 
@@ -28,6 +29,8 @@ pub(crate) struct Noted {
     /// How many erasures and changes of facts there were since the open, for who looks whether anything is to be tidied.
     erasures: AtomicU64,
     changes: AtomicU64,
+    /// The file that this store was moved from.
+    older: Older,
 }
 
 impl Noted {
@@ -50,6 +53,7 @@ impl Noted {
             looked: std::sync::Mutex::default(),
             erasures: AtomicU64::default(),
             changes: AtomicU64::default(),
+            older: Older::default(),
         };
         Ok((this, found))
     }
@@ -63,6 +67,10 @@ impl Noted {
     /// What is lost or damaged in it.
     pub(super) fn absence(&self) -> &Absence {
         &self.absence
+    }
+
+    pub(super) fn older(&self) -> &Older {
+        &self.older
     }
 
     pub(super) fn erasures(&self) -> u64 {
@@ -156,22 +164,31 @@ writes! {
     set_proof(number: Number, rules: u64, proof: &[u8]) -> ();
     set_proofs(proofs: &[(Number, u64, &[u8])]) -> ();
     put_piece(hash: &Id, len: u64, from: &mut dyn std::io::Read) -> bool;
-    remove_piece(hash: &Id) -> bool;
 }
 
 impl Noted {
-    /// The store's own.
+    /// The store's own, and before it from the older store's file.
     pub(crate) fn erase(&self, row: &Id) -> Result<usize> {
+        self.older.goes_first(Goes::Statement(row))?;
         self.erasures.fetch_add(1, SeqCst);
         let done = self.store.erase(row);
         self.quiet.wrote();
         self.heard(done)
     }
 
-    /// The store's own.
+    /// The store's own, and before it from the older store's file.
     pub(crate) fn erase_voice(&self, statement: &Id) -> Result<bool> {
+        self.older.goes_first(Goes::Statement(statement))?;
         self.erasures.fetch_add(1, SeqCst);
         let done = self.store.erase_voice(statement);
+        self.quiet.wrote();
+        self.heard(done)
+    }
+
+    /// The store's own, and before it from the older store's file.
+    pub(crate) fn remove_piece(&self, hash: &Id) -> Result<bool> {
+        self.older.goes_first(Goes::Bytes(hash))?;
+        let done = self.store.remove_piece(hash);
         self.quiet.wrote();
         self.heard(done)
     }

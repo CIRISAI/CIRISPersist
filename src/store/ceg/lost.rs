@@ -218,7 +218,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "tree_cache_note", "tree_cache_touch", "upsert_edge", "upsert_edition2_key_projection", "upsert_node", "write_back",
     ]),
     ("it is the way to the store, or a help for tests", &[
-        "content_master_kind_if_there", "keyed", "open", "open_in_memory", "pause_after_tombstone_precheck", "seed_content_master",
+        "content_master_kind_if_there", "keyed", "open", "open_in_memory", "open_whatever_is_beside", "open_with", "pause_after_tombstone_precheck", "seed_content_master",
         "statements", "store",
     ]),
 ];
@@ -1235,6 +1235,7 @@ impl Absence {
                 facts.map(|l| l.at).min()
             }),
             left_at_move: met.left_at_move.clone(),
+            old_file: crate::store::moving::over::OldFile::Empty,
             statements_lost: self.0.statements_lost || index.iter().any(|n| n.statements_lost),
             losses: index.iter().fold(self.0.counts, |c, n| Counts {
                 facts: c.facts.max(n.counts.facts),

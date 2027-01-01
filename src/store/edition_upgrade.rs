@@ -440,12 +440,24 @@ pub(crate) mod sqlite {
         Ok(n > 0)
     }
 
+    /// What the first migration of every CIRIS agent before 2.9 made in its own database.
+    const AN_OLD_AGENTS: [&str; 3] = ["graph_nodes", "tasks", "thoughts"];
+    /// The agent looks for these words in the refusal and puts the file aside. They stay as they are.
+    pub(crate) const MADE_BY_AN_OLD_AGENT: &str = "an agent from before 2.9 made it";
+
     /// [`find`] on an open connection.
     pub(crate) fn find_on(conn: &Connection) -> Result<StoreFinding, Error> {
         let tables = tables(conn)?;
         if !tables.iter().any(|t| t == HISTORY) {
             return Ok(if tables.is_empty() {
                 StoreFinding::Absent
+            } else if AN_OLD_AGENTS
+                .iter()
+                .all(|t| tables.iter().any(|there| there == t))
+            {
+                StoreFinding::Foreign {
+                    detail: MADE_BY_AN_OLD_AGENT.to_owned(),
+                }
             } else {
                 StoreFinding::Foreign {
                     detail: format!(

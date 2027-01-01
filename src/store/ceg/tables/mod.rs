@@ -404,7 +404,8 @@ impl Table {
         places
     }
 
-    /// The facts of a record as they stand in a store that had none: what moves a store over writes these, and compares them.
+    /// The facts of a record as they stand in a store that had none, each with its space, its key and its value: what moves a store over writes these, and compares them.
+    #[allow(clippy::type_complexity)]
     pub fn facts_of(&self, row: &Row) -> Kept<Vec<(Space, Vec<u8>, Vec<u8>)>> {
         let key = self.key_of(row)?;
         let places = self.places_of(row, &key).into_iter();

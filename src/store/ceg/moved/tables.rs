@@ -8,6 +8,29 @@ use rusqlite::Row as Line;
 use super::super::tables::{Cell, Row, Table as Records};
 use crate::store::moving::facts::{Fact, NotRead, Table};
 
+/// Every row of one of SQLite's tables, or those of a condition. The host is told of a row by its number in that table, for the key of most is a text.
+#[allow(unused_macros)]
+macro_rules! rows_of {
+    ($records:path, $name:literal) => {
+        rows_of!($records, $name, "1")
+    };
+    ($records:path, $name:literal, $which:literal) => {
+        Table {
+            name: $name,
+            select: concat!(
+                "SELECT rowid AS _line, * FROM ",
+                $name,
+                " WHERE ",
+                $which,
+                " ORDER BY rowid"
+            ),
+            key: &["_line"],
+            facts: |line, _| of_a_record(&$records, line),
+            ..crate::store::moving::facts::PLAIN
+        }
+    };
+}
+
 /// All of them.
 pub(super) const TABLES: &[Table] = &[];
 
@@ -18,7 +41,8 @@ pub(super) const LEFT_OUT: &[(&str, &str, &str)] = &[];
 /// A line as the record that the new store keeps.
 pub(super) fn of_a_record(records: &Records, line: &Line<'_>) -> Result<Vec<Fact>, NotRead> {
     let mut row = Row::default();
-    for column in line.as_ref().column_names() {
+    let columns = line.as_ref().column_names();
+    for column in columns.filter(|c| *c != "_line") {
         let value = line.get_ref(column).map_err(|_| NotRead(records.name))?;
         let cell = match value {
             ValueRef::Null => continue,
@@ -60,14 +84,25 @@ mod tests {
     fn a_row_keeps_every_value_as_it_is() {
         let c = rusqlite::Connection::open_in_memory().unwrap();
         c.execute_batch(
-            "CREATE TABLE notes (id TEXT, at TEXT, n INTEGER, x REAL, b BLOB, nothing TEXT); \
+            "CREATE TABLE notes (id TEXT, at TEXT, n INTEGER, x REAL, b BLOB, empty TEXT); \
              INSERT INTO notes VALUES ('a', '2027-01-01T00:00:00.000001Z', -5, 1.5, x'00ff', NULL), \
                                       ('b', 'no time', 0, 2.0, x'', NULL), ('c', CAST(x'ff' AS TEXT), 0, 0, x'', NULL)",
         )
         .unwrap();
-        let mut st = c.prepare("SELECT * FROM notes ORDER BY id").unwrap();
+        let table = rows_of!(NOTES, "notes", "id <> 'd'");
+        let mut st = c.prepare(table.select).unwrap();
         let all = st
-            .query_map([], |line| Ok(of_a_record(&NOTES, line)))
+            .query_map([], |line| {
+                let name = table.name_of(line)?;
+                assert!(
+                    name.len() == 16 && name.ends_with(['1', '2', '3']),
+                    "{name}"
+                );
+                Ok((table.facts)(
+                    line,
+                    &crate::store::moving::facts::Given::default(),
+                ))
+            })
             .unwrap();
         let all: Vec<_> = all.map(Result::unwrap).collect();
         let first = all[0].as_ref().unwrap();

@@ -281,7 +281,7 @@ impl Copy {
     }
 
     /// Open what is in the folder, a copy or a store in use. Damage does not stop this: [`Self::hurt`].
-    fn open_as_it_is(folder: &Path) -> Result<Self> {
+    pub(crate) fn open_as_it_is(folder: &Path) -> Result<Self> {
         let (files, index, at) = files_of(folder)?;
         let lock = files.lock()?;
         Self::on(files, index, at, lock)
@@ -417,6 +417,39 @@ impl Copy {
             })
             .collect();
         self.store.put(&puts).map(drop)
+    }
+
+    /// Whether this statement is here and reads, or was erased here.
+    pub(crate) fn is_whole(&self, statement: &Id) -> Result<bool> {
+        let there = self.store.statement(statement)?;
+        Ok(there.is_some_and(|v| !matches!(v.text, Text::Damaged)))
+    }
+
+    /// Keep a statement again that was lost here. What was merged into it since stays, where that is not lost too.
+    pub(crate) fn take_back(&self, m: &Moved) -> Result<bool> {
+        let merged = matches!(self.store.fact(spaces::RECEIPTS, &m.statement), Ok(Some(_)));
+        if !merged {
+            self.put(std::slice::from_ref(m))?;
+            return Ok(true);
+        }
+        let put = Put {
+            statement: m.statement,
+            row: m.row,
+            first_held: m.first_held as u64,
+            bytes: &m.bytes,
+        };
+        self.store.put(&[put])?;
+        Ok(true)
+    }
+
+    /// Keep these bytes again, if they are not here as they were.
+    pub(crate) fn take_bytes_back(&self, piece: &Piece) -> Result<bool> {
+        if self.hash_of_piece(&piece.hash).ok().flatten() == Some(piece.hash) {
+            return Ok(false);
+        }
+        self.store.remove_piece(&piece.hash)?;
+        self.put_bytes(piece)?;
+        Ok(true)
     }
 
     /// Keep these facts, but for those that are here already. False: one is here with another value, so this is a copy of another state of the older store.
