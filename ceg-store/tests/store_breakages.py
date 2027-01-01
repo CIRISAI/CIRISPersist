@@ -117,7 +117,7 @@ ALL = [
     ("the number of names is told once", [(N, "|| !self.damage.is_empty() || self.given > 0;", "|| !self.damage.is_empty();"), (N, "other(&mut b, MADE, self.given as u64, (0, 0), \"\");", "other(&mut b, MADE, 0, (0, 0), \"\");")], "store_asked", ""),
     # the old index was asked for the names of lost facts, the open was killed, and then more is lost
     ("what the old index said counts for what is lost since", [(N, "self.asked.is_some() && has.is_none_or(|has| has == self.had)", "self.asked.is_some()")], "store_two_losses", "second_loss"),
-    ("a loss that was judged is told once more", [(M, "            w.told = w.told.map(|_| Default::default());\n", "")], LOST, "that_was_judged"),
+    ("a loss that was judged is told once more", [(M, "as with a change\n            w.told = w.told.map(|_| Default::default());\n", "as with a change\n")], LOST, "that_was_judged"),
     ("nor is it seen where an index was only begun", [(L, "(from == Default::default()).then(", "all.then(")], "store_two_losses", "second_loss"),
     ("a damaged header hides nothing", [(L, "Harm::Segment | Harm::Header | Harm::BegunAnew", "Harm::Segment | Harm::BegunAnew")], "store_unheld", "a_header"),
     ("names are not written down where an open was stopped before", [(N, "(self.asked, self.written.1, self.had) = (covered, false, has.unwrap_or(0));", "(self.asked, self.had) = (covered, has.unwrap_or(0));")], "store_two_losses", "what"),
