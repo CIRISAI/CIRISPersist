@@ -23,10 +23,14 @@
 //! })
 //! ```
 //!
-//! A read that only lists takes no lock: `self.store("list_tasks", move |store| ..)`.
+//! A read that walks a list, or reads more than one record, is a [`super::CegBackend::listing`]: `self.listing("list_tasks", move |store| ..)`. It sees one moment. One that
+//! gets a single record by its key needs no more than `self.store("get_task", move |store| ..)`.
 //!
-//! **Damage.** A damaged record is an error where it is asked for by its key, and is passed over in a list; the store counts
-//! it when it is met ([`super::noted`]). It can be written anew and deleted.
+//! **Damage.** A damaged record is an error where it is asked for by its key, and in a list too, as on SQLite. It can be written anew and deleted. A list that had
+//! better give the rest says so: `TASKS.serving("list_tasks").each_in(..)` passes it over, and the store counts each such answer under that name
+//! ([`super::lost::Absence::left_out`]). Never where a record that is missing would let something through, and never to ask whether there is one.
+//!
+//! **Loss.** If facts were lost, a place can be left without its record, and a record without its place. The next open puts that right ([`put_right`]).
 #![allow(dead_code)] // until every table is here
 #[cfg(feature = "cirislens_correlations")]
 mod correlations;
@@ -36,12 +40,14 @@ mod deferrals;
 pub(super) mod secrets;
 #[cfg(feature = "cirislens_tasks")]
 mod tasks;
+#[cfg(test)]
+mod tests;
 #[cfg(feature = "cirislens_thoughts")]
 mod thoughts;
 #[cfg(feature = "cirislens_tickets")]
 mod tickets;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ceg_store::types::Space;
 use ceg_store::Error as StoreError;
@@ -402,6 +408,16 @@ impl Table {
         places
     }
 
+    /// The facts of a record as they stand in a store that had none, each with its space, its key and its value: what moves a store over writes these, and compares them.
+    #[allow(clippy::type_complexity)]
+    pub fn facts_of(&self, row: &Row) -> Kept<Vec<(Space, Vec<u8>, Vec<u8>)>> {
+        let key = self.key_of(row)?;
+        let places = self.places_of(row, &key).into_iter();
+        let mut facts = vec![(self.rows, key, encode(row)?)];
+        facts.extend(places.map(|place| (self.lists, place, vec![])));
+        Ok(facts)
+    }
+
     /// Write a record, new or in the place of the one with its key. `batch` must not have that record yet.
     pub fn put(&self, store: &CegStore, batch: &mut Batch, row: &Row) -> Kept<()> {
         let key = self.key_of(row)?;
@@ -428,7 +444,12 @@ impl Table {
         Ok(true)
     }
 
-    /// The first record of a list: for what is there once at most.
+    /// The lists of this kind without the records that cannot be read, for the read of this name.
+    pub fn serving(&'static self, read: &'static str) -> Serving {
+        Serving { table: self, read }
+    }
+
+    /// The first record of a list: for what is there once at most. One that cannot be read is the error, and never "there is none".
     pub fn first_in(&self, store: &CegStore, list: &[u8]) -> Kept<Option<Row>> {
         let mut first = None;
         self.each_in(store, list, list, &mut |row| {
@@ -438,7 +459,7 @@ impl Table {
         Ok(first)
     }
 
-    /// The records of a list, in the order of their places, from the place `from` on. `each` says whether to go on.
+    /// The records of a list, in the order of their places, from the place `from` on. `each` says whether to go on. One that cannot be read is the error.
     pub fn each_in(
         &self,
         store: &CegStore,
@@ -446,9 +467,20 @@ impl Table {
         from: &[u8],
         each: &mut dyn FnMut(Row) -> Kept<bool>,
     ) -> Kept<()> {
+        self.walk_in(store, list, from, &|key| self.get(store, key), each)
+    }
+
+    fn walk_in(
+        &self,
+        store: &CegStore,
+        list: &[u8],
+        from: &[u8],
+        get: Get<'_>,
+        each: &mut dyn FnMut(Row) -> Kept<bool>,
+    ) -> Kept<()> {
         walk(store, self.lists, list, from, &mut |place| {
             let at = place.len().saturating_sub(self.key_len());
-            match passed_over(self.get(store, &place[at..]))? {
+            match get(&place[at..])? {
                 Some(row) => each(row),
                 None => Ok(true),
             }
@@ -464,6 +496,17 @@ impl Table {
         from: &[u8],
         each: &mut dyn FnMut(Vec<Row>) -> Kept<bool>,
     ) -> Kept<()> {
+        self.walk_groups(store, list, from, &|key| self.get(store, key), each)
+    }
+
+    fn walk_groups(
+        &self,
+        store: &CegStore,
+        list: &[u8],
+        from: &[u8],
+        get: Get<'_>,
+        each: &mut dyn FnMut(Vec<Row>) -> Kept<bool>,
+    ) -> Kept<()> {
         let (mut head, mut group, mut goes_on) = (vec![], vec![], true);
         walk(store, self.lists, list, from, &mut |place| {
             let at = place.len().saturating_sub(self.key_len());
@@ -472,7 +515,7 @@ impl Table {
             }
             head = place[..at].to_vec();
             if goes_on {
-                group.extend(passed_over(self.get(store, &place[at..]))?);
+                group.extend(get(&place[at..])?);
             }
             Ok(goes_on)
         })?;
@@ -494,7 +537,7 @@ impl Table {
             self.rows,
             &[],
             from,
-            &mut |key| match passed_over(self.get(store, key))? {
+            &mut |key| match self.get(store, key)? {
                 Some(row) => each(row),
                 None => Ok(true),
             },
@@ -540,12 +583,96 @@ impl Table {
     }
 }
 
-/// A damaged record in a list is passed over. It was counted when it was met.
-fn passed_over(read: Kept<Option<Row>>) -> Kept<Option<Row>> {
-    match read {
-        Err(StoreError::Damaged { .. } | StoreError::Invalid(_)) => Ok(None),
-        read => read,
+/// How a list gets a record by its key.
+type Get<'a> = &'a dyn Fn(&[u8]) -> Kept<Option<Row>>;
+
+/// The lists of a table for a read that gives the rest where a record cannot be read ([`Table::serving`]).
+pub(crate) struct Serving {
+    table: &'static Table,
+    read: &'static str,
+}
+
+impl Serving {
+    fn get(&self, store: &CegStore, key: &[u8]) -> Kept<Option<Row>> {
+        let read = self.table.get(store, key);
+        match &read {
+            // bytes that are whole and say nothing: nobody has counted that yet
+            Err(StoreError::Invalid(_)) => store.absence().damaged_fact(self.table.rows, key),
+            Err(StoreError::Damaged { .. }) => {}
+            _ => return read,
+        }
+        store.absence().left_out(self.read);
+        Ok(None)
     }
+
+    /// [`Table::each_in`] without what cannot be read.
+    pub fn each_in(
+        &self,
+        store: &CegStore,
+        list: &[u8],
+        from: &[u8],
+        each: &mut dyn FnMut(Row) -> Kept<bool>,
+    ) -> Kept<()> {
+        let get = |key: &[u8]| self.get(store, key);
+        self.table.walk_in(store, list, from, &get, each)
+    }
+
+    /// [`Table::each_group_in`] without what cannot be read.
+    pub fn each_group_in(
+        &self,
+        store: &CegStore,
+        list: &[u8],
+        from: &[u8],
+        each: &mut dyn FnMut(Vec<Row>) -> Kept<bool>,
+    ) -> Kept<()> {
+        let get = |key: &[u8]| self.get(store, key);
+        self.table.walk_groups(store, list, from, &get, each)
+    }
+}
+
+/// **Put the lists of these tables right**, for a store that lost facts, before anybody else has it. A place without its record goes, or its parent could never be deleted
+/// and the record written anew would stand in the list twice; a record that is missing in a list comes back into it. The places of a record that cannot be read stay,
+/// and so does a fact of the table as a whole that is kept among its lists: its key is no longer than a record's.
+/// How many facts were written for it.
+pub(super) fn put_right(store: &CegStore, tables: &[&Table]) -> Kept<usize> {
+    let mut all = 0;
+    for table in tables {
+        let (mut wanted, mut unread) = (BTreeSet::new(), BTreeSet::new());
+        walk(store, table.rows, &[], &[], &mut |key| {
+            match table.get(store, key) {
+                Ok(Some(row)) => wanted.extend(table.places_of(&row, key)),
+                Err(StoreError::Damaged { .. } | StoreError::Invalid(_)) => {
+                    unread.insert(key.to_vec());
+                }
+                read => drop(read?),
+            }
+            Ok(true)
+        })?;
+        let mut gone = vec![];
+        walk(store, table.lists, &[], &[], &mut |place| {
+            // a place has the byte of its list before the record's key. What is shorter is a fact of the table as a whole
+            let Some(at) = place
+                .len()
+                .checked_sub(table.key_len())
+                .filter(|at| *at > 0)
+            else {
+                return Ok(true);
+            };
+            if !wanted.remove(place) && !unread.contains(&place[at..]) {
+                gone.push(place.to_vec());
+            }
+            Ok(true)
+        })?;
+        all += wanted.len() + gone.len();
+        let mut batch = Batch::default();
+        gone.into_iter()
+            .for_each(|place| batch.delete(table.lists, place));
+        wanted
+            .into_iter()
+            .for_each(|place| batch.put(table.lists, place, vec![]));
+        batch.write(store)?;
+    }
+    Ok(all)
 }
 
 /// The keys of a space that begin with `prefix`, in order, from `from` on. `each` says whether to go on.

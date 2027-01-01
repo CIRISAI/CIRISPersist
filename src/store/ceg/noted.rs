@@ -13,6 +13,7 @@ use ceg_store::{Error, Result};
 
 use super::later::Later;
 use super::lost::Absence;
+use super::older::{Goes, Older};
 use super::quiet::Quiet;
 use super::{CegRule, HostFiles};
 
@@ -28,6 +29,10 @@ pub(crate) struct Noted {
     /// How many erasures and changes of facts there were since the open, for who looks whether anything is to be tidied.
     erasures: AtomicU64,
     changes: AtomicU64,
+    /// How many of these have ended.
+    changed: AtomicU64,
+    /// The file that this store was moved from.
+    older: Older,
 }
 
 impl Noted {
@@ -50,6 +55,8 @@ impl Noted {
             looked: std::sync::Mutex::default(),
             erasures: AtomicU64::default(),
             changes: AtomicU64::default(),
+            changed: AtomicU64::default(),
+            older: Older::default(),
         };
         Ok((this, found))
     }
@@ -65,12 +72,23 @@ impl Noted {
         &self.absence
     }
 
+    pub(super) fn older(&self) -> &Older {
+        &self.older
+    }
+
     pub(super) fn erasures(&self) -> u64 {
         self.erasures.load(SeqCst)
     }
 
     pub(super) fn changes(&self) -> u64 {
         self.changes.load(SeqCst)
+    }
+
+    /// How many changes of facts there were, if none is under way. Where it is the same before and after some reads, they saw one moment.
+    pub(super) fn still(&self) -> Option<u64> {
+        // in this order: one that begins between the two is seen
+        let done = self.changed.load(SeqCst);
+        Some(self.changes()).filter(|begun| *begun == done)
     }
 
     /// If a write failed and the store has stopped by it, that is told with the store's own word for it.
@@ -121,8 +139,17 @@ impl Noted {
 
     /// The store's own. What it writes or deletes is not named as damaged any more.
     pub(crate) fn change(&self, changes: &[Change]) -> Result<()> {
+        /// Also where the store panics in it.
+        struct Ends<'a>(&'a AtomicU64);
+        impl Drop for Ends<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, SeqCst);
+            }
+        }
         self.changes.fetch_add(1, SeqCst);
+        let ends = Ends(&self.changed);
         let done = self.later.with(&self.store, changes);
+        drop(ends);
         self.quiet.wrote();
         self.heard(done)?;
         self.absence.written(changes);
@@ -156,22 +183,31 @@ writes! {
     set_proof(number: Number, rules: u64, proof: &[u8]) -> ();
     set_proofs(proofs: &[(Number, u64, &[u8])]) -> ();
     put_piece(hash: &Id, len: u64, from: &mut dyn std::io::Read) -> bool;
-    remove_piece(hash: &Id) -> bool;
 }
 
 impl Noted {
-    /// The store's own.
+    /// The store's own, and before it from the older store's file.
     pub(crate) fn erase(&self, row: &Id) -> Result<usize> {
+        self.older.goes_first(Goes::Statement(row))?;
         self.erasures.fetch_add(1, SeqCst);
         let done = self.store.erase(row);
         self.quiet.wrote();
         self.heard(done)
     }
 
-    /// The store's own.
+    /// The store's own, and before it from the older store's file.
     pub(crate) fn erase_voice(&self, statement: &Id) -> Result<bool> {
+        self.older.goes_first(Goes::Statement(statement))?;
         self.erasures.fetch_add(1, SeqCst);
         let done = self.store.erase_voice(statement);
+        self.quiet.wrote();
+        self.heard(done)
+    }
+
+    /// The store's own, and before it from the older store's file.
+    pub(crate) fn remove_piece(&self, hash: &Id) -> Result<bool> {
+        self.older.goes_first(Goes::Bytes(hash))?;
+        let done = self.store.remove_piece(hash);
         self.quiet.wrote();
         self.heard(done)
     }
@@ -183,5 +219,28 @@ impl Deref for Noted {
 
     fn deref(&self) -> &Inner {
         &self.store
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::ceg::{CegBackend, Failed};
+
+    /// A list that begins while a change is under way cannot tell by the count alone that it saw one moment: the change was counted before, and is done after.
+    #[tokio::test]
+    async fn a_change_under_way_is_no_stillness() {
+        let backend = CegBackend::open_in_memory().await.unwrap();
+        let done = backend.store("a test", |store| {
+            let before = store.still();
+            assert!(before.is_some());
+            // as `change` does it, stopped in its middle
+            store.changes.fetch_add(1, SeqCst);
+            assert_eq!(store.still(), None);
+            store.changed.fetch_add(1, SeqCst);
+            assert_eq!(store.still(), before.map(|n| n + 1));
+            Ok::<_, Failed<crate::store::Error>>(())
+        });
+        done.await.unwrap();
     }
 }

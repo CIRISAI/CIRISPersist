@@ -546,7 +546,8 @@ fn a_loss_is_told_before_it_is_written_over() {
             let disk = SimDisk(image.iter().map(|(name, f)| (name.clone(), Arc::new(f.clone()))).collect());
             let files = SimFiles::from_disk(disk.clone(), true);
             // the caller cannot write it down: then nothing was written over
-            let full = Log::open_saying(Arc::new(files.clone()), settings, index.covers, &mut |_| Err(Error::Full));
+            let full =
+                Log::open_saying(Arc::new(files.clone()), settings, index.covers, &TestRule, &mut |_| Err(Error::Full));
             match full.map(drop) {
                 Err(Error::Full) => assert!(files.disk() == disk, "{what}"),
                 // what the walk finds stays as it is
@@ -561,7 +562,8 @@ fn a_loss_is_told_before_it_is_written_over() {
                 f.write_at(b"lost", 0)?;
                 f.sync()
             };
-            let (log, found) = Log::open_saying(Arc::new(files.clone()), settings, index.covers, &mut say).unwrap();
+            let (log, found) =
+                Log::open_saying(Arc::new(files.clone()), settings, index.covers, &TestRule, &mut say).unwrap();
             assert!(times == 1 || what == "the last segment gone", "{what}: {times} times");
             let from = |fits| if fits { index.covers } else { Default::default() };
             let damage = log.walk(from(found.index_fits), &TestRule, &mut |_| Ok(())).unwrap();
@@ -580,7 +582,7 @@ fn a_loss_is_told_before_it_is_written_over() {
                         told |= of_facts(damage);
                         Ok(())
                     };
-                    let opened = Log::open_saying(Arc::new(files), settings, index.covers, &mut say);
+                    let opened = Log::open_saying(Arc::new(files), settings, index.covers, &TestRule, &mut say);
                     let (log, found) = opened.unwrap_or_else(|e| panic!("{what}, after {after}, disk {variant}: {e}"));
                     told |= of_facts(&log.walk(from(found.index_fits), &TestRule, &mut |_| Ok(())).unwrap());
                     assert!(told, "{what}, after {after}, disk {variant}: forgotten");

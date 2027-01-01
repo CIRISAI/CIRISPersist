@@ -207,47 +207,14 @@ pub struct Pair {
     moves: bool,
 }
 
-/// Move the SQLite store at this address, as a host does it at its start. The address of the new one.
+/// The address of the new store beside the SQLite store at this address. Its first open moves the old one there.
 #[cfg(feature = "ceg")]
 fn moved(url: &str) -> String {
-    use ciris_persist::store::moving::look::Stop;
-    use ciris_persist::store::moving::over::{move_store, How, Outcome, Refused};
     let path = url
         .strip_prefix("sqlite:///")
         .expect("an SQLite store in a file");
-    let on = |_| std::ops::ControlFlow::Continue(());
-    let go = || move_store(path.as_ref(), &How::default(), &mut { on });
-    let mut done = go();
-    // The names of a graph are made with the content master, and the device of this world may have none yet. A host goes on with the old
-    // store then, makes it there when it opens the room state, and moves at its next start.
-    if matches!(&done, Err(Refused::Stops(l)) if matches!(l.stops[..], [Stop::NoMaster(..)])) {
-        make_the_master(path);
-        done = go();
-    }
-    match done {
-        Ok(Outcome::New {
-            folder,
-            old_still_holds: None,
-            ..
-        }) => format!("ceg://{}", folder.display()),
-        other => panic!("the store is not moved: {other:?}"),
-    }
-}
-/// The first content master of the SQLite store at `path`, made as a host's engine makes it.
-#[cfg(feature = "ceg")]
-fn make_the_master(path: &str) {
-    use ciris_persist::federation::BlobStorage as _;
-    use ciris_persist::store::{sqlite::SqliteBackend, Backend as _};
-    let made = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("a runtime")
-        .block_on(async {
-            let old = SqliteBackend::open(path).await.expect("the old store");
-            old.run_migrations().await.expect("its migrations");
-            old.load_or_init_content_master().await
-        });
-    made.expect("the master");
+    let folder = ciris_persist::store::moving::over::folder_of(path.as_ref());
+    format!("ceg://{}", folder.display())
 }
 #[cfg(not(feature = "ceg"))]
 fn moved(_: &str) -> String {

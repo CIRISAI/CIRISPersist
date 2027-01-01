@@ -13,7 +13,7 @@ page has what the help does not say: how to read what `check` prints, and what t
 
 1. **Stop the program that has the store.** The tool refuses a store that is held (exit 2).
 2. **Copy the whole folder**, and work on the copy. Every open of a store mends what it can, and what it mends is gone as evidence.
-3. **Do not delete `index`, `not-told`, `facts-indexed` or `facts-lost` from the only copy.** They can be all that has the names of lost facts.
+3. **Do not delete `index`, `not-told`, `facts-indexed` or `facts-lost` from the only copy.** They can be all that has the names of lost facts. The last two are in two files each, the second with `-2`; the store writes the one again that is missing.
 4. **Never carry an index file from one folder to another.** It can be believed though it is wrong (`PROOF.md`, "What is not shown").
 
 ## The four commands

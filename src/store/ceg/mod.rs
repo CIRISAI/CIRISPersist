@@ -54,6 +54,7 @@ mod lost;
 pub(crate) mod moved;
 mod not_kept;
 mod noted;
+mod older;
 mod rule;
 mod settings;
 mod shared;
@@ -189,6 +190,8 @@ pub struct News {
     /// **What the move from the older store left out**, because it was damaged there and the host said to go on without it, and what nobody had offered
     /// again when this store was opened. With a fact among it, `records_lost` is true.
     pub left_at_move: Vec<LeftAtMove>,
+    /// **What is in the file of the older store that this one was moved from.** `Holds`: what was moved is in it still, and why. Each start tries again.
+    pub old_file: crate::store::moving::over::OldFile,
     /// Signed statements were lost, for good, and nobody knows which. So a statement or a row that is not found may have been here: ask
     /// others for it. One whose id is known does not count here, for it is named as damaged. No answer in [`News::answers`] goes by this.
     pub statements_lost: bool,
@@ -249,6 +252,7 @@ impl News {
             && self.facts_named == 0
             && !self.records_lost
             && self.left_at_move.is_empty()
+            && !matches!(self.old_file, crate::store::moving::over::OldFile::Holds(_))
             && !self.statements_lost
             && self.damage_at_open.is_empty()
             && self.damaged.is_empty()
@@ -418,6 +422,15 @@ impl OpenStore {
         let waits = blobs::at_open(&store, store.absence())?;
         let words = erase::at_open(&store)?;
         halt_record::at_open(&store)?;
+        if !store.absence().sure() {
+            let put_right = tables::put_right(&store, tables::ALL)?;
+            if put_right > 0 {
+                tracing::warn!(
+                    put_right,
+                    "ceg: facts were lost, and lists of this device's own records were put right"
+                );
+            }
+        }
         let held = held::HeldState::open(&store)?;
         let newest_at_open = store.newest()?.map_or(0, |held| held.number);
         Ok(Self {
@@ -473,6 +486,30 @@ impl OpenStore {
     }
 }
 
+/// Why a folder was not opened.
+enum NotOpened {
+    Store(ceg_store::Error),
+    Move(Box<crate::store::moving::over::Refused>),
+}
+
+impl From<ceg_store::Error> for NotOpened {
+    fn from(e: ceg_store::Error) -> Self {
+        Self::Store(e)
+    }
+}
+
+impl From<std::io::Error> for NotOpened {
+    fn from(e: std::io::Error) -> Self {
+        Self::Store(e.into())
+    }
+}
+
+impl From<Box<crate::store::moving::over::Refused>> for NotOpened {
+    fn from(why: Box<crate::store::moving::over::Refused>) -> Self {
+        Self::Move(why)
+    }
+}
+
 impl CegBackend {
     /// A new open of a folder that this test has let go. (Not an `async fn`: those of this type are the store's, and
     /// each has to be in a list of `lost.rs`.)
@@ -490,29 +527,26 @@ impl CegBackend {
     /// power cut, where the system keeps its word about a sync.
     ///
     /// # Errors
-    /// The folder cannot be used, another process has it open, or its log is damaged beyond reading. Or there is no store in it and one of SQLite's beside it, which the move
-    /// (`store::moving`) has to bring here first: a store that is begun here would hide that one.
+    /// The folder cannot be used, another process has it open, or its log is damaged beyond reading. Or there is a store of SQLite beside it that could not be moved here:
+    /// [`crate::store::Error::NotMoved`] says why, and that store is as it was.
     pub async fn open(folder: impl Into<PathBuf>) -> Result<Self, crate::store::Error> {
-        let folder = folder.into();
-        let beside = folder.clone();
-        crate::host::rt::dispatch_blocking(move || {
-            crate::store::moving::over::before_a_new_one(&beside)
-        })
-        .await
-        .map_err(|e| crate::store::Error::Backend(format!("a move to this store: {e}")))?;
-        Self::open_whatever_is_beside(folder).await
+        Self::open_with(folder.into(), true).await
     }
 
     /// The same, also where a store of SQLite is beside the folder. For a test whose address of SQLite stands for this store (`under_test`).
     pub(crate) async fn open_whatever_is_beside(
         folder: PathBuf,
     ) -> Result<Self, crate::store::Error> {
+        Self::open_with(folder, false).await
+    }
+
+    async fn open_with(folder: PathBuf, moves: bool) -> Result<Self, crate::store::Error> {
         #[cfg(any(test, feature = "ceg-under-test"))]
         if let Some(opened) = Self::open_named(&folder) {
             return opened;
         }
         crate::host::rt::dispatch_blocking(move || {
-            Self::open_now(&folder, Durability::Synced, None)
+            Self::open_now(&folder, Durability::Synced, None, moves)
         })
         .await
     }
@@ -529,26 +563,38 @@ impl CegBackend {
         crate::host::rt::dispatch_blocking(|| {
             let folder = TemporaryFolder::new();
             let path = folder.path().to_owned();
-            Self::open_now(&path, Durability::BestEffort, Some(folder))
+            Self::open_now(&path, Durability::BestEffort, Some(folder), false)
         })
         .await
     }
 
+    /// `moves`: a store of SQLite beside the folder is moved here first, and by this process only once, whoever opens it how often.
     fn open_now(
         path: &Path,
         durability: Durability,
         folder: Option<TemporaryFolder>,
+        moves: bool,
     ) -> Result<Self, crate::store::Error> {
         let open = |place| {
+            let older = match moves {
+                true => Some(crate::store::moving::at_open::before(path).map_err(Box::new)?),
+                false => None,
+            };
             let files = || HostFiles::new(path, durability);
             let mut open = OpenStore::on(files, Some(path), false)?;
+            if let Some(older) = older {
+                open.store.older().is(older);
+            }
             open.folder = folder;
             open.path = path.canonicalize()?;
             open._place = Some(place);
-            Ok::<_, ceg_store::Error>(open)
+            Ok::<_, NotOpened>(open)
         };
         let open = shared::store_of(path, open);
-        let open = open.map_err(|e| said::<crate::store::Error>("open", &e))?;
+        let open = open.map_err(|e| match e {
+            NotOpened::Store(e) => said::<crate::store::Error>("open", &e),
+            NotOpened::Move(why) => crate::store::Error::NotMoved(why),
+        })?;
         if durability == Durability::Synced {
             open.store.quiet().begin(&open);
             if open.look_beside.swap(false, SeqCst) {
@@ -597,6 +643,7 @@ impl CegBackend {
             .absence()
             .news(around, store.index_news(), store.trouble());
         news.index_look = *store.looked();
+        news.old_file = store.older().said();
         news
     }
 
@@ -778,6 +825,27 @@ impl CegBackend {
             let done = work(&open.store);
             open.index_met();
             done.map_err(|failed| failed.said(function))
+        })
+        .await
+    }
+
+    /// **For a read that walks a list**, or that reads several facts which belong together. Between two of its reads somebody may write, and a record that moved to another
+    /// place of the list would be missing, or come twice. So where a fact was written meanwhile the work is done once more, and nobody writes then. It may not take the lock itself.
+    pub(crate) async fn listing<T, E, W>(&self, function: &'static str, work: W) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: BackendError + Send + 'static,
+        W: Fn(&CegStore) -> Result<T, Failed<E>> + Send + 'static,
+    {
+        self.statements(function, move |s| {
+            if let Some(begun) = s.store.still() {
+                let done = work(s.store);
+                if s.store.changes() == begun {
+                    return done;
+                }
+            }
+            let _alone = s.lock();
+            work(s.store)
         })
         .await
     }

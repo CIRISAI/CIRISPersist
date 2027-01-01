@@ -1,5 +1,12 @@
 # Step 4: moving a store over
 
+> **Since 64.0.0 an open of the store does this by itself**, and [../MOVE.md](../MOVE.md) says what a host and an operator see of it. This page is the record of how the move was made and tested. What has changed since:
+>
+> - Nobody is asked any more which tables a host still uses (`Uses`), which damaged rows it does without by name, or whether a volume without syncs will do. Every table of a host that is in use is moved; the reasons of the others stand in `src/store/moving/tables.rs`.
+> - The old file keeps its content until the next start, or until something that is in it is erased (`src/store/ceg/older.rs`). Before, it was emptied right behind the mark.
+> - Where the new store has lost something by then, its statements and bytes come back from the old file, and that stays from then on (the line 9003 behind the mark).
+> - The questions to both stores (section 3) are asked in tests only, for SQLite's backend is gone from the product. The comparison line by line is always made.
+
 It moves the SQLite store of Persist 63.10.0 into the CEG store, once and one way. What becomes of each table is in [FACTS.md](FACTS.md).
 
 **How to read a claim.** "Ran" means that a script or a test showed it. "Read" means read in the code and not run. A claim without a mark is read. Where a line number stands it is of 6e032ead.

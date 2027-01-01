@@ -1,6 +1,6 @@
 //! Tidying: getting back the room of what is overwritten.
 use super::{
-    chain::{self, Chain, Found, Header, Kind, New, HEADER},
+    chain::{self, nothing_in, Chain, Found, Header, Kind, New, HEADER},
     record::{self, Body, Bytes, Head, Seal, Target, What, FIXED},
     reserve::with_room,
     scan::{Hole, Item, Scanner},
@@ -10,7 +10,7 @@ use super::{
 use crate::{
     files::{Durability, File, Files},
     index::{Commit, Fact},
-    types::{At, Number, Position},
+    types::{At, Number, Position, Rule},
     Error, Result,
 };
 use std::{
@@ -111,8 +111,15 @@ pub(super) struct Held<'a, F: Files> {
 
 impl<F: Files> Held<'_, F> {
     /// Overwrite what is copied of these statements, and sync.
+    ///
+    /// A copy that a step failed on is given up, and is only still there. It goes as a whole: a record that did not arrive has no
+    /// room to be overwritten in, and an erasure asks for none.
     pub fn wipe(&self, chain: &Chain<F>, targets: &[Target]) -> Result<()> {
         let Some(file) = &self.state.file else { return Ok(()) };
+        if self.state.stage == Stage::Broken {
+            file.truncate(0)?;
+            return file.sync();
+        }
         let mut some = false;
         for t in targets.iter().filter(|t| t.at.segment == self.copy.segment) {
             let i = self.state.moved.binary_search_by_key(&t.at.offset, |m| m.from);
@@ -442,11 +449,13 @@ impl<F: Files> Log<F> {
         &mut self,
         last: &mut Last,
         last_commit: &[(Head, Body)],
+        rule: &dyn Rule,
         say: &mut dyn FnMut(&[Damage]) -> Result<()>,
     ) -> Result<(bool, Vec<(u32, u32)>)> {
         let (mut fits, mut again) = (true, vec![]);
         let copy = last.copy.map(|(segment, generation)| (segment, generation, false));
-        for (segment, generation, finished) in copy.into_iter().chain(last.others.iter().copied()) {
+        let all: Vec<_> = copy.into_iter().chain(last.others.iter().copied()).collect();
+        for (segment, generation, finished) in all {
             let old = self.there(segment, generation.wrapping_sub(1))?.is_some();
             let new = self.there(segment, generation)?;
             let mut done = finished
@@ -463,7 +472,11 @@ impl<F: Files> Log<F> {
                 let (word, sure) = self.word_of(segment, generation, last.damage.is_empty())?;
                 done = word.is_some() || !sure;
                 if word.is_none() && !sure {
-                    self.erase_in_the_new(segment, generation, last_commit)?;
+                    self.erase_in_the_new(segment, generation, last_commit, rule, &mut |lost| {
+                        say(std::slice::from_ref(&lost))?;
+                        last.damage.push(lost);
+                        Ok(())
+                    })?;
                     again.push((segment, generation));
                     continue;
                 }
@@ -510,10 +523,10 @@ impl<F: Files> Log<F> {
         })
     }
 
-    /// Whether a segment has this file; `true`: with a sound header, so it is whole.
+    /// Whether a segment has this file; `true`: with a sound header of this log, so it is whole.
     fn there(&self, segment: u32, generation: u32) -> Result<Option<bool>> {
         let Some(f) = self.files.open(&name(Kind::Statements, segment, generation), false)? else { return Ok(None) };
-        let header = Header::read(&f)?.is_some();
+        let header = Header::read(&f)?.is_some_and(|h| h.salt == self.statements.salt);
         Ok((header || f.size()? > HEADER.into()).then_some(header))
     }
 
@@ -547,31 +560,56 @@ impl<F: Files> Log<F> {
         Ok((None, sure))
     }
 
-    /// Carry out in the new file the erasures of the last commit, whose places are in the old one.
-    fn erase_in_the_new(&self, segment: u32, generation: u32, last_commit: &[(Head, Body)]) -> Result<()> {
-        let mut kept: Vec<(Number, Vec<u8>)> = vec![];
-        for (h, body) in last_commit {
-            let Body::Whole(b) = body else { continue };
-            if !h.what.is_erasure() {
-                continue;
-            }
-            for t in record::decode_targets(b).unwrap_or_default().into_iter().filter(|t| t.at.segment == segment) {
-                let is = |w: &What| h.what.erases(w);
-                if let Found::It(Head { what: What::Statement { number, .. }, .. }) = self.statements.look(t.at, &is)? {
-                    kept.push((number, t.kept));
+    /// Carry out in the new file the erasures of the last commit. Whatever has no sound head there goes too, for that may be of the row, and nobody can read it: `say` is
+    /// told of each such place before.
+    fn erase_in_the_new(
+        &self,
+        segment: u32,
+        generation: u32,
+        last_commit: &[(Head, Body)],
+        rule: &dyn Rule,
+        say: &mut dyn FnMut(Damage) -> Result<()>,
+    ) -> Result<()> {
+        let name = name(Kind::Statements, segment, generation);
+        let Some(file) = self.files.open(&name, false)? else { return Ok(()) };
+        let (seal, size) = (self.statements.seal(segment), u32::try_from(file.size()?).unwrap_or(u32::MAX));
+        for (by, list) in last_commit.iter().filter(|(h, _)| h.what.is_erasure()) {
+            let (mut there, mut scan) = (vec![], Scanner::new(&file, seal, HEADER, size));
+            while let Some(item) = scan.next()? {
+                match item {
+                    Item::Record(h, body) if by.what.erases(&h.what) => there.push((h, body)),
+                    Item::Garbage { from, to, hole: Hole::Text } => {
+                        nothing_in(&mut Scanner::new(&file, seal, from, size), &name, to)?;
+                        say(Damage::of(Harm::Hole, name.clone(), from.into(), (to - from).into()))?;
+                        let blank = record::encode_blank(seal, from, to - from);
+                        file.write_at(&blank.unwrap_or_else(|| vec![0; (to - from) as usize]), from.into())?;
+                    }
+                    _ => {}
                 }
             }
-        }
-        let name = name(Kind::Statements, segment, generation);
-        let (false, Some(file)) = (kept.is_empty(), self.files.open(&name, false)?) else { return Ok(()) };
-        let (seal, size) = (self.statements.seal(segment), u32::try_from(file.size()?).unwrap_or(u32::MAX));
-        let mut scan = Scanner::new(&file, seal, HEADER, size);
-        while let Some(item) = scan.next()? {
-            let Item::Record(Head { what: What::Statement { number, .. }, at, head_len, .. }, _) = item else {
-                continue;
+            let list = match list {
+                Body::Whole(b) => record::decode_targets(b).unwrap_or_default(),
+                _ => vec![],
             };
-            if let Some((_, kept)) = kept.iter().find(|k| k.0 == number) {
-                overwrite::<F>(&file, seal, at, head_len, kept)?;
+            let list: Vec<_> = list.into_iter().filter(|t| t.at.segment == segment).collect();
+            // the erasure came after the tidying, so its places are those of this file, or it came before that
+            let is_of_this = list.iter().all(|t| there.iter().any(|(h, _)| h.at == t.at));
+            for (h, body) in &there {
+                // Read from the text. Where that is hurt, or a kill came between its zeros and its mark, the list has it.
+                let mut kept = body.kept(h.area(), rule);
+                for t in list.iter().filter(|_| body.kept(0, rule).is_none()) {
+                    let is_it = match is_of_this {
+                        true => t.at == h.at,
+                        false => match self.statements.look(t.at, &|w| by.what.erases(w))? {
+                            Found::It(old) => old.what.number() == h.what.number(),
+                            _ => false,
+                        },
+                    };
+                    if is_it {
+                        kept = Some(t.kept.clone());
+                    }
+                }
+                overwrite::<F>(&file, seal, h.at, h.head_len, kept.as_deref().unwrap_or(record::NOT_KNOWN))?;
             }
         }
         file.sync()

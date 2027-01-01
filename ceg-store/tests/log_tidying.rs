@@ -547,3 +547,57 @@ fn a_tidying_leaves_no_erased_voice_without_its_record() {
     assert_eq!(tell(&log), (voices, rows));
     same(&made_again(&log).unwrap(), &m);
 }
+
+/// A tidying finds no room, and before the log gives it up something is erased of which the new file has nothing or half. Nobody takes that
+/// file any more, so the erasure asks no room for it, and the log goes on.
+#[test]
+fn an_erasure_behind_a_tidying_without_room() {
+    let (mut without, mut with) = (0, 0);
+    for free in (1100..9000).step_by(110) {
+        let files = SimFiles::new();
+        let ((mut log, mut m), _) = open(&files, SETTINGS, Model::default()).unwrap();
+        for i in 0..14 {
+            let put = Put { statement: [i; 32], row: [i; 32], first_held: 1, bytes: &plain(i) };
+            m.add(&log.put(&[put], &TestRule).unwrap());
+        }
+        m.add(&log.erase(&[0; 32], &m.voices(&[0; 32]), &TestRule).unwrap());
+        let mut t = log.begin_tidy(1, m.covers.0).unwrap();
+        files.set_free(Some(free));
+        let done = loop {
+            match t.step() {
+                Ok(true) => {}
+                done => break done,
+            }
+        };
+        if done.is_ok() {
+            with += 1;
+            continue;
+        }
+        without += 1;
+        assert!(matches!(done, Err(Error::Full)), "{free}: {done:?}");
+        // of the whole segment, the last ones first: they did not arrive
+        for i in (1..14u8).rev().filter(|i| m.voices(&[*i; 32])[0].segment == 1).collect::<Vec<_>>() {
+            let row = [i; 32];
+            let c = log.erase(&row, &m.voices(&row), &TestRule);
+            m.add(&c.unwrap_or_else(|e| panic!("{free} free: row {i} is not erased: {e}")));
+            let tag = &plain(i)[11..31];
+            let left = files.disk().0.into_iter().find(|(_, f)| f.windows(20).any(|w| w == tag));
+            assert_eq!(left.map(|f| f.0), None, "{free} free: text of row {i} is left");
+        }
+        log.give_up_tidy(t).unwrap();
+        files.set_free(None);
+        let put = Put { statement: [14; 32], row: [14; 32], first_held: 1, bytes: &plain(14) };
+        m.add(&log.put(&[put], &TestRule).unwrap());
+        let mut t = log.begin_tidy(1, m.covers.0).unwrap();
+        while t.step().unwrap() {}
+        m.add(&log.finish_tidy(&mut t).unwrap().unwrap());
+        drop(log);
+        let ((log, m), damage) = open(&files, SETTINGS, m).unwrap();
+        assert!(damage.is_empty(), "{free} free: {damage:?}");
+        for e in m.rows.values() {
+            let s = log.statement(e.at, &e.statement).unwrap();
+            assert_eq!(s.bytes.is_some(), e.at.segment > 1, "{free} free: {:?}", e.statement[0]);
+        }
+    }
+    assert!(without > 20 && with > 5, "{without} without room, {with} with");
+}

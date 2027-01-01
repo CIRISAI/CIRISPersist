@@ -1,7 +1,7 @@
 //! A chain of numbered segments, written at its end. There are two: the statements', and that of this
 //! device's own facts.
 use super::{
-    record::{self, Body, Bytes, Head, Seal, What, ALIGN, END, FIXED, MARK_AT},
+    record::{self, Body, Bytes, Head, Mark, Seal, What, ALIGN, END, FIXED, MARK_AT},
     reserve::with_room,
     scan::{self, Hole, Item, Scanner},
     shared::{find, name, Ends, Segment, Shared},
@@ -15,7 +15,7 @@ use crate::{
 use std::sync::Arc;
 
 /// Where the first record of a segment begins.
-pub(super) const HEADER: u32 = 1024;
+pub(crate) const HEADER: u32 = 1024;
 const COPY: usize = 512;
 const HEADER_LEN: usize = 48;
 /// The last byte is the format's number: see "A newer program" in the log's own words.
@@ -303,9 +303,14 @@ pub(super) enum Found {
     Other,
     /// Nothing any more: the file is lost, or its end.
     Gone,
+    /// It was written over already. Whether that is safe nobody can say: the sync behind it may have failed.
+    Blank,
     /// Nothing sound.
     Unsound,
 }
+
+/// The records of a commit, in order.
+pub(super) type Records = Vec<(Head, Body)>;
 
 /// How a chain was found.
 pub(super) struct Opened {
@@ -323,8 +328,8 @@ pub(super) struct Opened {
     /// Where it lies, until it is said once more: only then it is cut off, by [`Chain::cut_rest`]. An open that is killed
     /// before that leaves it to the next one.
     pub rest: Option<Position>,
-    /// The last commit, unless the index has it: what it asks for beside itself may not be done.
-    pub last: Vec<(Head, Body)>,
+    /// The last commit, unless the index has it: what it asks for beside itself may not be done. If it cannot be read, the last erasure.
+    pub last: Records,
     /// The files of a lost log that are left, each with its length.
     pub aside: Vec<Aside>,
 }
@@ -352,6 +357,9 @@ pub(super) struct Chain<F: Files> {
     pub intact: bool,
     /// What was found behind the end stays there until an open has said it again: see [`Opened::rest`].
     pub has_rest: bool,
+    /// What is confirmed does not end with a whole commit, as far as the open could read it. So it may not have done what the last one asks
+    /// for. Whoever reads that one later and tells an index of it has to do it before: see [`Log::walk`](super::Log::walk).
+    pub unread: bool,
 }
 
 /// All that only reads is there for the readers too.
@@ -447,6 +455,7 @@ impl<F: Files> Chain<F> {
             everywhere: None,
             intact: false,
             has_rest: false,
+            unread: false,
         };
         let sure = place.sure.iter().filter(|s| s.1 == c.salt).max_by_key(|s| s.2);
         // the one that says the most is written over last
@@ -485,6 +494,7 @@ impl<F: Files> Chain<F> {
                 let n = last.checked_add(1).ok_or(Error::Full)?;
                 c.next = c.next_after(n)?;
                 c.begin_at_open(n, 0)?;
+                c.unread = true;
                 let (cut_erasure, cut_tidying) = (false, false);
                 let last = c.last_erasure(if covers_ok { covers } else { Position::default() })?;
                 let last = last.into_iter().collect();
@@ -572,23 +582,26 @@ impl<F: Files> Chain<F> {
         lost.extend(news);
         // A sync that failed may have left bytes that can be read and are not on the disk. Only the last
         // commit can be such, and none that the index has: write it once more.
-        let again = match t.last {
-            Some(HEADER) => Some(0..t.end),
-            Some(start) => Some(start..t.end),
-            None if t.end == HEADER && s.header.is_some() => Some(0..0),
-            None => None,
-        };
-        if let Some(r) = &again {
-            let mut b = c.read_twice(&s, r.start, r.end)?;
-            if let (0, Some(h)) = (r.start, s.header) {
-                let head = h.encode();
-                b.resize(b.len().max(head.len()), 0);
-                b[..head.len()].copy_from_slice(&head);
+        let mut found = vec![];
+        let mut again = None;
+        if let Some(start) = t.last {
+            let b;
+            (b, found) = c.commit(&s, start, t.end)?;
+            // What has a mark was confirmed before that, so it needs no second writing. And no checksum says whether a mark was read right.
+            let is_new = found.iter().all(|(h, _)| h.mark == Mark::Live);
+            again = Some((start, if is_new { b } else { vec![] }));
+        } else if t.end == HEADER {
+            again = s.header.map(|_| (HEADER, vec![]));
+        }
+        if let Some((mut from, mut b)) = again {
+            // a header that is damaged has nothing that could be lost, and stays as it is
+            if let (HEADER, Some(h)) = (from, s.header) {
+                let mut all = h.encode();
+                all.append(&mut b);
+                (from, b) = (0, all);
             }
             // a header of which only a part is there gets longer
-            with_room(&*c.files, &mut || s.file.write_at(&b, r.start.into()))?;
-        }
-        if again.is_some() {
+            with_room(&*c.files, &mut || s.file.write_at(&b, from.into()))?;
             s.file.sync()?;
         }
         let mut rest = None;
@@ -605,30 +618,25 @@ impl<F: Files> Chain<F> {
         if place.newest != Some(last) || !place.both {
             with_room(&*c.files, &mut || c.note(last))?;
         }
+        c.unread = ruin || t.last.is_none() && t.end > from;
         // A segment may have been begun for the second commit of a tidying: then the last one is in the
         // segment before.
-        let (mut of, mut at) = (s.clone(), t.last.map(|start| start..t.end));
-        if at.is_none() && !here && t.end == HEADER && last > first {
+        if t.last.is_none() && !here && t.end == HEADER && last > first {
             // a damaged one has no commit to finish; a look that failed is no answer
             let before = match c.segment(last - 1) {
                 Err(Error::Damaged { .. }) => None,
                 s => Some(s?),
             };
+            c.unread |= before.is_none();
             if let Some(before) = before {
                 // All of that one was confirmed. So what is whole before a damage there is not the last commit; and the index
                 // has none of it, or it is not asked for again.
                 let seen = covers_ok && covers.segment == before.number && covers.offset >= before.size;
                 let from = if seen { before.size } else { HEADER };
                 let t = scan::tail(&before.file, c.seal(before.number), from, before.size, before.size)?;
-                (of, at) = (before, t.last.map(|start| start..t.end));
-            }
-        }
-        let mut found = vec![];
-        if let Some(r) = at {
-            let mut scan = Scanner::new(&of.file, c.seal(of.number), r.start, r.end);
-            while let Some(i) = scan.next()? {
-                if let Item::Record(h, b) = i {
-                    found.push((h, b));
+                match t.last {
+                    Some(start) => found = c.commit(&before, start, t.end)?.1,
+                    None => c.unread |= t.end > from,
                 }
             }
         }
@@ -654,8 +662,8 @@ impl<F: Files> Chain<F> {
         Ok((c, Opened { covers_ok, lost, cut: cut.into(), cut_erasure, cut_tidying, rest, last: found, aside }))
     }
 
-    /// The last sound record of all behind `covers`, if it is an erasure. The end of its commit is damaged, or it would be
-    /// the last commit; and nothing says that it was done.
+    /// The last sound record of all behind `covers`, if it is an erasure. Its commit is not whole, or it would be the last one; and nothing says that it was
+    /// done. An end is not asked, and neither is the word of a tidying, for an open may have written it once more: a walk sees it in the same way.
     fn last_erasure(&self, covers: Position) -> Result<Option<(Head, Body)>> {
         if self.kind != Kind::Statements {
             return Ok(None);
@@ -669,8 +677,11 @@ impl<F: Files> Chain<F> {
             let mut scan = Scanner::new(&s.file, self.seal(n), from, if n == self.last { self.len } else { s.size });
             let mut last = None;
             while let Some(item) = scan.next()? {
-                if let Item::Record(h, b) = item {
-                    last = Some((h, b));
+                match item {
+                    Item::Record(h, b) if !matches!(h.what, What::End { .. } | What::TidyDone { .. }) => {
+                        last = Some((h, b))
+                    }
+                    _ => {}
                 }
             }
             if last.is_some() {
@@ -730,22 +741,39 @@ impl<F: Files> Chain<F> {
         Ok(dark + 1)
     }
 
-    fn read_twice(&self, s: &Segment<F::File>, from: u32, to: u32) -> Result<Vec<u8>> {
-        let read = || {
+    /// The commit from `from` to `to`, which was found whole a moment ago: its bytes, and the records in them. Reads can go wrong once more, and
+    /// what comes here is written back and done. So it is taken only if its checksums say so, and two reads in a row
+    /// gave the same. Else this is an error, and the next open looks again: that there is nothing to do is never the answer.
+    fn commit(&self, s: &Segment<F::File>, from: u32, to: u32) -> Result<(Vec<u8>, Records)> {
+        let mut before = None;
+        for _ in 0..4 {
             let mut b = vec![0; (to - from) as usize];
             let n = s.file.read_at(&mut b, from.into())?;
             b.truncate(n);
-            Ok::<_, Error>(b)
-        };
-        let mut b = read()?;
-        for _ in 0..3 {
-            let again = read()?;
-            if again == b && b.len() == (to - from) as usize {
-                return Ok(b);
+            if before.as_ref() == Some(&b) {
+                if let Some(records) = self.records(s.number, from, &b).filter(|_| n == (to - from) as usize) {
+                    return Ok((b, records));
+                }
             }
-            b = again;
+            before = Some(b);
         }
         Err(Error::Damaged { file: s.name.clone(), at: from.into() })
+    }
+
+    /// The records in these bytes of a segment, if there is nothing else in them and each is sound, or was hurt after it was confirmed.
+    fn records(&self, segment: u32, from: u32, bytes: &[u8]) -> Option<Records> {
+        let (mut all, mut at) = (vec![], 0);
+        while at < bytes.len() {
+            let h = record::decode(self.seal(segment), from + at as u32, &bytes[at..])?;
+            let end = at + h.at.len as usize;
+            let body = h.body(bytes.get(at + h.head_len as usize..end)?);
+            if h.what == What::Blank || body == Body::Damaged && h.mark != Mark::Unsound {
+                return None;
+            }
+            all.push((h, body));
+            at = end;
+        }
+        Some(all)
     }
 
     /// Where its commit begins and the next number, if a sound end record ends at `offset`.
@@ -1052,11 +1080,11 @@ impl<F: Files> Chain<F> {
             // its end is gone with the end of the file
             Some(h) if h.at.offset.saturating_add(h.at.len) > last && is(&h.what) => Found::Unsound,
             Some(h) if h.at == at && is(&h.what) => Found::It(h),
-            // written over already, unless a cut left only the head of that
-            Some(h) if h.what == What::Blank && h.at.offset.saturating_add(h.at.len) <= last => {
-                let end = h.at.offset + h.at.len;
+            // written over already, unless a cut left only the head of that, or its end is gone with the end of the file
+            Some(h) if h.what == What::Blank => {
+                let end = h.at.offset.saturating_add(h.at.len);
                 match Scanner::new(&s.file, self.seal(at.segment), at.offset, end).next()? {
-                    Some(Item::Garbage { hole: Hole::Blank, .. }) => Found::Gone,
+                    Some(Item::Garbage { hole: Hole::Blank, .. }) => Found::Blank,
                     _ => Found::Unsound,
                 }
             }
@@ -1064,33 +1092,41 @@ impl<F: Files> Chain<F> {
             None => {
                 // If a record or the end follows it is surely a record's place, but in a segment that was tidied it may be
                 // that of another record by now. And if none follows, more is damaged here. So it may be overwritten if
-                // nothing sound lies in it.
+                // nothing sound lies in it. The scan may read what was read wrong here: then it is there.
                 let sure = end == last || end < last && self.head_at(&s, end, FIXED + 16 + record::MAX_KEY)?.is_some();
-                if (sure || !moved) && (sure && !moved || self.is_hole(&s, at.offset, end)?) {
-                    Found::Unsound
-                } else {
-                    Found::Other
+                if sure && !moved {
+                    return Ok(Found::Unsound);
+                }
+                match self.lies_in(&s, HEADER, at.offset, end)? {
+                    Some(h) if h.at == at && is(&h.what) => Found::It(h),
+                    None if sure || !moved => Found::Unsound,
+                    _ => Found::Other,
                 }
             }
         })
     }
 
-    /// Whether no sound record lies in this place, not even with a part of it. This reads the segment.
-    fn is_hole(&self, s: &Segment<F::File>, from: u32, to: u32) -> Result<bool> {
-        let mut scan = self.scan(s, HEADER)?;
+    /// The first sound record that lies in this place, also if it is only with a part of it. This reads the segment from `start` on.
+    fn lies_in(&self, s: &Segment<F::File>, start: u32, from: u32, to: u32) -> Result<Option<Head>> {
+        let mut scan = self.scan(s, start)?;
         while let Some(i) = scan.next()? {
-            if matches!(i, Item::Record(h, _) if h.at.offset < to && h.at.offset + h.at.len > from) {
-                return Ok(false);
+            match i {
+                Item::Record(h, _) if h.at.offset < to && h.at.offset + h.at.len > from => return Ok(Some(h)),
+                Item::Record(h, _) if h.at.offset >= to => break,
+                _ => {}
             }
         }
-        Ok(true)
+        Ok(None)
     }
 
     /// Write over what is no record (`holes`), and zeros over what is `left` of a text that was overwritten only half, and
     /// sync: no index has the place of the one, and none has the other as something to erase. So no erasure would reach
     /// it. What comes from another log, by its own header, is left alone: then this one's salt may be the wrong one.
+    ///
+    /// `Error::Damaged`: a sound record lies in a hole after all, and was read wrong a moment ago. It is not written over, and whoever is told of this walk does not
+    /// have it. So this is no walk that ended: the next one reads it again.
     pub fn fill(&self, s: &Segment<F::File>, holes: &[(u32, u32)], left: &[(u32, u32)]) -> Result<()> {
-        if holes.is_empty() && left.is_empty() || s.header.is_some_and(|h| h.salt != self.salt) {
+        if holes.is_empty() && left.is_empty() || self.is_another_logs(s) {
             return Ok(());
         }
         for (from, to) in left {
@@ -1098,9 +1134,15 @@ impl<F: Files> Chain<F> {
             s.file.write_at(&vec![0; (to - from) as usize], (*from).into())?;
         }
         for (from, to) in holes {
+            nothing_in(&mut self.scan(s, *from)?, &s.name, *to)?;
             self.blank(s, *from, to - from)?;
         }
         s.file.sync()
+    }
+
+    /// Whether this segment's file is of another log, by its own header.
+    pub fn is_another_logs(&self, s: &Segment<F::File>) -> bool {
+        s.header.is_some_and(|h| h.salt != self.salt)
     }
 
     /// Write over bytes in which nothing can be read, and say that it was done.
@@ -1112,7 +1154,7 @@ impl<F: Files> Chain<F> {
 
     /// Overwrite the bodies of records and sync. Readers wait for the writes of one record, not for the sync.
     /// Doing it twice is the same as once. `is` says of a target, by its place in the list, whether a record is that
-    /// one: if not it is left alone. One without a sound head is overwritten whole.
+    /// one: if not it is left alone. One without a sound head is overwritten whole, and one that was before is so once more.
     pub fn wipe<'a>(
         &self,
         targets: impl Iterator<Item = (At, &'a [u8])>,
@@ -1179,6 +1221,21 @@ impl<F: Files> Chain<F> {
         self.first = first;
         Ok(())
     }
+}
+
+/// That no sound record begins before `to`, where this scan goes on: then what is there may be written over. `Error::Damaged`: one does, and it was read wrong a moment ago.
+pub(super) fn nothing_in<F: crate::files::File>(scan: &mut Scanner<'_, F>, file: &str, to: u32) -> Result<()> {
+    while let Some(item) = scan.next()? {
+        match item {
+            Item::Record(h, _) if h.at.offset < to => {
+                return Err(Error::Damaged { file: file.to_owned(), at: h.at.offset.into() })
+            }
+            Item::Record(..) => break,
+            Item::Garbage { from, .. } if from >= to => break,
+            Item::Garbage { .. } => {}
+        }
+    }
+    Ok(())
 }
 
 /// Which segment of a log is the first one, and the lowest number that may still be there. Once it is there, there was
