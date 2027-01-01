@@ -8,7 +8,7 @@ use crate::{
     files::Files,
     index::{Fact, Index, Walk},
     log::{Damage, Harm},
-    types::{At, Held, Id, Rule, Space},
+    types::{At, Held, Id, NoRule, Rule, Space},
     Error, Result,
 };
 use std::collections::HashSet;
@@ -55,7 +55,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     fn look_for_losses(&self, ask: bool) -> Result<Losses> {
         let w = self.no_changes();
         let (mut numbers, mut places) = (vec![], vec![]);
-        let damage = w.log.look_through(Default::default(), &lost::NoRule, &mut |commit| {
+        let damage = w.log.look_through(Default::default(), &NoRule, &mut |commit| {
             numbers.extend(commit.entries.iter().map(|e| e.number));
             places.extend(commit.facts.iter().filter_map(|f| match f {
                 Fact::Put(_, _, at) => Some((at.segment, at.offset)),

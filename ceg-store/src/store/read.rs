@@ -194,7 +194,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             }
         });
         match read {
-            Err(e @ (Error::IndexBroken | Error::Full)) => {
+            // a store that has stopped says so, also where it is the index that cannot be asked
+            Err(e @ (Error::IndexBroken | Error::Full | Error::Stopped)) => {
                 let _kept_out = self.no_changes();
                 match self.voice(During::Nothing, *held)?.ok_or(Error::Stopped)? {
                     Voice { text: Text::Damaged, .. } => Err(e),

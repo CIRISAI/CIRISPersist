@@ -566,6 +566,116 @@ mod tests {
         assert!(differ > 5, "{differ}");
     }
 
+    fn open(files: &SimFiles) -> Blocks<<SimFiles as Files>::File> {
+        Blocks::open(files.open("index", true).unwrap().unwrap(), "index", Leave::default(), false).unwrap()
+    }
+
+    /// What redb 4.6.0 never does, and another one may: it is refused, and nothing in the file or the state changes.
+    #[test]
+    fn what_an_engine_must_not_ask_is_refused() {
+        const B: u64 = BLOCK as u64;
+        let files = SimFiles::new();
+        let blocks = open(&files);
+        blocks.set_len(4 * B).unwrap();
+        blocks.write(B, &[1; BLOCK]).unwrap();
+        blocks.write(0, &[2; 320]).unwrap();
+        blocks.sync().unwrap();
+        let (before, operations) = (files.disk(), files.operations());
+        let refused = |r: Result<()>, why: &str| assert!(matches!(r, Err(Error::Invalid(w)) if w == why), "{why}");
+        for (at, len) in [(4 * B, BLOCK), (3 * B, 2 * BLOCK), (u64::MAX - 1, 8)] {
+            refused(blocks.write(at, &vec![3; len]), "the index's engine wrote past its file");
+        }
+        for (at, len) in [(0, THEIRS + 1), (400, 100), (4000, 200)] {
+            refused(blocks.write(at, &vec![3; len]), "the index's engine has a longer head than expected");
+        }
+        for (at, len) in [(B + 8, BLOCK), (B, 100), (B, BLOCK + 8)] {
+            refused(blocks.write(at, &vec![3; len]), "the index's engine wrote a part of a block");
+        }
+        refused(blocks.set_len(4 * B + 8), "the index's engine set a length that is not whole blocks");
+        // the length it has already is no change
+        blocks.set_len(4 * B).unwrap();
+        blocks.sync().unwrap();
+        assert!(files.disk() == before && files.operations() == operations);
+
+        let again = open(&files);
+        refused(again.set_len(8 * B), "the index's engine set a length before its file was accepted");
+        refused(again.write(B, &[3; BLOCK]), "the index's engine wrote a block before its file was accepted");
+        // nothing is asked for by this
+        again.set_len(4 * B).unwrap();
+        assert!(files.disk() == before);
+        again.accept().unwrap();
+        let mut b = [0; BLOCK];
+        again.read(B, &mut b).unwrap();
+        assert!(b == [1; BLOCK] && again.state().unwrap().len == 4 * B);
+    }
+
+    /// A part of a block, and one that goes over its end: what was written there, and the whole block is checked for it.
+    #[test]
+    fn a_part_of_a_block_is_checked_too() {
+        const B: u64 = BLOCK as u64;
+        let files = SimFiles::new();
+        let blocks = open(&files);
+        blocks.set_len(4 * B).unwrap();
+        let written: Vec<u8> = (0..2 * BLOCK).map(|i| (i / 7) as u8).collect();
+        blocks.write(B, &written).unwrap();
+        for (from, len) in [(0, 1), (10, 100), (4000, 96), (4000, 97), (4000, 192), (100, BLOCK), (5, 2 * BLOCK - 5)] {
+            let mut b = vec![0; len];
+            blocks.read(B + from as u64, &mut b).unwrap();
+            assert!(b == written[from..from + len], "{len} from {from}");
+        }
+        // a wrong bit in the same block, and not in what is asked for
+        assert!(files.damage("index", place(1).2 + 3000, 1));
+        let asked = blocks.read(B + 10, &mut [0; 100]);
+        assert!(matches!(asked, Err(Error::Damaged { at, .. }) if at == place(1).2), "{asked:?}");
+    }
+
+    /// A block whose checksum is 0, or one bit away from it: its sum says all the same that it was written, and one wrong bit in the sum does
+    /// not make it into "never written".
+    #[test]
+    fn no_block_has_a_sum_that_says_never_written() {
+        // The last four bytes that give a block this checksum. It is linear in them, so each of its bits is asked for by itself.
+        let with = |block: u64, want: u32| {
+            let crc = |last: u32| {
+                let mut h = crc32fast::Hasher::new();
+                h.update(&block.to_le_bytes());
+                h.update(&[5; BLOCK - 4]);
+                h.update(&last.to_le_bytes());
+                h.finalize()
+            };
+            let (none, mut rows) = (crc(0), vec![]);
+            for i in 0..32 {
+                let (mut gives, mut by) = (crc(1 << i) ^ none, 1u32 << i);
+                for (g, b) in &rows {
+                    if gives & (1 << u32::ilog2(*g)) != 0 {
+                        (gives, by) = (gives ^ g, by ^ b);
+                    }
+                }
+                rows.push((gives, by));
+            }
+            let (mut left, mut last) = (want ^ none, 0);
+            for (g, b) in &rows {
+                if left & (1 << u32::ilog2(*g)) != 0 {
+                    (left, last) = (left ^ g, last ^ b);
+                }
+            }
+            assert_eq!(crc(last), want);
+            [&[5; BLOCK - 4][..], &last.to_le_bytes()].concat()
+        };
+        let files = SimFiles::new();
+        let blocks = open(&files);
+        blocks.set_len(40 * BLOCK as u64).unwrap();
+        for (block, want) in (1..).zip([0].into_iter().chain((0..32).map(|bit| 1 << bit))) {
+            let b = with(block, want);
+            assert!(sum(block, &b).count_ones() > 1, "{want:#x}");
+            blocks.write(block * BLOCK as u64, &b).unwrap();
+            let mut read = vec![0; BLOCK];
+            blocks.read(block * BLOCK as u64, &mut read).unwrap();
+            assert!(read == b);
+        }
+        // one that has two bits is as it is
+        assert_eq!(sum(1, &with(1, 3)), 3);
+    }
+
     type Hook = Arc<Mutex<Option<Box<dyn Fn(u32) + Send>>>>;
 
     /// Calls the hook in each sync, with how many there were.

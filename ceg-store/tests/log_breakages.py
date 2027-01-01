@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mistakes planted in the log, one at a time: does a test see each of them?
 
-    python3 tests/log_breakages.py --group open             the 84 of the open, the reserve and full disks (some hours)
+    python3 tests/log_breakages.py --group open             the 114 of the open, the reserve and full disks (some hours)
     python3 tests/log_breakages.py --group words            the 72 of the words in `confirmed`, the notes, tidying and readers
     ... --slice 2/4                                         the 2nd, 6th, 10th .. of the group: of four slices the second
     ... --only "the cut is not told"                        that one alone, may be given more than once
@@ -26,7 +26,8 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = """
     log_memory log_tidying log_killed log_confirmed log_opens log_near log_lost log_unreachable log_damage
     log_faults log_aside log_twice log_powercut log_voices log_basic store_names store_lost tool_commands
-    store_begun_behind store_names_kept store_fits_again log_hurt_again store_trouble proof_all_is_well store_full log_reserve log_reserve_short proof_reserve proof_full
+    store_begun_behind store_names_kept store_fits_again log_hurt_again store_trouble proof_all_is_well store_full log_reserve log_reserve_short
+    log_other_side log_asked_and_done store_other_side proof_reserve proof_full
 """.split()
 SLOW = ["proof_reserve", "proof_full"]
 
@@ -167,12 +168,12 @@ OPEN = [
      (
          '                s => Some(s?),\n'
          '            };\n'
-         '            if let Some(before)'
+         '            c.unread |='
      ),
      (
          '                s => s.ok(),\n'
          '            };\n'
-         '            if let Some(before)'
+         '            c.unread |='
      )),
     ('the error of say is not heeded', 'chain.rs',
      '            say(&news)?;',
@@ -219,8 +220,8 @@ OPEN = [
      'with_room(&*files, &mut || write_first(&*files, kind, place.anew, place.lowest, first))',
      '(write_first(&*files, kind, place.anew, place.lowest, first))'),
     ('step 2 of the open does not ask for room', 'chain.rs',
-     'with_room(&*c.files, &mut || s.file.write_at(&b, r.start.into()))',
-     '(s.file.write_at(&b, r.start.into()))'),
+     'with_room(&*c.files, &mut || s.file.write_at(&b, from.into()))',
+     '(s.file.write_at(&b, from.into()))'),
     ('step 3 of the open does not ask for room', 'chain.rs',
      'with_room(&*c.files, &mut || c.note(last))',
      '(c.note(last))'),
@@ -397,7 +398,99 @@ OPEN = [
          '            self.tell(w, &commit)?;\n'
          '            Ok(writer)\n'
      )),
+    # the last commit, read by its checksums, and the walk that does what the open could not read
+    ('what an open writes back and does is not checked', 'chain.rs',
+     'self.records(s.number, from, &b).filter(',
+     'self.records(s.number, from, &b).or(Some(vec![])).filter('),
+    ('a last commit that is read wrong has nothing to do', 'chain.rs',
+     '        Err(Error::Damaged { file: s.name.clone(), at: from.into() })\n    }\n\n    /// The records in these bytes',
+     '        Ok((vec![], vec![]))\n    }\n\n    /// The records in these bytes'),
+    ('the walk does not hear that the end could not be read', 'chain.rs',
+     'c.unread = ruin || t.last.is_none() && t.end > from;',
+     'c.unread = ruin;'),
+    ('nor that nothing whole is in a segment without a header', 'chain.rs',
+     'c.unread = ruin || t.last.is_none() && t.end > from;',
+     'c.unread = t.last.is_none() && t.end > from;'),
+    ('the last record of all may be an end', 'chain.rs',
+     'Item::Record(h, b) if !matches!(h.what, What::End { .. } | What::TidyDone { .. }) => {\n                        last = Some((h, b))\n                    }',
+     'Item::Record(h, b) => last = Some((h, b)),'),
+    ('what is held back is told before it is done', 'walk.rs',
+     '        if mend {\n            self.finish(&asks, rule, &mut |lost| {',
+     '        told.all()?;\n        if mend {\n            self.finish(&asks, rule, &mut |lost| {'),
+    ('a walk does not do what the open could not read', 'walk.rs',
+     '            self.finish(&asks, rule, &mut |lost| {',
+     '            self.finish(&[], rule, &mut |lost| {'),
+    ('nothing is held back', 'walk.rs',
+     'holds: chain.unread }',
+     'holds: false }'),
+    ('an erasure whose list cannot be read is not done', 'mod.rs',
+     '_ => self.targets_of(h, rule)?,',
+     '_ => (vec![], Vec::<(u32, u32, u32, bool)>::new()),'),
+    ('the erasures of the last commit are not carried out in the new file of a tidying', 'tidy.rs',
+     'Item::Record(h, body) if by.what.erases(&h.what) => there.push((h, body)),',
+     'Item::Record(h, body) if false && by.what.erases(&h.what) => there.push((h, body)),'),
+    ('a place of the new file is looked for in the old one', 'tidy.rs',
+     'let is_of_this = list.iter().all(|t| there.iter().any(|(h, _)| h.at == t.at));',
+     'let is_of_this = false;'),
+    ('a place of the old file is looked for in the new one', 'tidy.rs',
+     'let is_of_this = list.iter().all(|t| there.iter().any(|(h, _)| h.at == t.at));',
+     'let is_of_this = true;'),
+    ('what was read from a text that is gone counts as nothing read', 'record.rs',
+     'pub(super) const NOT_KNOWN: &[u8] = &[0xFF];',
+     'pub(super) const NOT_KNOWN: &[u8] = &[];'),
+    ('a head that was read wrong is the place of another', 'chain.rs',
+     'Some(h) if h.at == at && is(&h.what) => Found::It(h),\n                    None if',
+     'None if'),
+    ('a hole is written over without a second look', 'chain.rs',
+     'nothing_in(&mut self.scan(s, *from)?, &s.name, *to)?;',
+     ''),
+    ('a mark that was read wrong is written back', 'chain.rs',
+     'let is_new = found.iter().all(|(h, _)| h.mark == Mark::Live);',
+     'let is_new = true;'),
+    ('an empty last segment says that all before it was done', 'chain.rs',
+     'None => c.unread |= t.end > from,',
+     'None => {}'),
+    ('what has no sound head outlasts an erasure whose list cannot be read', 'mod.rs',
+     'holes.push((n, from, to, hole == Hole::Blank));',
+     'if hole == Hole::Blank {\n                            holes.push((n, from, to, true));\n                        }'),
+    ('what was written over before is not written again where the list cannot be read', 'mod.rs',
+     'holes.push((n, from, to, hole == Hole::Blank));',
+     'if hole != Hole::Blank {\n                            holes.push((n, from, to, false));\n                        }'),
+    ('nor where a walk finds it', 'walk.rs',
+     '                    Item::Garbage { from, to, .. } => {\n                        note(Harm::Hole, from, to, None);\n                        // one that was written over before is so once more: the sync behind that may have failed\n                        holes.push((from, to));\n',
+     '                    Item::Garbage { from, to, hole } => {\n                        note(Harm::Hole, from, to, None);\n                        if hole != crate::log::scan::Hole::Blank {\n                            holes.push((from, to));\n                        }\n'),
+    ('nor at a place that is named', 'chain.rs',
+     'Some(Item::Garbage { hole: Hole::Blank, .. }) => Found::Blank,',
+     'Some(Item::Garbage { hole: Hole::Blank, .. }) => Found::Gone,'),
+    ('a file of another log is written over', 'chain.rs',
+     'if holes.is_empty() && left.is_empty() || self.is_another_logs(s) {',
+     'if holes.is_empty() && left.is_empty() {'),
+    ('what goes with an erasure whose list cannot be read is not told', 'mod.rs',
+     '                        if !new.is_empty() {\n                            say(&new)?;\n                        }\n',
+     '                        _ = &new;\n'),
+    ('what goes in the new file of a tidying is not told', 'tidy.rs',
+     '                        say(Damage::of(Harm::Hole, name.clone(), from.into(), (to - from).into()))?;\n',
+     ''),
+    ('what is there in the new file is not looked at again', 'tidy.rs',
+     '                        nothing_in(&mut Scanner::new(&file, seal, from, size), &name, to)?;\n',
+     ''),
+    ('the new file of a tidying may be of another log', 'tidy.rs',
+     'let header = Header::read(&f)?.is_some_and(|h| h.salt == self.statements.salt);',
+     'let header = Header::read(&f)?.is_some();'),
+    ('the word of a tidying says that all before it was done', 'walk.rs',
+     '                    What::TidyDone { .. } => {}\n                    _ => {\n                        if std::mem::take(&mut ended)',
+     '                    _ => {\n                        if std::mem::take(&mut ended)'),
+    ('what was put after an erasure goes with it', 'mod.rs',
+     'if n == by.at.segment && h.at.offset >= by.at.offset => break,',
+     'if false && n == by.at.segment && h.at.offset >= by.at.offset => break,'),
+    ('what the rule reads from a text is not kept there', 'record.rs',
+     'Body::Whole(b) => Some(encode_reading_in(&rule.read(b), room)),',
+     'Body::Whole(_) => Some(vec![]),'),
+    ('what was written over and lost its end is the place of another', 'chain.rs',
+     'Some(h) if h.what == What::Blank => {',
+     'Some(h) if h.what == What::Blank && h.at.offset.saturating_add(h.at.len) <= last => {'),
 ]
+
 WORDS = [
     ('the note of the statements says nothing of the facts', 'mod.rs',
      '    used = used || !statements.is_there && chain::is_said(files, statements.newest);\n',
@@ -512,8 +605,8 @@ WORDS = [
      '            self.passed.store(0, Ordering::Relaxed);\n',
      ''),
     ('and in a tidied file over what is sound', 'chain.rs',
-     'if (sure || !moved) && (sure && !moved || self.is_hole(&s, at.offset, end)?) {',
-     'if sure || !moved && self.is_hole(&s, at.offset, end)? {'),
+     'if sure && !moved {',
+     'if sure {'),
     ('strayed takes zeros for text', 'tidy.rs',
      'hole: Hole::Blank | Hole::Zeros, .. } => gone = true',
      'hole: Hole::Blank, .. } => gone = true'),

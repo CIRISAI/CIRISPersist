@@ -906,7 +906,6 @@ const UNTRUSTED: &str = "an undisturbed open cut off a statement of which only a
 const LISTS: &str = "a list, and no value";
 const TRUE_OF_THE_BYTES: &str = "more damage or more bytes cut, and the bytes say that it is so";
 const OLDER: &str = "an index is called an older one that is none";
-const END_TWICE: &str = "one lost end, marked again where its header was made whole";
 const WORD_TOO: &str = "a damaged last word that both opens tell, and the later one alone marks";
 
 /// What is told otherwise than at once and is known, each kind as narrow as its case; [`Told::silent`] asks besides that nothing is lost by it. `cut`: the
@@ -952,21 +951,6 @@ fn known(
         && more.iter().all(|m| m.0 == "facts-lost" && (m.1 == 1 || m.1 >> 60 == 7))
     {
         return Some(ALARM);
-    }
-    // The last segment of the facts has lost its end and a part of its header. The stopped open marked that, wrote the header whole and was stopped; the
-    // next one finds the end of what is there behind the header, and marks the same loss there. A count may say more than there is, never less.
-    if let (["more losses counted"], [("facts-lost", again)]) = (other, &more[..]) {
-        let of = format!("own-{:08}", again >> 32 & 0xFFF_FFFF);
-        let short = scene.disk.0.get(&of).map_or(0, |b| b.len() as u64);
-        let is_that_end = |m: &(&str, u64)| m.0 == "facts-lost" && m.1 == (again >> 32) << 32 | short;
-        if (new.len(), missing.len(), less.len()) == (0, 0, 0)
-            && (again >> 60, *again as u32) == (2, 1024)
-            && short < 1024
-            && once.1.iter().any(is_that_end)
-            && left.0.get(&of).is_some_and(|b| b.len() == 1024)
-        {
-            return Some(END_TWICE);
-        }
     }
     // The word of how far the facts went is damaged and both tell it; of the marks of a loss the later open writes one for it too.
     if let (["more losses counted"], [("facts-lost", word)]) = (other, &more[..]) {
@@ -1371,11 +1355,13 @@ fn what_a_refused_open_found_is_told_by_the_next() {
     told.print(disks.len());
     assert!(WAYS.iter().all(|w| told.ways.get(&format!("{w:?}")).is_some_and(|n| n.0 > 100)), "{:?}", told.ways);
     assert!(told.other.is_empty() && told.more.0 == told.more.1);
-    // That kind apart, so that it cannot grow unseen: 2 of 78,974 power cuts were measured with `EVERY`, and 2 of 62,754 with `FULL`.
+    // That kind apart, so that it cannot grow unseen: 2 of 78,974 power cuts were measured with `EVERY`. With `FULL` each open is ended at one
+    // operation, drawn by chance, and only the one between the write and the sync of the new log's first segment gives it: 2 of 62,754 on
+    // dd783455d and 6 of as many on dfe2d8e5, where an open has some operations more, so that all of the draws fall otherwise.
     let aside: u64 = told.true_ones.iter().filter(|(what, _)| what.contains("set aside")).map(|(_, n)| n.0).sum();
     let most = match (every, full) {
         (true, _) => 10,
-        (_, true) => 5,
+        (_, true) => 15,
         _ => 1,
     };
     assert!(aside <= most, "{aside} times a file more was set aside");
