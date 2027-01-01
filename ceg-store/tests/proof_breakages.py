@@ -55,6 +55,8 @@ M=[
 ('an index that is always made again',[(ST,"let fits = !is_other && found.index_fits && version","let fits = false && found.index_fits && version")],[('proof_million',{},'a_small')]),
 ('a full disk has no error of its own',[(SY,"        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Error::Full,","")],[('proof_system',{'FULL_DIR':FULL},'really_full -- --ignored')]),
 ('what is copied is not overwritten',[(L,"copied.map_or(Ok(()), |c| c.wipe(&self.statements, targets))","copied.map_or(Ok(()), |c| if targets.is_empty() { c.wipe(&self.statements, targets) } else { Ok(()) })")],[('proof_beside',{},'a_cut_in')]), # `a_cut_while` meets it only where its threads take such turns
+('a copy that is given up is written over',[(T,"        if self.state.stage == Stage::Broken {\n            file.truncate(0)?;","        if false {\n            file.truncate(0)?;")],[('log_tidying',{},'an_erasure_behind')]),
+('and nothing is done to it',[(T,"            file.truncate(0)?;\n            return file.sync();\n        }\n        let mut some","            return file.sync();\n        }\n        let mut some")],[('log_tidying',{},'an_erasure_behind')]),
 ('the note of a tidying is not synced',[(T,"    f.write_at(&both, 0)?;\n    f.sync()","    f.write_at(&both, 0)")],cuts('a tidying copies')),
 ('the other file of a segment stays',[(T,"let gone = if done { old } else { generation };","let gone = if !done { old } else { generation };")],cuts('a tidying copies','a tidying ends')),
 ('a commit is not synced, where nothing is promised',[(C,"        sync(&s.file)?;\n        self.len +=","        self.len +=")],[('proof_best_effort',{},'a_first_look')]),

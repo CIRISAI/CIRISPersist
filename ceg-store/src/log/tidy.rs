@@ -111,8 +111,15 @@ pub(super) struct Held<'a, F: Files> {
 
 impl<F: Files> Held<'_, F> {
     /// Overwrite what is copied of these statements, and sync.
+    ///
+    /// A copy that a step failed on is given up, and is only still there. It goes as a whole: a record that did not arrive has no
+    /// room to be overwritten in, and an erasure asks for none.
     pub fn wipe(&self, chain: &Chain<F>, targets: &[Target]) -> Result<()> {
         let Some(file) = &self.state.file else { return Ok(()) };
+        if self.state.stage == Stage::Broken {
+            file.truncate(0)?;
+            return file.sync();
+        }
         let mut some = false;
         for t in targets.iter().filter(|t| t.at.segment == self.copy.segment) {
             let i = self.state.moved.binary_search_by_key(&t.at.offset, |m| m.from);
