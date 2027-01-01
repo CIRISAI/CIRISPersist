@@ -1,0 +1,38 @@
+# Not part of the ciris-persist build: a benchmark, a power-cut simulator and a working sketch of the store.
+[workspace]
+
+[package]
+name = "ceg-store-bench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[features]
+default = ["sqlite", "redb"]
+sqlite = ["dep:rusqlite"]
+redb = ["dep:redb"]
+lmdb = ["dep:heed"]
+fjall = ["dep:fjall"]
+
+[dependencies]
+crc32fast = "1"
+fjall = { version = "3", optional = true }
+heed = { version = "0.22", default-features = false, optional = true }
+libc = "0.2"
+redb = { version = "4.4", optional = true }
+rusqlite = { version = "0.41", features = ["bundled"], optional = true }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+# the simulator counts a panic at open as "does not open"
+panic = "unwind"
+
+# what an engine adds to a binary: cargo build --profile small --no-default-features --features redb
+[profile.small]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

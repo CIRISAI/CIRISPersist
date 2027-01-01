@@ -1,0 +1,155 @@
+# The long searches of the store crate, on Linux, in the fork (emooreatx/CIRISPersist): what a plain run does small. It lies here,
+# outside .github/, so that it starts nothing in CIRISAI. `to-fork.sh <branch> long/<first 8 of the commit>` puts it in place and
+# starts it. The fork is public, so its runs cost nothing. `PROOF.md`, "To run it again", has the same commands for one machine.
+name: long searches
+
+on:
+  push:
+    branches: ['long/**']
+
+concurrency:
+  group: long-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+defaults:
+  run:
+    shell: bash
+    working-directory: ceg-store
+
+jobs:
+  # 100,000 power cuts for each kind of work
+  cuts:
+    name: cuts, ${{ matrix.parts }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        parts:
+          - a put,a batch
+          - a new segment,a new fact
+          - a fact replaced,a fact deleted
+          - Erase,several voices erased
+          - EraseVoice,PieceWhole
+          - PieceInSteps,PieceGivenUp
+          - PieceRemoved,Tidy
+          - a tidying's note,a tidying copies
+          - a tidying ends,TidyFacts
+          - Flush,Close
+          - End,NewRule
+          - NoIndex,Proof
+    steps:
+      - uses: actions/checkout@v5
+      - &rust
+        name: rust
+        run: rustup toolchain install 1.97.0 --profile minimal --component clippy --no-self-update
+      - name: 100,000 disks for each
+        env:
+          CUTS: "100000"
+          PARTS: ${{ matrix.parts }}
+        run: cargo test --release --test proof_cuts a_cut_in_each_kind -- --nocapture
+
+  searches:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: threads and faults beside a cut, set: CUTS=100000 FAULTS=10, run: --test proof_beside }
+          - { name: a volume that promises little, set: CUTS=100000, run: --test proof_best_effort }
+          - { name: every fault, set: FULL=1, run: --test proof_faults }
+          - { name: the index under cuts, set: CUTS=100000, run: --test proof_index }
+          - { name: processes killed, set: KILLS=500, run: --test proof_system a_process }
+          - { name: the index's model, set: STEPS=100000 CUTS=1, run: --test index_model --test index_cuts }
+          - { name: hurt and stopped "seeds 0 and 1", set: FULL=1 EACH=26, run: --test proof_full what_, shifts: 0 1 }
+          - { name: hurt and stopped "seeds 2 and 3", set: FULL=1 EACH=26, run: --test proof_full what_, shifts: 2 3 }
+          - { name: hurt and stopped at every operation, set: EVERY=1, run: --test proof_full what_ }
+          - { name: all of proof_full, set: FULL=1, run: --test proof_full }
+          - { name: any two places hurt, set: FULL=1, run: --test proof_hurt -- --include-ignored }
+          - { name: hurt a second time, set: FULL=1, run: --test proof_hurt_twice }
+          - { name: nothing is told where all is well, set: FULL=1, run: --test proof_all_is_well -- --include-ignored }
+          - { name: closed, set: FULL=1, run: --test proof_closed }
+          - { name: the last commit, set: FULL=1, run: --test proof_last_commit }
+          - { name: moved and renamed, set: FULL=1, run: --test proof_moved --test proof_names }
+          - { name: the reserve, set: FULL=1, run: --test proof_reserve }
+          - { name: few syncs, set: FULL=1, run: --test proof_few_syncs }
+          - { name: an index that is kept or two losses, set: FULL=1, run: --test store_kept_index --test store_two_losses --test store_again -- --ignored }
+          - { name: the tool after opens that failed, set: FULL=1, run: --test tool_failed_opens -- --include-ignored }
+          - { name: opens that are killed, set: KILLS=100, run: --test log_killed --test log_hurt_again }
+          - { name: cuts in the log, set: CUTS=200000, run: --test log_sim --test log_powercut --test log_twice }
+    steps:
+      - uses: actions/checkout@v5
+      - *rust
+      - name: ${{ matrix.set }} ${{ matrix.run }}
+        run: |
+          export ${{ matrix.set }}
+          run='${{ matrix.run }}'
+          [[ "$run" = *" -- "* ]] || run="$run --"
+          for shift in ${{ matrix.shifts || 0 }}; do
+            echo "== SHIFT=$shift"
+            SHIFT=$shift cargo test --release --no-fail-fast $run --nocapture | grep -vE '^\s*$' | tail -n 400
+          done
+
+  million:
+    name: 1,000,000 rows
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v5
+      - *rust
+      - name: room on the disk
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true; df -h / | tail -1
+      - name: open them after a close, a kill and a cut
+        run: DIR="$RUNNER_TEMP/rows" cargo test --release --test proof_million -- --ignored --nocapture --test-threads 1
+
+  small-volume:
+    name: a volume that is really full
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - *rust
+      - run: |
+          sudo mkdir /small /ext4
+          sudo mount -t tmpfs -o size=16m,mode=1777 tmpfs /small
+          # and a file system with a journal, on a disk
+          truncate -s 24M "$RUNNER_TEMP/image" && mkfs.ext4 -q "$RUNNER_TEMP/image" && sudo mount -o loop "$RUNNER_TEMP/image" /ext4 && sudo chmod 1777 /ext4 && sudo rm -rf /ext4/lost+found
+          for at in /small /ext4; do
+            echo "== $at"; df -k $at | tail -1
+            FULL_DIR=$at TMPDIR=$at cargo test --test proof_system -- --ignored --nocapture --test-threads 1
+          done
+
+  # Every test that counts has to fail in the world that takes its own damage out: else it counts nothing.
+  taken-out:
+    name: without ${{ matrix.kind }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [cut, fault, full, kill, hurt]
+    steps:
+      - uses: actions/checkout@v5
+      - *rust
+      - run: |
+          python3 tests/proof_tools/off.py ${{ matrix.kind }}
+          tests=$(ls tests/proof_*.rs | grep -v 'million\|mistakes\|size\|lag' | sed 's/.*\//--test /; s/\.rs//' | tr '\n' ' ')
+          cargo test --release --no-run $tests
+          # One by one: a test that waits for a damage that never comes ends at its limit, and has missed it too.
+          for t in $(echo "$tests" | sed 's/--test //g'); do
+            timeout -k 10 1800 cargo test --release --no-fail-fast --test "$t" -- --include-ignored --skip volume --skip the_other_process --test-threads 2 >> "$RUNNER_TEMP/said.txt" 2>&1 && continue
+            if [ $? -ge 124 ]; then echo "test $t waits for ever ... FAILED" >> "$RUNNER_TEMP/said.txt"; fi
+          done
+          grep -E '^test .*FAILED$' "$RUNNER_TEMP/said.txt" | sort -u
+          echo "$(grep -c '^test .*ok$' "$RUNNER_TEMP/said.txt") pass, $(grep -c '^test .*FAILED$' "$RUNNER_TEMP/said.txt") fail, $(grep -c '^error\[' "$RUNNER_TEMP/said.txt") errors"
+          # it has to build, and some test has to miss its damage
+          ! grep -q '^error\[' "$RUNNER_TEMP/said.txt" && grep -qE '^test .*FAILED$' "$RUNNER_TEMP/said.txt"

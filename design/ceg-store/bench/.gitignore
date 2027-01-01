@@ -1,0 +1,5 @@
+target/
+work/
+data/
+ceg.sql
+trace.so

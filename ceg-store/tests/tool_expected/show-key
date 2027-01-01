@@ -1,0 +1,6 @@
+rows under the key cdcdcdcdcdcdcdcd0000000000000004, newest first
+           2  row 0000000000000001abababababababababababababababababababababababab  statement 0000000000000066abababababababababababababababababababababababab
+           1  row 0000000000000001abababababababababababababababababababababababab  statement 0000000000000065abababababababababababababababababababababababab
+rows under the key in order of their id, without the erased ones
+    nobody
+exit 0

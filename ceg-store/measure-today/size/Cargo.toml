@@ -1,0 +1,44 @@
+# What today's Persist adds to a binary built for size: see ../README.md. The profile is ceg-store's `small`.
+[workspace]
+
+[package]
+name = "size-today"
+version = "0.0.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[features]
+host = ["ciris-persist/host"]
+postgres = ["ciris-persist/postgres"]
+# SQLite itself in the binary; without it the system's library is used, as Persist ships on a desktop
+bundled = ["dep:rusqlite"]
+
+[dependencies]
+ciris-persist = { path = "../../..", features = ["sqlite"] }
+ciris-keyring = { git = "https://github.com/CIRISAI/CIRISVerify", tag = "v27.0.0", version = "27", default-features = false, features = ["software", "pqc-ml-dsa"] }
+ed25519-dalek = "2"
+rusqlite = { version = "0.41", features = ["bundled"], optional = true }
+tokio = { version = "1", features = ["rt", "time"] }
+
+[[bin]]
+name = "with_engine"
+path = "src/with_engine.rs"
+[[bin]]
+name = "with_backend"
+path = "src/with_backend.rs"
+[[bin]]
+name = "without"
+path = "src/without.rs"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+
+[profile.small]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
