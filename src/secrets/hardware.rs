@@ -30,7 +30,7 @@
 use zeroize::Zeroizing;
 
 use super::crypto;
-use super::SecretsError;
+use super::{MasterKeyState, SecretsError};
 
 /// Blob-storage alias for persist's secure storage.
 const SECRETS_STORAGE_ALIAS: &str = "ciris-persist-secrets";
@@ -39,7 +39,7 @@ const SECRETS_STORAGE_ALIAS: &str = "ciris-persist-secrets";
 /// from. The seed is 32 random bytes sealed by the platform
 /// `SecureBlobStorage`; the master key is HKDF-derived from it, so
 /// the master itself is never written to storage.
-const SECRETS_SEED_KEY_ID: &str = "cirislens-secrets-seed";
+pub(super) const SECRETS_SEED_KEY_ID: &str = "cirislens-secrets-seed";
 
 /// HKDF `context` (info string) for the secrets-master derivation.
 /// **Stable wire constant** — changing it re-derives a different
@@ -94,27 +94,79 @@ fn create_platform_storage(
     )
 }
 
-/// Derive the hardware-rooted secrets master key.
+/// Derive the hardware-rooted secrets master key, for a migration to it.
 ///
 /// Returns the 32-byte master key plus a descriptor string for
 /// `master_key_meta.descriptor`. **Synchronous / blocking** (TPM +
 /// filesystem I/O) — call it from `spawn_blocking`.
 ///
+/// `first`: no sealed key is active in this store yet, so the seed is made
+/// where there is none. Once one is active, a seed that is gone is never
+/// replaced (§11.7): see [`derive_master_in_use`].
+///
 /// Fails with [`SecretsError::HardwareKeyUnavailable`] when the
 /// platform has no hardware-backed secure storage. The caller (the
 /// agent) treats that as "stay on the software master key" — it is a
 /// clean, expected outcome on a no-TPM host, not an error to surface.
-pub(crate) fn derive_hardware_master_key() -> Result<(Vec<u8>, String), SecretsError> {
-    // The secrets store's first migration legitimately CREATES the seed.
+pub(crate) fn derive_hardware_master_key(first: bool) -> Result<(Vec<u8>, String), SecretsError> {
     // "Keeping the software master" is THIS caller's meaning of the refusal,
     // so it is said here, not in the shared derivation (v50, #920 review: the
     // MLS-state opener wrapped it into a §11.7 refusal where it was false).
-    derive_hardware_master_for_context(SECRETS_MASTER_CONTEXT, true).map_err(|e| match e {
-        SecretsError::HardwareKeyUnavailable(m) => {
+    derive_hardware_master_for_context(SECRETS_MASTER_CONTEXT, first).map_err(|e| match e {
+        SecretsError::HardwareKeyUnavailable(m) if first => {
             SecretsError::HardwareKeyUnavailable(format!("{m} — keeping the software master key"))
         }
         other => other,
     })
+}
+
+/// v63.12.0 (§11.7) — the sealed master that is in use already, made again from its seed after a
+/// restart. **It never makes a seed.** Until this release it did: where the folder of the seed was
+/// gone and the seal could still be reached, the store got another master without a word, all
+/// that was stored did not open any more, and what came after did.
+///
+/// # Errors
+/// [`SecretsError::HardwareKeyUnavailable`] where the seal cannot be reached or has no seed.
+pub(crate) fn derive_master_in_use() -> Result<Vec<u8>, SecretsError> {
+    let (master, _descriptor) = derive_hardware_master_for_context(SECRETS_MASTER_CONTEXT, false)?;
+    Ok(master)
+}
+
+/// The bytes of the master key `key_ref` of this `kind`: those in memory, or, for a sealed one,
+/// made again. `None` for a software key whose process has ended. Blocking, where it is sealed.
+///
+/// # Errors
+/// As [`derive_master_in_use`].
+pub(crate) fn master_bytes(
+    key_ref: &str,
+    kind: Option<&str>,
+) -> Result<Option<Vec<u8>>, SecretsError> {
+    if let Some(bytes) = super::key_cache::software_keys_get(key_ref) {
+        return Ok(Some(bytes));
+    }
+    if kind != Some(KIND) {
+        return Ok(None);
+    }
+    let master = derive_master_in_use()?;
+    super::key_cache::software_keys_put(key_ref.to_owned(), master.clone())?;
+    Ok(Some(master))
+}
+
+/// The `key_kind` of a sealed master key.
+pub(crate) const KIND: &str = "hardware";
+
+/// Where the active master key of this `kind` is, if it does not open for this reason.
+pub(crate) fn state_of(kind: &str, e: &SecretsError) -> MasterKeyState {
+    match e {
+        SecretsError::Crypto(_) if kind != KIND => MasterKeyState::GoneWithTheProcess,
+        SecretsError::HardwareKeyUnavailable(_) => match secure_storage() {
+            Ok(s) if s.is_hardware_backed() && !s.exists(SECRETS_SEED_KEY_ID) => {
+                MasterKeyState::SealedSeedMissing
+            }
+            _ => MasterKeyState::SealedNotReachable,
+        },
+        _ => MasterKeyState::Unknown,
+    }
 }
 
 /// v43.0.0 (BLOB_ENCRYPTION_AT_REST.md §10.2) — the **content-at-rest**
@@ -186,11 +238,18 @@ fn derive_hardware_master_for_context(
     context: &str,
     create_seed_if_absent: bool,
 ) -> Result<(Vec<u8>, String), SecretsError> {
-    let storage_dir = secrets_storage_dir()?;
-    let storage = create_platform_storage(SECRETS_STORAGE_ALIAS, storage_dir).map_err(|e| {
+    derive_with_storage(secure_storage()?.as_ref(), context, create_seed_if_absent)
+}
+
+/// The platform's secure storage, with persist's own folder in it.
+fn secure_storage() -> Result<Box<dyn ciris_keyring::SecureBlobStorage>, SecretsError> {
+    #[cfg(test)]
+    if let Some(storage) = test_doubles::platform() {
+        return Ok(storage);
+    }
+    create_platform_storage(SECRETS_STORAGE_ALIAS, secrets_storage_dir()?).map_err(|e| {
         SecretsError::HardwareKeyUnavailable(format!("secure storage init failed: {e}"))
-    })?;
-    derive_with_storage(storage.as_ref(), context, create_seed_if_absent)
+    })
 }
 
 /// Serializes the seed's exists-then-store in this process (see
@@ -368,7 +427,47 @@ pub(crate) mod test_doubles {
     //! by `seed_policy_tests` and v50's I187 (`encrypted_kv`).
 
     use std::collections::HashMap;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    /// What stands in for the platform's storage in this test process.
+    static PLATFORM: Mutex<Option<Arc<FakeHardwareStorage>>> = Mutex::new(None);
+
+    /// From now on the secrets store finds this one. `None`: the platform's own again.
+    pub(crate) fn set_platform(storage: Option<Arc<FakeHardwareStorage>>) {
+        *PLATFORM.lock().unwrap_or_else(PoisonError::into_inner) = storage;
+    }
+
+    pub(super) fn platform() -> Option<Box<dyn ciris_keyring::SecureBlobStorage>> {
+        let platform = PLATFORM.lock().unwrap_or_else(PoisonError::into_inner);
+        let storage = platform.clone()?;
+        Some(Box::new(Shared(storage)))
+    }
+
+    struct Shared(Arc<FakeHardwareStorage>);
+
+    impl ciris_keyring::SecureBlobStorage for Shared {
+        fn store(&self, key_id: &str, data: &[u8]) -> Result<(), ciris_keyring::KeyringError> {
+            self.0.store(key_id, data)
+        }
+        fn load(&self, key_id: &str) -> Result<Vec<u8>, ciris_keyring::KeyringError> {
+            self.0.load(key_id)
+        }
+        fn exists(&self, key_id: &str) -> bool {
+            self.0.exists(key_id)
+        }
+        fn delete(&self, key_id: &str) -> Result<(), ciris_keyring::KeyringError> {
+            self.0.delete(key_id)
+        }
+        fn list_keys(&self) -> Result<Vec<String>, ciris_keyring::KeyringError> {
+            self.0.list_keys()
+        }
+        fn is_hardware_backed(&self) -> bool {
+            self.0.is_hardware_backed()
+        }
+        fn diagnostics(&self) -> String {
+            self.0.diagnostics()
+        }
+    }
 
     pub(crate) struct FakeHardwareStorage {
         blobs: Mutex<HashMap<String, Vec<u8>>>,
@@ -392,7 +491,6 @@ pub(crate) mod test_doubles {
         }
         /// The same double reporting NO hardware backing (a no-TPM host's
         /// software file storage). Used by `encrypted_kv`'s I187 twin.
-        #[cfg(feature = "encrypted-kv")]
         pub(crate) fn not_hardware_backed() -> Self {
             Self {
                 hardware_backed: false,

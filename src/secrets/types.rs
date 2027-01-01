@@ -278,6 +278,34 @@ pub struct SecretsListFilter {
     pub created_before: Option<DateTime<Utc>>,
 }
 
+/// v63.12.0 — **where the store's active master key is.** What is stored is readable while it is
+/// [`Usable`](Self::Usable). For the other states it says what a host may do: a sealed key that
+/// cannot be reached now can be at the next start, so a host that empties the store then, or makes
+/// a new master, loses what it could have had back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum MasterKeyState {
+    /// None was ever made. The first `rotate_master_key` makes one.
+    #[default]
+    None,
+    /// It opens, and with it all that is stored under it.
+    Usable,
+    /// It is sealed, and this process cannot reach the seal: no access to the TPM, the Keystore or
+    /// the Secure Enclave, or `CIRIS_DATA_DIR` is not set. **Wait, and change nothing**: it opens
+    /// again at the next start that has access.
+    SealedNotReachable,
+    /// It is sealed and the seal can be reached, but the seed it is made from is not there: the
+    /// folder `keyring` below `CIRIS_DATA_DIR` was moved or emptied. What is stored comes back
+    /// with that folder and with nothing else.
+    SealedSeedMissing,
+    /// It was a software key and went with the process that had it. Nothing brings it back, nor
+    /// what is stored under it.
+    GoneWithTheProcess,
+    /// It cannot be told. The call that needs the key says why.
+    Unknown,
+}
+
 /// SecretsService health + observability summary. Surfaced by
 /// `get_service_stats`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -293,8 +321,11 @@ pub struct SecretsServiceStats {
     /// `false` only when the active master key is missing / corrupt.
     pub encryption_enabled: bool,
     /// `true` when the active master key is hardware-backed (TPM /
-    /// Keystore). Always `false` in v0.6.1 until `secrets-hw` lands.
+    /// Keystore) AND opens. Why it does not is in [`Self::master_key`].
     pub hardware_key_active: bool,
+    /// v63.12.0 — where the active master key is.
+    #[serde(default)]
+    pub master_key: MasterKeyState,
     /// Most recent master-key rotation event.
     pub last_rotation: Option<DateTime<Utc>>,
     /// Total master-key rotations in the lifetime of this store.

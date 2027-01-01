@@ -7488,7 +7488,17 @@ impl crate::federation::BlobStorage for SqliteBackend {
         // review), through the module's dispatcher, NOT bare `spawn_blocking`:
         // with no tokio runtime current (a cohabiting consumer's statically
         // linked persist, #158) it runs inline instead of panicking.
-        let source = crate::host::rt::dispatch_blocking(|| content_master_key(true)).await;
+        let in_use = self.read(|conn| {
+            conn.query_row(
+                crate::federation::at_rest_cascade::SEED_IN_USE_SQLITE,
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+        });
+        let in_use = in_use.await.map_err(|e| {
+            crate::federation::BlobError::Backend(format!("content-master seed in use: {e}"))
+        })?;
+        let source = crate::host::rt::dispatch_blocking(move || content_master_key(!in_use)).await;
         let (kind, key_b64, descriptor) = match source {
             ContentMasterSource::Hardware { descriptor, .. } => ("hardware", None, descriptor),
             ContentMasterSource::SoftwareFallback { reason } => {

@@ -151,6 +151,22 @@ impl std::fmt::Debug for ContentMasterRow {
     }
 }
 
+/// v63.12.0 (§11.7) — whether something in the store is under the seal's seed already: a sealed
+/// content master, or the sealed master of the secrets. Both come from ONE seed, so whoever would
+/// make one where it is missing asks this first: a new seed beside either of them is another root.
+#[cfg(feature = "sqlite")]
+pub(crate) const SEED_IN_USE_SQLITE: &str = "SELECT EXISTS ( \
+     SELECT 1 FROM cirislens_secrets_master_key_meta \
+     WHERE key_kind = 'hardware' AND activated_at IS NOT NULL AND deactivated_at IS NULL \
+ ) OR EXISTS (SELECT 1 FROM federation_content_master WHERE key_kind = 'hardware')";
+
+/// [`SEED_IN_USE_SQLITE`] for Postgres.
+#[cfg(feature = "postgres")]
+pub(crate) const SEED_IN_USE_POSTGRES: &str = "SELECT EXISTS ( \
+     SELECT 1 FROM cirislens_secrets.master_key_meta \
+     WHERE key_kind = 'hardware' AND activated_at IS NOT NULL AND deactivated_at IS NULL \
+ ) OR EXISTS (SELECT 1 FROM cirislens.federation_content_master WHERE key_kind = 'hardware')";
+
 /// v43.0.0 (§10.2) — **resolve the content-at-rest master key.**
 ///
 /// This is the function `at_rest_cascade`'s module header has always

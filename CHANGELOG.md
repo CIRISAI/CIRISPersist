@@ -5,6 +5,46 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [63.12.0] - unreleased
+
+**Summary.** A sealed master key of the secrets store is no longer replaced without a word when
+its seed is gone, and a host can tell a key that is lost from one that it cannot reach just now.
+The owner binding of an agent can be written with its own leaf. There is no migration.
+
+What a host acts on:
+- **`secrets_get_service_stats` has a new member, `master_key`**: `usable`,
+  `sealed_not_reachable`, `sealed_seed_missing`, `gone_with_the_process`, `none` or `unknown`.
+  Where it is `sealed_not_reachable`, the key is sealed by the TPM, the Keystore or the Secure
+  Enclave and this process has no access to it: wait, and change nothing. It opens at the next
+  start that has access. A host that empties the store then, or rotates the master key, loses
+  what it could have had back. Only `gone_with_the_process` says that nothing brings it back.
+- **Never move or empty the folder `keyring` below `CIRIS_DATA_DIR`.** The seed of every sealed
+  key is there. Every release until now made a new seed where it was gone: the store then had
+  another master key, all that was stored did not open any more, and what came after did. From
+  this release on the key does not open then (`sealed_seed_missing`), and with the folder all is
+  back. A store that got a second seed that way keeps it.
+- **A host that gives such a store up** forgets what is in it, then calls
+  `secrets_rotate_master_key` and `secrets_reencrypt_all`. A migration to a sealed key makes a new
+  seed after that, and not before.
+- **`ask::produce::owner_binding_of_agent` is new** (CC 2.6.1.4): the owner's statement that an
+  agent is theirs, with the leaf `ownership:responsible_party:agent:v1` and no `scope`. Every
+  reader here reads both leaves, and an agent that was bound with the node's leaf stays bound. Do
+  not write it while a host that has to take it runs a release before this one: its
+  `submit_owner_binding` refuses it, and its other reads are right.
+
+### Fixed
+- After a restart the first `recall_secret` or `retrieve_secret` could not read what is stored
+  under a sealed key, unless another call had opened that key before. `reencrypt_all` and
+  `migrate_to_hardware_key` told every such row as failed for the same reason, and changed nothing.
+- The content master and the master of the secrets come from one seed. Neither is made from a
+  new one any more where the other is in use.
+
+### Added
+- `SecretsServiceStats::master_key` and `MasterKeyState`.
+- `types::owner_binding::DIMENSION_OF_AGENT`. `submit_owner_binding` and
+  `check_owner_binding_statement` take a binding with it, and refuse a `scope` on it.
+  `group_serve::delivered_keys` names the bound key of either binding.
+
 ## [63.11.0] - 2027-01-01
 
 **Summary.** What a key says of itself takes back nothing that was decided before it said so.

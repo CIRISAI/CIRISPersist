@@ -10,14 +10,13 @@ use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::crypto;
 use super::service::SecretsService;
 use super::types::{
     AccessLogEntry, AccessOp, DecapsulationContext, FilterConfig, FilterUpdateRequest,
-    FilterUpdateResult, MasterKeyRef, RotationResult, SecretRecallResult, SecretReference,
-    SecretsListFilter, SecretsServiceStats,
+    FilterUpdateResult, MasterKeyRef, MasterKeyState, RotationResult, SecretRecallResult,
+    SecretReference, SecretsListFilter, SecretsServiceStats,
 };
-use super::SecretsError;
+use super::{crypto, hardware, SecretsError};
 use crate::pipeline::classify::Sensitivity;
 use crate::store::postgres::PostgresBackend;
 use crate::ClaimResult;
@@ -170,8 +169,19 @@ impl PostgresBackend {
     /// rotate_master_key first); >1 = invariant violation (V043 makes
     /// this DB-unrepresentable), surfaces as Internal.
     async fn active_master_key(&self) -> Result<MasterKey, SecretsError> {
+        match self.active_row().await? {
+            Some(row) => opened(row).await,
+            // v0.6.1 stores the key bytes in-memory keyed by key_ref.
+            None => Err(SecretsError::Crypto(
+                "no active master key. Initialize via rotate_master_key first.".into(),
+            )),
+        }
+    }
+
+    /// v63.12.0 — what the store says of its active master key, whether or not it opens.
+    async fn active_row(&self) -> Result<Option<ActiveRow>, SecretsError> {
         let client = self.checkout().await.map_err(SecretsError::from)?;
-        let rows = client
+        let mut rows = client
             .query(
                 "SELECT key_ref, key_kind, descriptor \
                  FROM cirislens_secrets.master_key_meta \
@@ -180,59 +190,17 @@ impl PostgresBackend {
             )
             .await
             .map_err(|e| SecretsError::Backend(format!("active_master_key: {e}")))?;
-        if rows.is_empty() {
-            // Auto-initialize: generate a fresh software master key.
-            // v0.6.1 stores the key bytes in-memory keyed by key_ref;
-            // a persistent key-store binding lands in v0.6.x via
-            // ciris-keyring once symmetric-derivation is upstream.
-            return Err(SecretsError::Crypto(
-                "no active master key. Initialize via rotate_master_key first.".into(),
-            ));
-        }
         if rows.len() > 1 {
             return Err(SecretsError::Internal(format!(
                 "{} active master keys; expected exactly 1",
                 rows.len()
             )));
         }
-        let row = &rows[0];
-        let key_ref: String = row.get(0);
-        let key_kind: String = row.get(1);
-        let descriptor: Option<String> = row.get(2);
-        // v0.6.1-α5 carries the software key bytes via the
-        // SOFTWARE_KEYS in-memory map below.
-        let bytes = match software_keys_get(&key_ref) {
-            Some(b) => b,
-            // v1.10.0 (#87) — a hardware-backed master key is
-            // deterministically re-derivable from its TPM-sealed seed
-            // (HKDF over a stable seed + context). After a process
-            // restart the in-process cache is empty; re-derive and
-            // repopulate it rather than failing — this is what makes
-            // the hardware migration durable across restarts. A
-            // *software* key has no such recovery path (its bytes
-            // lived only in memory), so that case stays fatal.
-            None if key_kind == "hardware" => {
-                let (master, _descriptor) = crate::host::rt::try_dispatch_blocking(
-                    crate::secrets::hardware::derive_hardware_master_key,
-                )
-                .await
-                .map_err(|e| SecretsError::Backend(format!("spawn_blocking join: {e}")))??;
-                software_keys_put(key_ref.clone(), master.clone())?;
-                master
-            }
-            None => {
-                return Err(SecretsError::Crypto(format!(
-                    "active master key {key_ref} has no in-memory bytes — \
-                     restart cleared the in-process key store"
-                )))
-            }
-        };
-        Ok(MasterKey {
-            key_ref,
-            kind: key_kind,
-            descriptor,
-            bytes,
-        })
+        Ok(rows.pop().map(|row| ActiveRow {
+            key_ref: row.get(0),
+            kind: row.get(1),
+            descriptor: row.get(2),
+        }))
     }
 
     /// Loser branch of the concurrent first-use bootstrap race: the
@@ -266,6 +234,65 @@ impl PostgresBackend {
 // store. Wired in via `use super::key_cache::{software_keys_get,
 // software_keys_put}`.
 use super::key_cache::{software_keys_get, software_keys_put, software_keys_remove};
+
+/// The active row of `cirislens_secrets.master_key_meta`.
+struct ActiveRow {
+    key_ref: String,
+    kind: String,
+    descriptor: Option<String>,
+}
+
+/// The bytes of a master key: those in memory, or a sealed one made again on a blocking thread
+/// (TPM and filesystem I/O). `None` for a software key whose process has ended.
+///
+/// v1.10.0 (#87) — a hardware-backed master key is deterministically re-derivable from its
+/// TPM-sealed seed (HKDF over a stable seed + context). After a process restart the in-process
+/// cache is empty; it is re-derived and put back rather than failing — this is what makes the
+/// hardware migration durable across restarts. A *software* key has no such recovery path (its
+/// bytes lived only in memory), so that case stays fatal.
+async fn master_bytes(key_ref: &str, kind: Option<&str>) -> Result<Option<Vec<u8>>, SecretsError> {
+    if let Some(bytes) = software_keys_get(key_ref) {
+        return Ok(Some(bytes));
+    }
+    let (key_ref, kind) = (key_ref.to_owned(), kind.map(str::to_owned));
+    let bytes = move || hardware::master_bytes(&key_ref, kind.as_deref());
+    crate::host::rt::try_dispatch_blocking(bytes)
+        .await
+        .map_err(|e| SecretsError::Backend(format!("spawn_blocking join: {e}")))?
+}
+
+/// [`master_bytes`] of the key that a stored secret is under.
+///
+/// v63.12.0 — a sealed key opens here too. Until this release only
+/// `active_master_key` opened one, so after a restart the first secret that was asked for could
+/// not be read unless something else had asked before.
+async fn bytes_stored_under(key_ref: &str, kind: Option<&str>) -> Result<Vec<u8>, SecretsError> {
+    master_bytes(key_ref, kind)
+        .await?
+        .ok_or_else(|| SecretsError::Crypto(format!("master key {key_ref} unavailable in-process")))
+}
+
+/// The active master key with its bytes.
+async fn opened(row: ActiveRow) -> Result<MasterKey, SecretsError> {
+    let ActiveRow {
+        key_ref,
+        kind,
+        descriptor,
+    } = row;
+    let bytes = master_bytes(&key_ref, Some(&kind)).await?;
+    let bytes = bytes.ok_or_else(|| {
+        SecretsError::Crypto(format!(
+            "active master key {key_ref} has no in-memory bytes — \
+             restart cleared the in-process key store"
+        ))
+    })?;
+    Ok(MasterKey {
+        key_ref,
+        kind,
+        descriptor,
+        bytes,
+    })
+}
 
 struct MasterKey {
     key_ref: String,
@@ -338,7 +365,9 @@ impl SecretsService for PostgresBackend {
         let client = self.checkout().await.map_err(SecretsError::from)?;
         let row_opt = client
             .query_opt(
-                "SELECT secret_uuid, encrypted_value, encryption_key_ref, salt, nonce \
+                "SELECT secret_uuid, encrypted_value, encryption_key_ref, salt, nonce, \
+                        (SELECT key_kind FROM cirislens_secrets.master_key_meta \
+                         WHERE key_ref = encryption_key_ref) \
                  FROM cirislens_secrets.secrets \
                  WHERE description = $1 \
                  ORDER BY created_at DESC LIMIT 1",
@@ -358,9 +387,8 @@ impl SecretsService for PostgresBackend {
                 let key_ref: String = row.get(2);
                 let salt: Vec<u8> = row.get(3);
                 let nonce: Vec<u8> = row.get(4);
-                let master_bytes = software_keys_get(&key_ref).ok_or_else(|| {
-                    SecretsError::Crypto(format!("master key {key_ref} unavailable in-process"))
-                })?;
+                let kind: Option<String> = row.get(5);
+                let master_bytes = bytes_stored_under(&key_ref, kind.as_deref()).await?;
                 let sk = crypto::derive_secret_key(&master_bytes, &salt)?;
                 let pt = crypto::decrypt(&sk, &nonce, &ct)?;
                 let pt = String::from_utf8(pt)
@@ -403,7 +431,9 @@ impl SecretsService for PostgresBackend {
         let client = self.checkout().await.map_err(SecretsError::from)?;
         let row_opt = client
             .query_opt(
-                "SELECT encrypted_value, encryption_key_ref, salt, nonce \
+                "SELECT encrypted_value, encryption_key_ref, salt, nonce, \
+                        (SELECT key_kind FROM cirislens_secrets.master_key_meta \
+                         WHERE key_ref = encryption_key_ref) \
                  FROM cirislens_secrets.secrets \
                  WHERE secret_uuid = $1",
                 &[&parsed_uuid],
@@ -429,9 +459,8 @@ impl SecretsService for PostgresBackend {
                     let key_ref: String = row.get(1);
                     let salt: Vec<u8> = row.get(2);
                     let nonce: Vec<u8> = row.get(3);
-                    let master_bytes = software_keys_get(&key_ref).ok_or_else(|| {
-                        SecretsError::Crypto(format!("master key {key_ref} unavailable in-process"))
-                    })?;
+                    let kind: Option<String> = row.get(4);
+                    let master_bytes = bytes_stored_under(&key_ref, kind.as_deref()).await?;
                     let sk = crypto::derive_secret_key(&master_bytes, &salt)?;
                     match crypto::decrypt(&sk, &nonce, &ct) {
                         Ok(pt) => {
@@ -714,12 +743,22 @@ impl SecretsService for PostgresBackend {
         // active key's `key_kind` instead of a hard-coded false, so
         // ops can see whether `migrate_to_hardware_key` took effect.
         drop(client); // v59.1.2 — the helper checks out its own client.
-        let active = self.active_master_key().await;
-        let encryption_enabled = active.is_ok();
-        let hardware_key_active = active
-            .as_ref()
-            .map(|k| k.kind == "hardware")
-            .unwrap_or(false);
+        let (master_key, hardware_key_active) = match self.active_row().await {
+            Ok(None) => (MasterKeyState::None, false),
+            Ok(Some(row)) => {
+                let kind = row.kind.clone();
+                match opened(row).await {
+                    Ok(_) => (MasterKeyState::Usable, kind == hardware::KIND),
+                    Err(e) => {
+                        let state = move || hardware::state_of(&kind, &e);
+                        let state = crate::host::rt::try_dispatch_blocking(state).await;
+                        (state.unwrap_or(MasterKeyState::Unknown), false)
+                    }
+                }
+            }
+            Err(_) => (MasterKeyState::Unknown, false),
+        };
+        let encryption_enabled = master_key == MasterKeyState::Usable;
 
         Ok(SecretsServiceStats {
             total_secrets: total as u64,
@@ -728,6 +767,7 @@ impl SecretsService for PostgresBackend {
             last_filter_update,
             encryption_enabled,
             hardware_key_active,
+            master_key,
             last_rotation,
             rotation_count: rotation_count as u64,
         })
@@ -819,7 +859,9 @@ impl SecretsService for PostgresBackend {
         // so a partially-migrated table stays fully decryptable.
         let rows = client
             .query(
-                "SELECT secret_uuid, encrypted_value, encryption_key_ref, salt, nonce \
+                "SELECT secret_uuid, encrypted_value, encryption_key_ref, salt, nonce, \
+                        (SELECT key_kind FROM cirislens_secrets.master_key_meta \
+                         WHERE key_ref = encryption_key_ref) \
                  FROM cirislens_secrets.secrets",
                 &[],
             )
@@ -840,6 +882,16 @@ impl SecretsService for PostgresBackend {
         }
         let mut reencrypted = 0u64;
         let mut failures: Vec<String> = Vec::new();
+
+        // v63.12.0 — after a restart nobody may have opened a sealed key yet. One that does not
+        // open is no error here: its rows are told as failures below, and no key is put away.
+        let under: std::collections::BTreeMap<String, Option<String>> =
+            rows.iter().map(|row| (row.get(2), row.get(5))).collect();
+        for (key_ref, kind) in &under {
+            if let Err(e) = master_bytes(key_ref, kind.as_deref()).await {
+                tracing::warn!(key_ref = %key_ref, error = %e, "reencrypt_all: a master key does not open");
+            }
+        }
 
         for chunk in rows.chunks(crate::secrets::REENCRYPT_CHUNK_SIZE) {
             // Phase A — crypto, no transaction. A row whose old key /
@@ -1109,9 +1161,18 @@ impl SecretsService for PostgresBackend {
         // Derive the hardware-rooted master key — CIRISVerify owns the
         // derivation (HKDF over a hardware-sealed seed). Blocking I/O
         // (TPM + filesystem), so it runs on a blocking thread.
-        let (master, descriptor) = crate::host::rt::try_dispatch_blocking(
-            crate::secrets::hardware::derive_hardware_master_key,
-        )
+        let in_use: bool = {
+            let client = self.checkout().await.map_err(SecretsError::from)?;
+            let sql = crate::federation::at_rest_cascade::SEED_IN_USE_POSTGRES;
+            client
+                .query_one(sql, &[])
+                .await
+                .and_then(|row| row.try_get(0))
+                .map_err(|e| SecretsError::Backend(format!("seed in use: {e}")))?
+        };
+        let (master, descriptor) = crate::host::rt::try_dispatch_blocking(move || {
+            hardware::derive_hardware_master_key(!in_use)
+        })
         .await
         .map_err(|e| SecretsError::Backend(format!("spawn_blocking join: {e}")))??;
 

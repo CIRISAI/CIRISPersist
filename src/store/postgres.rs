@@ -11219,7 +11219,17 @@ impl crate::federation::BlobStorage for PostgresBackend {
         // No row yet: free to take the hardware root, and this is the only
         // moment that choice is free.
         // §11.8 — TPM + filesystem I/O off the async workers (v50, #920 review).
-        let source = crate::host::rt::try_dispatch_blocking(|| content_master_key(true))
+        let in_use: bool = client
+            .query_one(
+                crate::federation::at_rest_cascade::SEED_IN_USE_POSTGRES,
+                &[],
+            )
+            .await
+            .and_then(|row| row.try_get(0))
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!("content-master seed in use: {e}"))
+            })?;
+        let source = crate::host::rt::try_dispatch_blocking(move || content_master_key(!in_use))
             .await
             .map_err(|e| {
                 crate::federation::BlobError::Backend(format!("content-master derive join: {e}"))

@@ -72,6 +72,9 @@ pub(crate) mod key_cache;
 #[cfg(all(feature = "secrets", feature = "postgres"))]
 pub mod postgres;
 
+#[cfg(all(test, feature = "secrets"))]
+mod restart_tests;
+
 #[cfg(feature = "secrets")]
 pub mod service;
 
@@ -98,8 +101,9 @@ pub(crate) const REENCRYPT_CHUNK_SIZE: usize = 64;
 #[cfg(feature = "secrets")]
 pub use types::{
     AccessLogEntry, AccessOp, DecapsulationContext, DetectedSecret, EncryptedSecretRecord,
-    FilterConfig, FilterUpdateRequest, FilterUpdateResult, MasterKeyRef, RotationResult,
-    SecretRecallResult, SecretRecord, SecretReference, SecretsListFilter, SecretsServiceStats,
+    FilterConfig, FilterUpdateRequest, FilterUpdateResult, MasterKeyRef, MasterKeyState,
+    RotationResult, SecretRecallResult, SecretRecord, SecretReference, SecretsListFilter,
+    SecretsServiceStats,
 };
 
 /// SecretsService-layer errors.
