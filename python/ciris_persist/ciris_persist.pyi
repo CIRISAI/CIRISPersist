@@ -1734,6 +1734,13 @@ class Engine:
     def sign_draft(self, draft_json: str) -> bytes:
         """(derived) procedural — v62.0.0 (v62 P8-fix10) — sign a drafted statement with this engine's composite key (ML-DSA-65 + Ed25519): draft_json is a draft as detection_draft..."""
 
+    @staticmethod
+    def check_store_copy(folder: str) -> str:
+        """(derived) procedural — CIRISPersist#1389 — look at such a copy (Engine::check_store_copy). Raises NotImplementedError: a build with Python has no CEG store yet, so it can..."""
+
+    def copy_store(self, to: str) -> str | None:
+        """(derived) procedural — CIRISPersist#1389 — copy the store into the folder to while the node runs (Engine::copy_store): a JSON StoreCopy. None, and nothing was done: the s..."""
+
     def store_space(self) -> str | None:
         """(derived) procedural — CIRISPersist#1319 — the cheap space read (Engine::store_space): a JSON StoreFootprint (database, -wal, -shm, free-inside bytes) read over the reade..."""
 

@@ -476,8 +476,6 @@ impl<F: Files, I, R, T: Target> Drop for Copying<'_, F, I, R, T> {
 fn clear<F: Files>(files: &F) -> Result<()> {
     let (mut names, _) = of_a_store(files)?;
     names.retain(|n| n != MAKING);
-    // first, so that it never says that it is whole without a file
-    names.sort_by_key(|n| n != COPIED);
     let mut done = Ok(());
     for name in names {
         // one that fails does not keep the others

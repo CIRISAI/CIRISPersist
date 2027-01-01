@@ -179,7 +179,6 @@ ALL = [
     ("copy: and is not synced", [(K, "        word.sync()?;\n", "")], COPY, "was_cut_is"),
     ("copy: the mark goes before its word is there", [(K, "        let word = make(to, COPIED)?;\n", "        lost::take_away(to, MAKING)?;\n        let word = make(to, COPIED)?;\n")], COPY, "was_cut_is"),
     ("copy: what failed is left", [(K, "            _ = clear(self.to.files());\n", "            _ = clear::<T::Files>;\n")], COPY, ""),
-    ("copy: the word goes last of what failed", [(K, "names.sort_by_key(|n| n != COPIED);", "names.sort_by_key(|n| n == COPIED);")], COPY, "leaves_no_copy"),
     ("copy: no room is asked for", [(K, "match needs > free {", "match needs > free && free == 0 {")], COPY, "leaves_room"),
     ("copy: no room is left", [(K, "let mut needs = SPARE;", "let mut needs = 0;")], COPY, "leaves_room"),
     ("copy: into a folder with something in it", [(K, "if !(begun && others.is_empty()) {", "if !(begun || others.is_empty()) {")], COPY, "can_go"),

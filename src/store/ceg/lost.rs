@@ -217,6 +217,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "store_purge_execution", "store_stream_sth", "store_trace_blob", "tree_cache_delete_blob", "tree_cache_forget",
         "tree_cache_note", "tree_cache_touch", "upsert_edge", "upsert_edition2_key_projection", "upsert_node", "write_back",
     ]),
+    ("it copies files, or looks at a copy of them", &["check_store_copy", "copy_store"]),
     ("it is the way to the store, or a help for tests", &[
         "content_master_kind_if_there", "keyed", "open", "open_in_memory", "pause_after_tombstone_precheck", "seed_content_master",
         "statements", "store",
@@ -595,6 +596,7 @@ struct State {
     /// This open itself found damage in the log of facts, or in a note of it. That the log was begun anew is not among it.
     facts_damaged: bool,
     aside: Mutex<Vec<LogLost>>,
+    from_a_copy: Option<super::FromACopy>,
     index_broke: Option<Broke>,
     since: Option<DateTime<Utc>>,
     at_open: Vec<Place>,
@@ -709,6 +711,7 @@ impl Absence {
                 hides && d.kind != Harm::BegunAnew
             }),
             aside: Mutex::new(logs_lost(found)),
+            from_a_copy: found.from_a_copy.map(Into::into),
             index_broke: found.index_broke.clone(),
             // the store writes this file when it first finds the loss
             since: folder
@@ -1217,6 +1220,7 @@ impl Absence {
         };
         super::News {
             opened_without_root: met.without_root.clone(),
+            from_a_copy: self.0.from_a_copy,
             halts_in_force_anew: met.halts.clone(),
             halt_records_damaged: met.halt_records.clone(),
             halt_records_not_read: met.halts_not_read.clone(),

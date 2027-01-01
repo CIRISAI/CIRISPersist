@@ -114,6 +114,10 @@ mod agent_doors;
 #[cfg(all(any(feature = "postgres", feature = "sqlite"), feature = "cirisgraph"))]
 pub use agent_doors::{agent_rows_written, AgentPut, AgentRecordsError, AgentSync, GraphNodeAt};
 
+// CIRISPersist#1389 — a copy of the CEG store while the node runs.
+#[cfg(feature = "ceg")]
+mod backup_doors;
+
 // The author's own copy: the keys this device holds and what stays.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod own_copy_doors;
