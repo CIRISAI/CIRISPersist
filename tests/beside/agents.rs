@@ -247,7 +247,8 @@ fn next(rng: &mut Rng, n: u64, shown: &Shown, s: &mut Standing) -> Op {
     // The owner's steps. A world begins before anybody owns the agent.
     if !s.bound && (n == 6 || (n > 6 && rng.chance(20))) {
         s.bound = true;
-        s.others = s.others || (n > 6 && rng.chance(12));
+        // half of those who come after an end are somebody else: with 12 in 100 ten runs had five
+        s.others = s.others || (n > 6 && rng.chance(50));
         return Op::Bind { other: s.others };
     }
     if s.bound && !s.others && !s.second && (n == 12 || (n > 12 && rng.chance(10))) {

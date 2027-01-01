@@ -273,7 +273,9 @@ pub(super) use tests::small_segments;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::federation::edition2::projection::{KeyProjection, ProjectionSet};
+    use crate::federation::edition2::projection::{
+        KeyProjection, ProjectionSet, RevocationProjection,
+    };
     use crate::federation::FederationDirectory as _;
     use crate::store::ceg::{held::New, spaces};
     use ceg_store::log::Change;
@@ -581,12 +583,33 @@ mod tests {
             .unwrap();
         let theirs = SqliteMaintenanceBackend::new(sqlite.conn_handle());
         let ceg = CegBackend::open_in_memory().await.unwrap();
-        // 0 notes a contradiction and has its line from 1, 2 is a stranger's, 3 has its line from 4, which has gone on
-        let mut keys: Vec<KeyProjection> = (0..5).map(|n| key(n, Some(700))).collect();
-        keys[0].scrub_key_id = "key-1".into();
-        keys[3].scrub_key_id = "key-4".into();
+        // 0 notes a contradiction and has its line from 1. 2 is a stranger's, 3 has its line from 4. 5 has revoked 6. 7 is good and has its line from 8.
+        let (stay, go) = ([0, 1, 5, 7, 8], [2, 3, 4, 6]);
+        let mut keys: Vec<KeyProjection> = (0..9).map(|n| key(n, Some(700))).collect();
+        for (of, by) in [(0, 1), (3, 4), (7, 8)] {
+            keys[of].scrub_key_id = format!("key-{by}");
+        }
+        keys[7].valid_until = None;
+        let then = keys[5].scrub_timestamp;
+        let revoked = RevocationProjection {
+            revocation_id: "9a".repeat(32),
+            revoked_key_id: "key-6".into(),
+            revoking_key_id: "key-5".into(),
+            reason: None,
+            revoked_at: then,
+            effective_at: then,
+            revoked_after: None,
+            revocation_envelope: serde_json::json!({}),
+            original_content_hash: "cd".repeat(32),
+            scrub_signature_classical: String::new(),
+            scrub_key_id: "key-5".into(),
+            scrub_timestamp: then,
+            persist_row_hash: "9b".repeat(32),
+            revoked_key_sha256_ed25519_raw: "ab".repeat(32),
+        };
         let set = ProjectionSet {
             keys,
+            revocations: vec![revoked],
             ..Default::default()
         };
         sqlite.upsert_edition2_key_projection(&set).await.unwrap();
@@ -620,16 +643,16 @@ mod tests {
                 .await;
             let new = ceg.archive_expired(ArchiveWindow::SubstrateDefault).await;
             let name = "federation_keys_expired";
-            let gone = usize::from(!again) * 3;
+            let gone = usize::from(!again) * go.len();
             assert_eq!(old.unwrap().per_module[name], gone);
             assert_eq!(new.unwrap().per_module[name], gone);
-            for n in 0..5 {
+            for n in stay.into_iter().chain(go) {
                 let id = format!("key-{n}");
                 let there = [
                     sqlite.lookup_public_key(&id).await.unwrap().is_some(),
                     ceg.lookup_public_key(&id).await.unwrap().is_some(),
                 ];
-                assert_eq!(there, [n < 2; 2], "{id}");
+                assert_eq!(there, [stay.contains(&n); 2], "{id}");
             }
         }
     }
