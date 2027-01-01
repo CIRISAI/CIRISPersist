@@ -610,7 +610,6 @@ mod tests {
         let set = ProjectionSet {
             keys,
             revocations: vec![revoked],
-            ..Default::default()
         };
         sqlite.upsert_edition2_key_projection(&set).await.unwrap();
         ceg.upsert_edition2_key_projection(&set).await.unwrap();
