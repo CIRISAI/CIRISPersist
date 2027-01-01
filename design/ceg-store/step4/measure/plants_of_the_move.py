@@ -80,7 +80,7 @@ EDITS = [
     (COPY, "    let facts = left.iter().filter(|l| l.is_a_fact()).count();", "    let facts = left.iter().filter(|l| !P(41) && l.is_a_fact()).count();"),
     (COPY, "let lost = found.facts_lost || found.statements_lost || found.facts_named > 0;", "let lost = (found.facts_lost && !P(50)) || (found.statements_lost && !P(49)) || found.facts_named > 0;"),
     (COPY, "                Some(_) => return Ok(false),\n                None =>", "                Some(_) if !P(57) => return Ok(false),\n                _ =>"),
-    (ASK, "        if print(old) != print(new) {", "        if !P(58) && print(old) != print(new) {"),
+    (ASK, "        let _ = (old, new);\n        Err(Refused::Differs(read, about.to_string()))", "        let _ = (old, new);\n        if P(58) { return Ok(()); }\n        Err(Refused::Differs(read, about.to_string()))"),
     (COPY, "name.to_str().is_some_and(mover::is_the_stores)", 'name.to_str().is_some_and(|n| mover::is_the_stores(n) || (P(17) && n == "notes.txt"))'),
 ]
 NAMES = {

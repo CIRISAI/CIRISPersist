@@ -220,8 +220,8 @@ and its role, the families with their subjects, authors and addresses, each key,
 
 - **A read that writes in the old store is not asked**, be it only that it was asked: `get_blob`, `get_blob_range`, `has_blob`, `manifest_blob`, `trace_id_of_blob`, and those that make a key where there is none. What they read is compared line by line.
 - **The test `every_read_is_asked_or_named`** holds the list to what the new store answers: a read that a later release adds turns it red until it is asked or named with its reason.
-- **A walk over names (`Past`, `Over`) goes through a large part of the store**, so it is asked from 100 rows at the most: those that are named most often, those that name most, and some spread over all. Each step of a walk is a question that is asked about every row. What can pass is a mistake in the walk's own code that shows in a shape which none of the
-  starts has.
+- **A walk over names (`Past`, `Over`) goes through a large part of the store**, so it is asked from some 24 rows: those that are named most often, those that name most, and some spread over all. Each step of a walk is a question that is asked about every row. What can pass is a mistake in the walk's own code that shows in a shape which none of the
+  starts has. **Which row states a digest** is looked for in the bytes of all statements, so it is asked about some 24 digests.
 - **The old store is asked without the damaged rows that the host goes on without, and without names of rows that are not held**, which SQLite can have and the new store cannot. For that they are deleted in a transaction that is taken back at the end; nothing of it comes into the file (`Old::show_as_moved`).
 - An answer that the old store itself gives otherwise when it is asked again goes by the clock and is not compared: a revocation of a time after the year 9999 is read back as the time of the read, by both.
 - An error on both sides counts as the same, whatever its words. The test over all tables looks that each read gives an answer at least once.
@@ -456,12 +456,13 @@ comparison line by line sees all.
 | every kill: 15 before the mark and 158 behind it | Linux, two Macs, Windows | after each one store is in use, whole, and the next call ends the move |
 | every power cut under the new store: 328 for 12 statements, 583 for 300, the mark at step 241 of 299 and 498 of 554 | the same four | the same |
 | cuts in the files of both stores: 1,773 of 8,865 operations of a move, all 539 of a rehearsal | Linux | the same |
-| a phone's shape: 17,000 statements and 18,027 facts in an old file of 94 MB, a read-only root, one volume with 250 MB free | Linux | moved with 69 MB of memory; 189 MB were asked for and 89 MB used |
+| a phone's shape: 17,000 statements and 18,027 facts in an old file of 94 MB, a read-only root, one volume with 250 MB free | Linux | moved with 69 MB of memory, 59 MB since `c3fd1b128`; 189 MB were asked for and 89 MB used |
 | forty random worlds with a moved side | Linux | no difference |
 | planted mistakes: 71 in the move, 63 in what becomes of a line, 23 in the wipe | Linux | all seen |
 
-**How long it takes:** the phone's shape took 106 s on a machine of GitHub's with optimisation, 103 s of them in the comparison, and 751 s and 743 s without. So nearly all of it is the comparison of the facts and of the answers, and a phone will need minutes. **That is the next thing to make faster**: where in
-it the time goes is not looked at yet.
+**How long it takes:** the phone's shape took 106 s on a machine of GitHub's, built with optimisation, and **16 s since `c3fd1b128`**. Each read was measured. Nearly all of it went into the questions of section 3, and two of them grow with the square of the
+store: 300 walks over names (39 s), and 343 searches for the row that states a digest, each through all statements (39 s). Some 24 of each are asked now; each step of a walk is a question of its own about every row, and the bytes of every statement are
+compared. Another 18 s went into writing bytes as text to compare them. The comparison line by line takes less than a second. A phone is slower than that machine: that was not measured.
 The look reckons with 1,000 bytes for a line of facts. By the numbers above that is more than enough.
 
 **What an independent review found on 31 December**, by reading, with SQLite asked beside it. Each has a test now, and a planted mistake that the test sees:
