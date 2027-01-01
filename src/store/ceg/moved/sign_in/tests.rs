@@ -191,7 +191,8 @@ async fn a_line_that_does_not_read_stays_in_its_place() {
         assert!(new.check_revocation("token 1").await.expect("whole").is_some());
         if table == TOKENS {
             assert!(new.check_revocation("token 2").await.is_err(), "{damage}");
-            assert!(new.list_revocations().await.is_err(), "{damage}");
+            let list = ServiceTokenRevocationService::list_revocations(&new).await;
+            assert!(list.is_err(), "{damage}");
             assert_eq!(after, old_answers(&old).await, "{damage}");
             // revoked once more, it reads again
             new.record_revocation(revoked(2)).await.expect("revoked");
