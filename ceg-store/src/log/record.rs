@@ -207,6 +207,14 @@ impl What {
         matches!(self, What::Erase { .. } | What::EraseVoice { .. })
     }
 
+    /// The number of a statement.
+    pub fn number(&self) -> Option<Number> {
+        match self {
+            What::Statement { number, .. } => Some(*number),
+            _ => None,
+        }
+    }
+
     /// Whether this erasure is of that statement.
     pub fn erases(&self, statement: &What) -> bool {
         match (self, statement) {
@@ -368,12 +376,6 @@ impl Head {
         rest.iter().any(|b| *b != 0).then_some((from + kept, from + area.len() as u32))
     }
 
-    /// Whether its mark is damaged. Only what can be overwritten has one, and it is written after the record was confirmed: so this is no
-    /// sign of a torn commit.
-    pub fn has_a_hurt_mark(&self) -> bool {
-        self.mark == Mark::Unsound && matches!(self.what, What::Statement { .. } | What::Put { .. })
-    }
-
     /// What the bytes after the head are.
     pub fn body(&self, area: &[u8]) -> Body {
         let part = |len: u32, crc: u32| area.get(..len as usize).filter(|b| crc32fast::hash(b) == crc);
@@ -381,7 +383,7 @@ impl Head {
             Mark::Erased { len, crc } => Body::Erased(part(len, crc).map(<[u8]>::to_vec)),
             // Also if the body is whole: half of a mark can arrive before the zeros over the body do, and be a single bit.
             // So nobody can say that this was not overwritten, and it is not served. Records of other kinds never are.
-            Mark::Unsound if self.has_a_hurt_mark() => Body::Damaged,
+            Mark::Unsound if matches!(self.what, What::Statement { .. } | What::Put { .. }) => Body::Damaged,
             Mark::Live | Mark::Unsound => match part(self.body_len, self.body_crc) {
                 Some(b) if area.len() == self.area() => Body::Whole(b.to_vec()),
                 _ => Body::Damaged,
@@ -391,16 +393,20 @@ impl Head {
 }
 
 impl Body {
-    /// What is kept of a statement with this body when it is erased.
-    pub fn kept(self, room: usize, rule: &dyn Rule) -> Vec<u8> {
+    /// What is kept of a statement with this body when it is erased. `None`: that cannot be read any more.
+    pub fn kept(&self, room: usize, rule: &dyn Rule) -> Option<Vec<u8>> {
         match self {
-            Body::Whole(b) => encode_reading_in(&rule.read(&b), room),
+            Body::Whole(b) => Some(encode_reading_in(&rule.read(b), room)),
             // once more: a cut may have left its mark and not all of the zeros
-            Body::Erased(kept) => kept.unwrap_or_default(),
-            Body::Damaged => vec![],
+            Body::Erased(kept) => kept.clone(),
+            Body::Damaged => None,
         }
     }
 }
+
+/// What is kept of an erased statement where nobody can say any more what was read from it. It is no reading, so every walk says that something is
+/// damaged there.
+pub(super) const NOT_KNOWN: &[u8] = &[0xFF];
 
 /// What is kept of an erased statement: what the rule read from it, so that the row keeps its place in
 /// every list also when the index is made again. An empty reading is no bytes at all.

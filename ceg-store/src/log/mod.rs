@@ -315,7 +315,7 @@ use record::{Body, Head, Target, What};
 pub(crate) use reserve::with_room;
 pub use reserve::RESERVE_WHOLE;
 use reserve::{Mark, Use};
-use scan::Item;
+use scan::{Hole, Item};
 use std::{
     collections::{HashMap, HashSet},
     hash::{BuildHasher, Hasher},
@@ -752,8 +752,8 @@ impl<F: Files> Log<F> {
         Ok(())
     }
 
-    /// What this erasure overwrites, where its own list of that cannot be read: every statement of its row that stands before it. This reads the
-    /// log up to there.
+    /// What this erasure overwrites, where its own list of that cannot be read: every statement of its row that stands before it, and whatever has no sound
+    /// head, for that may be one of them, and nobody can read it. This reads the log up to there.
     fn targets_of(&self, by: &Head, rule: &dyn Rule) -> Result<Vec<Target>> {
         let mut targets = vec![];
         for n in self.statements.first..=by.at.segment {
@@ -766,7 +766,12 @@ impl<F: Files> Log<F> {
                 match item {
                     Item::Record(h, _) if n == by.at.segment && h.at.offset >= by.at.offset => break,
                     Item::Record(h, body) if by.what.erases(&h.what) => {
-                        targets.push(Target { at: h.at, kept: body.kept(h.area(), rule) });
+                        let kept = body.kept(h.area(), rule);
+                        targets.push(Target { at: h.at, kept: kept.unwrap_or_else(|| record::NOT_KNOWN.to_vec()) });
+                    }
+                    Item::Garbage { from, to, hole: Hole::Text } if n < by.at.segment || to <= by.at.offset => {
+                        let at = At { segment: n, offset: from, len: to - from };
+                        targets.push(Target { at, kept: vec![] });
                     }
                     _ => {}
                 }

@@ -555,7 +555,7 @@ impl<F: Files> Log<F> {
         Ok((None, sure))
     }
 
-    /// Carry out in the new file the erasures of the last commit. Their places are mostly those of the old one.
+    /// Carry out in the new file the erasures of the last commit. Whatever has no sound head there goes too, for that may be of the row, and nobody can read it.
     fn erase_in_the_new(
         &self,
         segment: u32,
@@ -563,29 +563,43 @@ impl<F: Files> Log<F> {
         last_commit: &[(Head, Body)],
         rule: &dyn Rule,
     ) -> Result<()> {
-        let mut kept: Vec<(Number, Vec<u8>)> = vec![];
-        let erasures: Vec<_> = last_commit.iter().filter(|(h, _)| h.what.is_erasure()).collect();
-        for (h, body) in &erasures {
-            let Body::Whole(b) = body else { continue };
-            for t in record::decode_targets(b).unwrap_or_default().into_iter().filter(|t| t.at.segment == segment) {
-                let is = |w: &What| h.what.erases(w);
-                if let Found::It(Head { what: What::Statement { number, .. }, .. }) = self.statements.look(t.at, &is)? {
-                    kept.push((number, t.kept));
+        let Some(file) = self.files.open(&name(Kind::Statements, segment, generation), false)? else { return Ok(()) };
+        let (seal, size) = (self.statements.seal(segment), u32::try_from(file.size()?).unwrap_or(u32::MAX));
+        for (by, list) in last_commit.iter().filter(|(h, _)| h.what.is_erasure()) {
+            let (mut there, mut scan) = (vec![], Scanner::new(&file, seal, HEADER, size));
+            while let Some(item) = scan.next()? {
+                match item {
+                    Item::Record(h, body) if by.what.erases(&h.what) => there.push((h, body)),
+                    Item::Garbage { from, to, hole: Hole::Text } => {
+                        let blank = record::encode_blank(seal, from, to - from);
+                        file.write_at(&blank.unwrap_or_else(|| vec![0; (to - from) as usize]), from.into())?;
+                    }
+                    _ => {}
                 }
             }
-        }
-        let name = name(Kind::Statements, segment, generation);
-        let (false, Some(file)) = (erasures.is_empty(), self.files.open(&name, false)?) else { return Ok(()) };
-        let (seal, size) = (self.statements.seal(segment), u32::try_from(file.size()?).unwrap_or(u32::MAX));
-        let mut scan = Scanner::new(&file, seal, HEADER, size);
-        while let Some(item) = scan.next()? {
-            let Item::Record(h, body) = item else { continue };
-            let What::Statement { number, .. } = h.what else { continue };
-            if let Some((_, kept)) = kept.iter().find(|k| k.0 == number) {
-                overwrite::<F>(&file, seal, h.at, h.head_len, kept)?;
-            } else if erasures.iter().any(|(by, _)| by.what.erases(&h.what)) {
-                // it was erased after the tidying, or its list cannot be read
-                overwrite::<F>(&file, seal, h.at, h.head_len, &body.kept(h.area(), rule))?;
+            let list = match list {
+                Body::Whole(b) => record::decode_targets(b).unwrap_or_default(),
+                _ => vec![],
+            };
+            let list: Vec<_> = list.into_iter().filter(|t| t.at.segment == segment).collect();
+            // the erasure came after the tidying, so its places are those of this file, or it came before that
+            let is_of_this = list.iter().all(|t| there.iter().any(|(h, _)| h.at == t.at));
+            for (h, body) in &there {
+                // Read from the text. Where that is hurt, or a kill came between its zeros and its mark, the list has it.
+                let mut kept = body.kept(h.area(), rule);
+                for t in list.iter().filter(|_| body.kept(0, rule).is_none()) {
+                    let is_it = match is_of_this {
+                        true => t.at == h.at,
+                        false => match self.statements.look(t.at, &|w| by.what.erases(w))? {
+                            Found::It(old) => old.what.number() == h.what.number(),
+                            _ => false,
+                        },
+                    };
+                    if is_it {
+                        kept = Some(t.kept.clone());
+                    }
+                }
+                overwrite::<F>(&file, seal, h.at, h.head_len, kept.as_deref().unwrap_or(record::NOT_KNOWN))?;
             }
         }
         file.sync()
