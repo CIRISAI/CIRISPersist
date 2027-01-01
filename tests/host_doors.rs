@@ -718,16 +718,19 @@ mod plain {
             assert!(page.items.is_empty() && page.next_cursor.is_none());
             assert!(one.expect("read").is_none());
         }
-        assert!(e
-            .trace_events_page(0, 10, None)
-            .await
-            .expect("a page")
-            .is_empty());
-        assert!(e
-            .trace_events_page(0, 10, Some("agent"))
-            .await
-            .expect("a page")
-            .is_empty());
+        let pages = [
+            e.trace_events_page(0, 10, None).await,
+            e.trace_events_page(0, 10, Some("agent")).await,
+        ];
+        for page in pages {
+            if p.is_new_store() {
+                // the new store keeps no trace rows at all: the door says so
+                let said = page.expect_err("no trace rows").to_string();
+                assert!(said.contains("keeps no trace rows"), "{said}");
+            } else {
+                assert!(page.expect("a page").is_empty());
+            }
+        }
     }
 
     pub(super) async fn the_content_keys_are_made_once_and_stay(p: &Place) {

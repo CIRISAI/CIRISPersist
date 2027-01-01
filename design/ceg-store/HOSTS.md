@@ -67,7 +67,7 @@ take one kid.
 - A key record as `list_keys_by_identity_type` gives it is the same record as `lookup_public_key` gives on the new store:
   `capability_roles`, `consent_role` and `additional_scrubs` are empty there, as in that function.
 - **On the new store `count_traces`, `list_trace_summaries` and `get_trace_summary` still say `ceg: not yet: <name>`.** The doors
-  reach them and pass the error on. `trace_events_page` is written. A host that scores capacity from the traces does not get
+  reach them and pass the error on. `trace_events_page` says `this store keeps no trace rows` (CIRISPersist#1389): the new store keeps no trace rows at all. A host that scores capacity from the traces does not get
   its counts on the new store until those three are written.
 - The audit (`list_entries`, `verify_chain` and the rest) and the retention calls (`set_retention`, `get_retention`,
   `list_retention`, `run_retention`) say the same. `maintain` is written. `design/ceg-store/step2/NOT-YET.md` has the list.
