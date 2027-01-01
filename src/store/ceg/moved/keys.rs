@@ -11,7 +11,7 @@
 //! - a route with a signature (`transport_destinations`). The door for signed routes is "unsupported" in SQLite too.
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Datelike as _, Utc};
+use chrono::{DateTime, Utc};
 use rusqlite::Row;
 
 use super::super::fold::{proposal_time, skip_key, Fold, Hold, Proposal};
@@ -23,8 +23,8 @@ use super::super::spaces::{
 };
 use crate::federation::edition2::accord_rescan::AccordRescan;
 use crate::store::moving::facts::{
-    column, count, id, id_in_hex, instant, instant_or_none, json, yes_or_no, Fact, Given, NotRead,
-    Table, PLAIN,
+    column, count, id, id_in_hex, instant, instant_or_none, json, read_time, yes_or_no, Fact,
+    Given, NotRead, Table, PLAIN,
 };
 
 pub(super) const TABLES: &[Table] = &[
@@ -49,8 +49,10 @@ pub(super) const TABLES: &[Table] = &[
     },
     Table {
         name: "ceg_fold_state",
-        select: "SELECT s.*, (SELECT json_group_array(read_key) FROM \
-                    (SELECT read_key FROM ceg_fold_reads r WHERE r.row_id = s.row_id ORDER BY read_key)) AS reads \
+        // without the reads where one of them is no text: SQLite's JSON has no form for that, and would fail for all lines at once
+        select: "SELECT s.*, CASE WHEN EXISTS (SELECT 1 FROM ceg_fold_reads r WHERE r.row_id = s.row_id AND typeof(r.read_key) <> 'text') THEN NULL \
+                 ELSE (SELECT json_group_array(read_key) FROM \
+                    (SELECT read_key FROM ceg_fold_reads r WHERE r.row_id = s.row_id ORDER BY read_key)) END AS reads \
                  FROM ceg_fold_state s ORDER BY s.row_id",
         key: &["row_id"],
         facts: of_a_fold,
@@ -65,10 +67,12 @@ pub(super) const TABLES: &[Table] = &[
         ..PLAIN
     },
     // Once, behind all keys: the place that the next one is given after. It is the maximum of what SQLite's allocator reads
-    // (`KEY_SERVE_POSITION_SQLITE`: the later of `admitted_at` and `mutated_at`), as text, as it does
+    // (`KEY_SERVE_POSITION_SQLITE`: the later of `admitted_at` and `mutated_at`), as text, as it does. Of the lines that read: one that does not is told by itself, and
+    // takes the place of no other. The same for the two tables below
     Table {
         name: "federation_keys",
-        select: "SELECT MAX(MAX(admitted_at, COALESCE(mutated_at, admitted_at))) AS at FROM federation_keys HAVING count(*) > 0",
+        select: "SELECT MAX(MAX(admitted_at, COALESCE(mutated_at, admitted_at))) AS at FROM federation_keys \
+                 WHERE reads_as_a_time(admitted_at) > 0 AND reads_as_a_time(COALESCE(mutated_at, admitted_at)) > 0 HAVING count(*) > 0",
         key: &[],
         facts: |line, _| {
             Ok(vec![Fact {
@@ -90,7 +94,7 @@ pub(super) const TABLES: &[Table] = &[
     },
     Table {
         name: "federation_revocations",
-        select: "SELECT MAX(admitted_at) AS at FROM federation_revocations HAVING count(*) > 0",
+        select: "SELECT MAX(admitted_at) AS at FROM federation_revocations WHERE reads_as_a_time(admitted_at) > 0 HAVING count(*) > 0",
         key: &[],
         facts: |line, _| {
             Ok(vec![Fact {
@@ -151,7 +155,7 @@ pub(super) const TABLES: &[Table] = &[
     },
     Table {
         name: "transport_destinations",
-        select: "SELECT MAX(admitted_at) AS at FROM transport_destinations HAVING count(*) > 0",
+        select: "SELECT MAX(admitted_at) AS at FROM transport_destinations WHERE reads_as_a_time(admitted_at) > 0 HAVING count(*) > 0",
         key: &[],
         facts: |line, _| {
             Ok(vec![Fact {
@@ -313,22 +317,6 @@ pub(super) const LEFT_OUT: &[(&str, &str, &str)] = &[
         "the edition-2 door never sets it, and the new store has no place for it",
     ),
 ];
-
-/// A time in a form that SQLite's doors write. And one after the year 9999, which they write too (`to_rfc3339` gives `+10000-01-01T00:00:00+00:00`) and
-/// `parse_sqlite_instant` does not read: its year is read apart, and the rest as of the year 0.
-fn read_time(text: &str) -> Option<DateTime<Utc>> {
-    if let Some(t) = crate::store::sqlite::parse_sqlite_instant(text) {
-        return Some(t);
-    }
-    let rest = text.strip_prefix('+')?;
-    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    if digits < 5 {
-        return None;
-    }
-    let (year, tail) = rest.split_at(digits);
-    let year: i32 = year.parse().ok()?;
-    crate::store::sqlite::parse_sqlite_instant(&format!("0000{tail}"))?.with_year(year)
-}
 
 /// A column that is a time, or `NULL`. One that is neither is an error.
 fn when(line: &Row<'_>, name: &'static str) -> Result<Option<DateTime<Utc>>, NotRead> {

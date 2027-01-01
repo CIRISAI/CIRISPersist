@@ -6,10 +6,45 @@
 use std::fmt;
 
 use ceg_store::types::Space;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike as _, Utc};
 use rusqlite::types::{FromSql, ValueRef};
 use rusqlite::Row;
 use zeroize::{Zeroize as _, Zeroizing};
+
+/// **What the move asks SQLite with** that SQLite does not have itself:
+///
+/// - `reads_as_a_time(x)`: 2 for a time as the doors write it, 1 for one after the year 9999 ([`read_time`]), 0 for everything else;
+/// - `reads_as(x, declared)`: whether a value is what a column of this type holds. A text that is not UTF-8 is none;
+/// - `hash_in_hex(x)`: the 32 bytes that 64 hex digits say, or nothing.
+pub(crate) fn give_functions(c: &rusqlite::Connection) -> rusqlite::Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    c.create_scalar_function("reads_as_a_time", 1, flags, |of| {
+        let text = match of.get_raw(0) {
+            ValueRef::Text(bytes) => std::str::from_utf8(bytes).unwrap_or_default(),
+            _ => "",
+        };
+        let as_the_doors_do = crate::store::sqlite::parse_sqlite_instant(text).is_some();
+        Ok(i64::from(as_the_doors_do) + i64::from(read_time(text).is_some()))
+    })?;
+    c.create_scalar_function("reads_as", 2, flags, |of| {
+        let declared: String = of.get(1)?;
+        Ok(match of.get_raw(0) {
+            ValueRef::Null => true,
+            ValueRef::Text(bytes) => declared == "TEXT" && std::str::from_utf8(bytes).is_ok(),
+            ValueRef::Integer(_) => declared == "INTEGER",
+            ValueRef::Real(_) => declared == "REAL",
+            ValueRef::Blob(_) => declared == "BLOB",
+        })
+    })?;
+    c.create_scalar_function("hash_in_hex", 1, flags, |of| {
+        let text = match of.get_raw(0) {
+            ValueRef::Text(digits) => digits,
+            _ => b"",
+        };
+        Ok(hex::decode(text).ok().filter(|hash| hash.len() == 32))
+    })
+}
 
 /// One fact, as the store's own doors would write it. A fact "without a value" has an empty one.
 #[derive(Clone, PartialEq, Eq)]
@@ -106,6 +141,22 @@ pub(crate) fn instant_or_none(
     let text: Option<String> = column(line, name)?;
     let read = |t: String| crate::store::sqlite::parse_sqlite_instant(&t).ok_or(NotRead(name));
     text.map(read).transpose()
+}
+
+/// A time in a form that SQLite's doors write. And one after the year 9999, which they write too (`to_rfc3339` gives `+10000-01-01T00:00:00+00:00`) and
+/// `parse_sqlite_instant` does not read: its year is read apart, and the rest as of the year 0.
+pub(crate) fn read_time(text: &str) -> Option<DateTime<Utc>> {
+    if let Some(t) = crate::store::sqlite::parse_sqlite_instant(text) {
+        return Some(t);
+    }
+    let rest = text.strip_prefix('+')?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits < 5 {
+        return None;
+    }
+    let (year, tail) = rest.split_at(digits);
+    let year: i32 = year.parse().ok()?;
+    crate::store::sqlite::parse_sqlite_instant(&format!("0000{tail}"))?.with_year(year)
 }
 
 /// An id or a hash that is kept as its 32 bytes.

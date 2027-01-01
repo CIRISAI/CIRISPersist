@@ -200,6 +200,25 @@ pub(crate) fn parse_sqlite_instant(s: &str) -> Option<chrono::DateTime<chrono::U
     None
 }
 
+/// CIRISPersist#1389, step 4 — **before the file at `path` is opened**, by whichever door: a copy that a move left unfinished goes first, for what is erased from now on
+/// must not stay in it. An error where the store was moved, or where its new one is in use.
+#[cfg(feature = "ceg")]
+async fn before_it_is_used(path: &str) -> Result<(), Error> {
+    use crate::store::moving::{look::file_of, over};
+    let file = file_of(path);
+    crate::host::rt::dispatch_blocking(move || over::before_it_is_used(&file))
+        .await
+        .map_err(|e| Error::Backend(format!("a move of this store: {e}")))
+}
+
+/// And behind it: no move can begin from now on, and one that did in between has left its copy.
+#[cfg(feature = "ceg")]
+fn nobody_came_between(path: &str) -> Result<(), Error> {
+    use crate::store::moving::{look::file_of, over};
+    over::nobody_came_between(&file_of(path))
+        .map_err(|e| Error::Backend(format!("a move of this store: {e}")))
+}
+
 impl SqliteBackend {
     /// v50.0.0 (PR #921 review) — the test-only hook table (see
     /// [`crate::store::test_hooks`]).
@@ -862,6 +881,10 @@ impl SqliteBackend {
         let in_memory = path == ":memory:"
             || path.is_empty()
             || (path.starts_with("file:") && path.contains("mode=memory"));
+        #[cfg(feature = "ceg")]
+        if !in_memory {
+            before_it_is_used(&path).await?;
+        }
         // v62.0.0 (slice E2b) — BEFORE the first connection opens: an
         // edition-1 store at `path` is guarded, counted, deleted and replaced
         // by a fresh edition-2 store carrying the record of its deletion
@@ -882,6 +905,10 @@ impl SqliteBackend {
             )
         };
         let writer = Self::open_writer(&path, crate::store::HostStoreProfile::Native)?;
+        #[cfg(feature = "ceg")]
+        if !in_memory {
+            nobody_came_between(&path)?;
+        }
         if !in_memory {
             crate::store::sqlite_conn_model::apply_tuning(&writer, &tuning)
                 .map_err(|e| Error::Backend(format!("sqlite open tuning: {e}")))?;
@@ -916,7 +943,12 @@ impl SqliteBackend {
         match host {
             crate::store::HostStoreProfile::Native => Self::open(path).await,
             crate::store::HostStoreProfile::SingleProcess => {
-                let writer = Self::open_writer(&path.into(), host)?;
+                let path = path.into();
+                #[cfg(feature = "ceg")]
+                before_it_is_used(&path).await?;
+                let writer = Self::open_writer(&path, host)?;
+                #[cfg(feature = "ceg")]
+                nobody_came_between(&path)?;
                 // v62.0.0 (slice E2b) — this host cannot delete files: an
                 // edition-1 (or foreign) store refuses the open, deleting
                 // nothing. Read on the writer, after its pragma block (no

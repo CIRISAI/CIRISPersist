@@ -480,6 +480,51 @@ async fn a_time_after_the_year_9999_moves_with_its_text() {
 }
 
 /// The record of a halt is moved as it is: the text of the latch with its own spacing, `set_at` as it was, the number of the copy that is the time of `set_at`.
+/// A time that does not read is damage of its own line. The place behind which the next one comes is that of the others.
+#[tokio::test]
+async fn a_damaged_time_takes_the_place_of_no_other() {
+    for (table, time) in [
+        ("federation_keys", "admitted_at"),
+        ("federation_keys", "mutated_at"),
+        ("federation_revocations", "admitted_at"),
+        ("transport_destinations", "admitted_at"),
+    ] {
+        let old = the_old_store().await;
+        let place = |old: &SqliteBackend| {
+            let of = TABLES
+                .iter()
+                .find(|t| t.name == table && t.select.contains("MAX("));
+            lines_of(
+                &old.conn_handle().lock(),
+                of.expect(table),
+                &Given::default(),
+            )
+        };
+        let first = format!("SELECT {time} FROM {table} ORDER BY {time} LIMIT 1");
+        let first: Option<String> = old
+            .conn_handle()
+            .lock()
+            .query_row(&first, [], |r| r.get(0))
+            .expect(table);
+        let before = place(&old);
+        assert!(before.len() == 1 && before[0].1.is_ok(), "{table}");
+        // the one that is not the last, so that the last place stays
+        let hurt = format!("UPDATE {table} SET {time} = 'zzz' WHERE {time} IS ?1");
+        assert!(
+            set(&old, &hurt, &[first.map_or(Value::Null, Value::Text)]) > 0,
+            "{table} {time}"
+        );
+        assert_eq!(place(&old), before, "{table} {time}");
+        // and where no time reads there is none
+        set(
+            &old,
+            &format!("UPDATE {table} SET admitted_at = 'zzz'"),
+            &[],
+        );
+        assert_eq!(place(&old), [], "{table} {time}");
+    }
+}
+
 #[tokio::test]
 async fn a_halt_moves_as_it_is() {
     let (old, given) = (an_old_store().await, Given::default());

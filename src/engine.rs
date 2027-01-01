@@ -10652,6 +10652,8 @@ async fn build_backend(
 ) -> Result<BackendDispatch, EngineError> {
     // CIRISPersist#1389 — tests only: an SQLite address opens the CEG store.
     #[cfg(feature = "ceg-under-test")]
+    let written = dsn;
+    #[cfg(feature = "ceg-under-test")]
     let dsn = &*crate::store::ceg::under_test::address(dsn);
     if dsn.starts_with("postgresql://") || dsn.starts_with("postgres://") {
         #[cfg(feature = "postgres")]
@@ -10684,18 +10686,6 @@ async fn build_backend(
                     .strip_prefix("sqlite:///")
                     .or_else(|| dsn.strip_prefix("sqlite://"))
                     .unwrap_or(dsn);
-                // CIRISPersist#1389, step 4 — a copy that a move left unfinished goes before the
-                // store is used again: what is erased from now on must not stay in it.
-                #[cfg(feature = "ceg")]
-                {
-                    let path = std::path::PathBuf::from(path);
-                    crate::host::rt::dispatch_blocking(move || {
-                        crate::store::moving::over::before_it_is_used(&path)
-                    })
-                    .await
-                    .map_err(|e| StoreError::Backend(format!("a move of this store: {e}")))
-                    .map_err(EngineError::Store)?;
-                }
                 SqliteBackend::open_on_host(path, host)
                     .await
                     .map_err(EngineError::Store)?
@@ -10715,7 +10705,19 @@ async fn build_backend(
         {
             use crate::store::ceg::CegBackend;
             let opened = match dsn.strip_prefix("ceg://") {
-                Some(folder) => CegBackend::open(folder).await,
+                Some(folder) => {
+                    // step 4 — a host that has the new address and has not called the move
+                    #[cfg(feature = "ceg-under-test")]
+                    let asks = dsn == written;
+                    #[cfg(not(feature = "ceg-under-test"))]
+                    let asks = true;
+                    if asks {
+                        crate::store::moving::over::before_a_new_one(folder.as_ref())
+                            .map_err(|e| StoreError::Backend(format!("a move to this store: {e}")))
+                            .map_err(EngineError::Store)?;
+                    }
+                    CegBackend::open(folder).await
+                }
                 None => CegBackend::open_in_memory().await,
             };
             Ok(BackendDispatch::Ceg(Arc::new(

@@ -1,7 +1,7 @@
 //! The look before a move (CIRISPersist#1389, step 4): what it counts, what it names, and that it writes nothing.
 #![cfg(all(feature = "ceg", feature = "host"))]
 
-use ciris_persist::store::moving::look::{look, Error, Look, Stop, Uses, MARK};
+use ciris_persist::store::moving::look::{look, Error, Left, Look, Stop, Uses, MARK};
 use ciris_persist::store::moving::tables::{Class, Group, Holds, ReadBy, FROM, TABLES};
 use ciris_persist::store::{sqlite::SqliteBackend, Backend};
 use rusqlite::Connection;
@@ -218,6 +218,12 @@ async fn a_row_in_any_table_is_told_and_its_words_are_not() {
                 vec![Stop::NotBuilt(table, 2)]
             }
             Class::Host(group) => vec![Stop::NotSaid(group, 2)],
+            // each is made from a row of another table, and there is none
+            _ if table == "hard_case_events" => vec![Stop::NotPlaced(
+                table,
+                "an event without the row that it is made from",
+                2,
+            )],
             Class::Earlier {
                 read_by: ReadBy::Door | ReadBy::Public,
                 ..
@@ -255,8 +261,12 @@ async fn rows_of_a_moved_table_without_a_place_stop_the_move() {
         ("federation_attestations", "attestation_envelope = '{}'"),
         ("transport_destinations", "signed_envelope = 'x'"),
         ("hard_case_events", "attestation_id = NULL"),
+        ("hard_case_events", "attestation_id = 'gone'"),
     ] {
         fill(&c, table, 3);
+        if table == "hard_case_events" {
+            fill(&c, "federation_attestations", 3);
+        }
         assert_eq!(
             stops(&look(&path, &Uses::default()).expect("look")),
             [],
@@ -270,8 +280,59 @@ async fn rows_of_a_moved_table_without_a_place_stop_the_move() {
             "{table}, {change}: {:?}",
             l.stops
         );
-        c.execute(&format!("DELETE FROM {table}"), [])
-            .expect("delete");
+        for table in [table, "federation_attestations"] {
+            c.execute(&format!("DELETE FROM {table}"), [])
+                .expect("delete");
+        }
+    }
+}
+
+/// Telemetry's raw rows go when they are summed up, and the sums stand in the graph. So a store of a host that uses it can have no row in telemetry's own table.
+#[cfg(feature = "cirisgraph")]
+#[tokio::test]
+async fn sums_in_the_graph_are_telemetrys() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let path = new_store(home.path()).await;
+    let c = loose(&path);
+    fill(&c, "cirisgraph_nodes", 3);
+    let ask = |uses: Uses| stops(&look(&path, &uses).expect("look"));
+    assert_eq!(ask(Uses::default()), []);
+    c.execute(
+        "UPDATE cirisgraph_nodes SET node_type = 'tsdb_summary' WHERE rowid = 1",
+        [],
+    )
+    .expect("update");
+    assert_eq!(ask(Uses::default()), [Stop::NotSaid(Group::Telemetry, 1)]);
+    let keep = Uses {
+        keep: vec![Group::Telemetry],
+        ..Uses::default()
+    };
+    assert_eq!(ask(keep), []);
+}
+
+/// Two answers about one table are none.
+#[tokio::test]
+async fn a_word_for_a_table_that_is_still_read_is_one() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let path = new_store(home.path()).await;
+    fill(&loose(&path), "wholeness_witness_corpus", 2);
+    let ask = |said: &[(&str, Left)]| {
+        let still_read = said.iter().map(|(t, l)| ((*t).to_owned(), *l)).collect();
+        let uses = Uses {
+            still_read,
+            ..Uses::default()
+        };
+        stops(&look(&path, &uses).expect("look"))
+    };
+    let (table, stop) = (
+        "wholeness_witness_corpus",
+        [Stop::StillRead("wholeness_witness_corpus", 2)],
+    );
+    assert_eq!(ask(&[]), stop);
+    assert_eq!(ask(&[("goals", Left::Keep)]), stop);
+    assert_eq!(ask(&[(table, Left::Keep), (table, Left::Delete)]), stop);
+    for left in [Left::Keep, Left::Delete] {
+        assert_eq!(ask(&[(table, left)]), []);
     }
 }
 

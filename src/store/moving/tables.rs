@@ -30,11 +30,11 @@ pub enum Class {
 /// Who reads a table that nobody writes, as found by the callers in this crate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadBy {
-    /// A door of the engine leads there.
+    /// A door of the engine leads there, or one of Python's.
     Door,
     /// Only behind a door that is an error on every backend today (`admission::owner_of`). So its rows change no answer, and stop nothing.
     Shut,
-    /// A public function that no door leads to. A host could call it.
+    /// A public function that no door leads to. A host could call it, and perhaps one that writes there, too.
     Public,
     /// Nothing in this crate, but perhaps a function of the store's traits that nobody calls.
     Nobody,
@@ -136,7 +136,7 @@ pub const TABLES: [(&str, Class); 152] = {
         ("attestation_subjects", MadeAgain),
         ("blackhole_rules", Facts),
         ("blob_renditions", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
-        ("canonical_role_withdrawal", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
+        ("canonical_role_withdrawal", Earlier { read_by: ReadBy::Door, text: Holds::Neither }),
         ("ceg_accord_rescan", Facts),
         ("ceg_changes", MadeAgain),
         ("ceg_content_answers", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
@@ -189,7 +189,7 @@ pub const TABLES: [(&str, Class); 152] = {
         ("cirisnode_federation_delivery_attestations", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
         ("cirisnode_promotion_attestations", Earlier { read_by: ReadBy::Nobody, text: Holds::Statement }),
         ("cirisnode_scheduled_takedown_actions", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
-        ("consent_peer_set", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
+        ("consent_peer_set", Earlier { read_by: ReadBy::Door, text: Holds::Neither }),
         ("consent_peer_set_for", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
         ("content_aggregation", Host(Group::Fountain)),
         ("content_manifest", Host(Group::Fountain)),
@@ -228,9 +228,9 @@ pub const TABLES: [(&str, Class); 152] = {
         ("federation_key_registration_history", Earlier { read_by: ReadBy::Nobody, text: Holds::Statement }),
         ("federation_keys", Facts),
         ("federation_lineage_head_cosigns", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
-        ("federation_location_proofs", Earlier { read_by: ReadBy::Nobody, text: Holds::Statement }),
+        ("federation_location_proofs", Earlier { read_by: ReadBy::Door, text: Holds::Statement }),
         ("federation_manifest_children", Facts),
-        ("federation_peer_metadata", Earlier { read_by: ReadBy::Nobody, text: Holds::Words }),
+        ("federation_peer_metadata", Earlier { read_by: ReadBy::Door, text: Holds::Words }),
         ("federation_revocation_quorum_state", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
         ("federation_revocations", Facts),
         ("federation_role_withdrawals", Earlier { read_by: ReadBy::Public, text: Holds::Neither }),
@@ -277,6 +277,6 @@ pub const TABLES: [(&str, Class); 152] = {
         ("trace_llm_calls", Host(Group::Traces)),
         ("trace_thought_signatures", Host(Group::Traces)),
         ("transport_destinations", Facts),
-        ("wholeness_witness_corpus", Earlier { read_by: ReadBy::Nobody, text: Holds::Neither }),
+        ("wholeness_witness_corpus", Earlier { read_by: ReadBy::Public, text: Holds::Neither }),
     ]
 };

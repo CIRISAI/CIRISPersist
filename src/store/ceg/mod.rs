@@ -366,6 +366,10 @@ impl OpenStore {
         as_a_copy: bool,
     ) -> Result<Self, ceg_store::Error> {
         let lock = files()?.lock()?;
+        // before anybody has the store, and before its open changes anything in it: a copy that is not finished is none
+        if !as_a_copy {
+            copy::refuse_a_copy(&files()?)?;
+        }
         let (mut store, mut found, mut pieces) =
             Self::store_in(&files, CegRule::default(), folder)?;
         // Is the index what this program would make? Once for each build (`look`). Not on the disk of a test that counts what is done to it
@@ -400,10 +404,8 @@ impl OpenStore {
             look::made_again(&store);
         }
         let look_beside = AtomicBool::new(due == look::Due::Look && !lacks);
-        // before anybody has the store: a copy that is not finished is none, and what a move left out can say that records are lost
+        // before anybody asks for a fact: what a move left out can say that records are lost. Not in a copy: a store that knows of a loss writes down that it does
         if !as_a_copy {
-            copy::refuse_a_copy(&store, &files()?)?;
-            // not in a copy: a store that knows of a loss writes down that it does
             copy::at_open(&store, store.absence())?;
         }
         // and this before the others: a new key is the first thing a host hears of

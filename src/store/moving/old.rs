@@ -1,11 +1,12 @@
 //! The SQLite store that is moved, held by this process alone.
+use std::collections::HashSet;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ceg_store::types::Id;
 use parking_lot::{Mutex, MutexGuard};
-use rusqlite::types::Value;
+use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
@@ -21,14 +22,15 @@ use crate::store::sqlite::SqliteBackend;
 const HISTORY: &str = "refinery_schema_history";
 /// The line behind the mark that says that the file was emptied to its end.
 const EMPTIED: i32 = MARK + 1;
+/// The line behind the mark that says that something may have gone out of it: from then on it is no whole store any more.
+const EMPTYING: i32 = MARK + 2;
 
-/// Statements, and the bytes of blobs: a few of them can be more than the write-ahead file is to hold.
-fn has_long_lines(table: &str) -> bool {
-    table == STATEMENTS || tables().any(|t| t.name == table && t.piece.is_some())
-}
-
-/// So many lines are deleted at once while the file is emptied, so that the write-ahead file stays small.
-const LINES: i64 = 500;
+/// So many lines are deleted at once at the most while the file is emptied, and about so many bytes: each page that goes is written into the write-ahead file as
+/// zeros, and that has to stay small. A single line can be longer, as the bytes of a blob are.
+const LINES: usize = 500;
+const AT_ONCE: u64 = 4 << 20;
+/// A table with no more in it goes at once, together with all others like it.
+const FEW_BYTES: u64 = 1 << 16;
 /// The head of a write-ahead file.
 const WAL_HEAD: u64 = 32;
 /// So many bytes of zeros are written at once over free pages.
@@ -41,9 +43,7 @@ type Sql<T> = rusqlite::Result<T>;
 pub(super) struct Old {
     /// Behind a lock, so that it can be lent to a backend that asks it ([`Self::as_a_backend`]). No piece of work here holds it while it calls another.
     c: Arc<Mutex<Connection>>,
-    /// As it was given: the folder of the new store is beside this.
-    path: PathBuf,
-    /// The file, if that is a link.
+    /// The file itself, and not a link to it.
     file: PathBuf,
 }
 
@@ -100,9 +100,10 @@ impl Old {
         let hold = || {
             // the lock comes with the first use, and stays: `locking_mode` before anything is read
             c.execute_batch(
+                // the two `fullfsync`: on Apple's systems a plain sync leaves the bytes in the drive's cache. Elsewhere they say nothing
                 "PRAGMA locking_mode = EXCLUSIVE; PRAGMA busy_timeout = 2000; PRAGMA temp_store = MEMORY; \
-                 PRAGMA synchronous = FULL; PRAGMA secure_delete = ON; PRAGMA foreign_keys = OFF; \
-                 BEGIN IMMEDIATE; COMMIT;",
+                 PRAGMA synchronous = FULL; PRAGMA fullfsync = ON; PRAGMA checkpoint_fullfsync = ON; \
+                 PRAGMA secure_delete = ON; PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE; COMMIT;",
             )
         };
         hold().map_err(|e| match e.sqlite_error_code() {
@@ -111,9 +112,9 @@ impl Old {
         })?;
         // some of a backend's reads need it
         crate::federation::key_digest::register_sqlite_fn(&c)?;
+        super::facts::give_functions(&c)?;
         Ok(Self {
             c: Arc::new(Mutex::new(c)),
-            path: path.to_owned(),
             file: itself(path),
         })
     }
@@ -151,24 +152,40 @@ impl Old {
         self.has_line(EMPTIED)
     }
 
+    /// Whether all is in it still that was in it at the change.
+    pub(super) fn is_whole(&self) -> Sql<bool> {
+        Ok(!self.has_line(EMPTYING)?)
+    }
+
     /// What SQLite says of its own file: "ok", or the first thing that is wrong.
     pub(super) fn says_of_its_file(&self) -> Sql<String> {
         self.c()
             .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
     }
 
-    fn line(&self, version: i32, name: &str) -> Sql<usize> {
+    /// `number`: an older Persist reads that column as a number, and ends where it is none.
+    fn line(&self, version: i32, name: &str, number: u64) -> Sql<usize> {
         self.c().execute(
-            &format!("INSERT INTO {HISTORY} (version, name, applied_on, checksum) VALUES (?1, ?2, ?3, '0')"),
-            rusqlite::params![version, name, crate::host::clock::now().to_rfc3339()],
+            &format!("INSERT OR REPLACE INTO {HISTORY} (version, name, applied_on, checksum) VALUES (?1, ?2, ?3, ?4)"),
+            rusqlite::params![version, name, crate::host::clock::now().to_rfc3339(), number.to_string()],
         )
     }
 
     /// **The moment of the change.** It is safe when the line is written: an error behind it says that the change was made.
-    pub(super) fn mark(&self) -> Result<(), Refused> {
-        self.line(MARK, "moved_to_the_ceg_store")?;
+    ///
+    /// `counted`: how much the new store had when all was compared ([`crate::store::ceg::copy::Counts::number`]).
+    pub(super) fn mark(&self, counted: u64) -> Result<(), Refused> {
+        self.line(MARK, "moved_to_the_ceg_store", counted)?;
         self.cut_wal()
             .map_err(|e| Refused::AfterTheChange(Box::new(e)))
+    }
+
+    /// What [`Self::mark`] was told.
+    pub(super) fn counted(&self) -> Result<u64, Refused> {
+        let said = format!("SELECT checksum FROM {HISTORY} WHERE version = {MARK}");
+        let said: String = self.c().query_row(&said, [], |r| r.get(0))?;
+        // one that is no number is none that was counted
+        Ok(said.parse().unwrap_or_default())
     }
 
     /// Bring what is in the write-ahead file into the database, **write zeros over it**, and cut it to nothing. SQLite only cuts it, and then what was in it
@@ -220,6 +237,18 @@ impl Old {
                 place: r.get(3)?,
             })
         })?;
+        all.collect()
+    }
+
+    /// The statements beside whose bytes something else stands than their columns say, as a name that is no text. The old store answers with an error about them.
+    pub(super) fn that_do_not_read(&self) -> Sql<HashSet<Id>> {
+        let c = self.c();
+        let reads = "SELECT group_concat('reads_as(\"' || name || '\", ''' || type || ''')', ' AND ') FROM pragma_table_info('ceg_statements')";
+        let reads: String = c.query_row(reads, [], |r| r.get(0))?;
+        let mut st = c.prepare(&format!(
+            "SELECT statement_id FROM ceg_statements WHERE NOT ({reads})"
+        ))?;
+        let all = st.query_map([], |r| r.get(0))?;
         all.collect()
     }
 
@@ -302,19 +331,30 @@ impl Old {
         let key: Vec<String> = key
             .query_map([table.name], |r| r.get(0))?
             .collect::<Sql<_>>()?;
-        let mut gone: Vec<Vec<Value>> = vec![];
+        // what is in the key can be no text, though it says so. Its bytes are
+        let mut gone: Vec<Vec<(&str, Value)>> = vec![];
         let mut st = c.prepare(table.select)?;
         let mut lines = st.query([])?;
         while let Some(line) = lines.next()? {
             if named.contains(&&*table.name_of(line)?) {
-                let of = key.iter().map(|column| line.get(&**column));
+                let of = key.iter().map(|column| {
+                    Ok(match line.get_ref(&**column)? {
+                        ValueRef::Text(text) => ("CAST(? AS TEXT)", Value::Blob(text.to_vec())),
+                        ValueRef::Blob(bytes) => ("?", Value::Blob(bytes.to_vec())),
+                        ValueRef::Integer(n) => ("?", Value::Integer(n)),
+                        ValueRef::Real(n) => ("?", Value::Real(n)),
+                        ValueRef::Null => ("?", Value::Null),
+                    })
+                });
                 gone.push(of.collect::<Sql<_>>()?);
             }
         }
-        let is_it: Vec<String> = key.iter().map(|k| format!("{k} IS ?")).collect();
-        let sql = format!("DELETE FROM {} WHERE {}", table.name, is_it.join(" AND "));
         for line in gone {
-            c.execute(&sql, rusqlite::params_from_iter(line))?;
+            let (of, values): (Vec<&str>, Vec<Value>) = line.into_iter().unzip();
+            let is_it = key.iter().zip(of).map(|(k, of)| format!("{k} IS {of}"));
+            let is_it = is_it.collect::<Vec<_>>().join(" AND ");
+            let sql = format!("DELETE FROM {} WHERE {is_it}", table.name);
+            c.execute(&sql, rusqlite::params_from_iter(values))?;
         }
         Ok(())
     }
@@ -359,6 +399,11 @@ impl Old {
             let all = st.query_map([], |r| r.get(0))?.collect();
             all
         };
+        if self.is_whole()? {
+            self.line(EMPTYING, "being_emptied_of_what_was_moved", 0)?;
+            self.cut_wal()?;
+            step();
+        }
         // Tables with nothing or little in them go in one commit: with their indexes they are most of the file's pages, and one by one they would be hundreds of
         // steps, each with its syncs. The others go in steps that keep the write-ahead file small
         let (mut empty, mut filled) = (String::new(), vec![]);
@@ -366,17 +411,14 @@ impl Old {
             if !self.has_table(table)? {
                 continue;
             }
-            let one = format!("SELECT EXISTS (SELECT 1 FROM {table})");
-            if !self.c().query_row(&one, [], |r| r.get::<_, bool>(0))? {
+            let lines = self.next_lines(table)?;
+            let goes = !stays(class) || uses.deletes(table, class);
+            if lines.is_empty()
+                || goes && lines.len() <= LINES && lines.iter().sum::<u64>() <= FEW_BYTES
+            {
                 empty += &format!("DROP TABLE {table};");
-            } else if !stays(class) || uses.deletes(class) {
-                let some = format!("SELECT count(*) FROM (SELECT 1 FROM {table} LIMIT ?1)");
-                let lines: i64 = self.c().query_row(&some, [LINES + 1], |r| r.get(0))?;
-                if lines <= LINES && !has_long_lines(table) {
-                    empty += &format!("DROP TABLE {table};");
-                } else {
-                    filled.push(table);
-                }
+            } else if goes {
+                filled.push(table);
             }
         }
         if !empty.is_empty() {
@@ -394,21 +436,22 @@ impl Old {
                     step();
                 }
             }
-            // some tables have no rowid; what is held in one step is bounded for all of them
-            let key: String = self.c().query_row(
-                &format!(
-                    "SELECT group_concat(name) FROM pragma_table_info('{table}') WHERE pk > 0"
-                ),
-                [],
-                |r| {
-                    Ok(r.get::<_, Option<String>>(0)?
-                        .unwrap_or_else(|| "rowid".into()))
-                },
-            )?;
+            let key = self.key_of(table)?;
             let some = format!(
-                "DELETE FROM {table} WHERE ({key}) IN (SELECT {key} FROM {table} LIMIT {LINES})"
+                "DELETE FROM {table} WHERE ({key}) IN (SELECT {key} FROM {table} ORDER BY {key} LIMIT ?1)"
             );
-            while self.c().execute(&some, [])? > 0 {
+            loop {
+                let mut bytes = 0;
+                let lines = self.next_lines(table)?;
+                let fits = lines.iter().take(LINES).take_while(|line| {
+                    bytes += **line;
+                    bytes <= AT_ONCE
+                });
+                // one that is longer than that goes alone
+                let n = fits.count().max(1);
+                if self.c().execute(&some, [n as i64])? == 0 {
+                    break;
+                }
                 self.cut_wal()?;
                 step();
             }
@@ -441,11 +484,32 @@ impl Old {
         self.cut_wal()?;
         step();
         if !self.is_emptied()? {
-            self.line(EMPTIED, "emptied_of_what_was_moved")?;
+            self.line(EMPTIED, "emptied_of_what_was_moved", 0)?;
             self.cut_wal()?;
             step();
         }
         Ok(())
+    }
+
+    /// The columns of this table's key. Some tables have no rowid.
+    fn key_of(&self, table: &str) -> Sql<String> {
+        // in the order of the key, so that its index gives the lines in it
+        let key = "SELECT group_concat(name) FROM (SELECT name FROM pragma_table_info(?1) WHERE pk > 0 ORDER BY pk)";
+        let key: Option<String> = self.c().query_row(key, [table], |r| r.get(0))?;
+        Ok(key.unwrap_or_else(|| "rowid".into()))
+    }
+
+    /// How long the next lines of this table are, in the order of its key: one more than [`LINES`] of them, if there are so many. `length` of bytes reads none of
+    /// them; of a text it is the number of its characters, which is near enough.
+    fn next_lines(&self, table: &str) -> Sql<Vec<u64>> {
+        let key = self.key_of(table)?;
+        let c = self.c();
+        let of_all = "SELECT group_concat('coalesce(length(\"' || name || '\"), 0)', ' + ') FROM pragma_table_info(?1)";
+        let of_all: String = c.query_row(of_all, [table], |r| r.get(0))?;
+        let lines = format!("SELECT {of_all} FROM {table} ORDER BY {key} LIMIT ?1");
+        let mut st = c.prepare(&lines)?;
+        let lines = st.query_map([LINES as i64 + 1], |r| r.get::<_, i64>(0))?;
+        lines.map(|n| Ok(n?.unsigned_abs())).collect()
     }
 
     /// Give the free pages back to the system. They are zeros by now, so nothing waits for this but the room: with more than [`LITTLE`] left in it the file
@@ -506,6 +570,6 @@ impl Old {
 
     /// Count again, now that nobody else has the file.
     pub(super) fn look(&self, uses: &Uses) -> Result<Look, Refused> {
-        Ok(count(&self.c(), &self.path, uses)?)
+        Ok(count(&self.c(), &self.file, uses)?)
     }
 }

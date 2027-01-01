@@ -21,10 +21,11 @@ pub(super) const TABLES: &[Table] = &[
         facts: of_a_header,
         ..PLAIN
     },
-    // Once, behind all headers: with each line it would be written over by the next. It keeps the next header behind all others also when the clock went back
+    // Once, behind all headers: with each line it would be written over by the next. It keeps the next header behind all others also when the clock went back. Of the
+    // headers whose time reads: one that does not is told by itself
     Table {
         name: "purge_executions",
-        select: "SELECT admitted_at FROM purge_executions ORDER BY admitted_at DESC LIMIT 1",
+        select: "SELECT admitted_at FROM purge_executions WHERE reads_as_a_time(admitted_at) = 2 ORDER BY admitted_at DESC LIMIT 1",
         key: &[],
         facts: |line, _| {
             Ok(vec![Fact {

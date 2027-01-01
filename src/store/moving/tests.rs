@@ -45,6 +45,7 @@ fn every_table_of_facts_has_its_part_and_no_other_table_has_one() {
 
 fn an_empty_store() -> Connection {
     let c = Connection::open_in_memory().expect("open");
+    super::facts::give_functions(&c).expect("functions");
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/sqlite/lens");
     let mut all: Vec<(u32, String)> = std::fs::read_dir(folder)
         .expect("the migrations")
@@ -206,7 +207,7 @@ const NOT_ASKED: [(&str, &[&str]); 7] = [
         ],
     ),
     (
-        "of an earlier form: always none, and a row of it stops the move",
+        "of an earlier form: always none. A row of it stops the move, or the host does without it (`Uses::still_read`)",
         &[
             "list_canonical_withdrawals",
             "list_identity_occurrences_by_occurrence_key",
@@ -423,6 +424,7 @@ impl Copied {
             &self.given,
             &mut go,
         )
+        .map(drop)
     }
 
     fn by_questions(&self) -> Result<Answers, Refused> {

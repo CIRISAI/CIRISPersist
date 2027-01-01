@@ -34,6 +34,7 @@ use crate::federation::blob_admit::BlobFloorStore as _;
 use crate::federation::edition2::index_reads::RowSelector;
 use crate::federation::edition2::names::RowId;
 use crate::federation::edition2::store::{placement_of, ROW_TYP};
+use crate::federation::types::Revocation;
 use crate::federation::{BlackholeRules as _, BlobStorage as _, FederationDirectory as _};
 use crate::store::ceg::CegBackend;
 use crate::store::sqlite::SqliteBackend;
@@ -88,6 +89,8 @@ struct About {
     /// An agent, and one of its records.
     agents: Vec<String>,
     agents_records: Vec<(String, Id)>,
+    /// An agent, and a set of keys that some of its records were given to.
+    given: Vec<(String, Id)>,
     /// A node of the graph, and its scope. None where there is no content master: the new store would make one to answer, and there is no graph then.
     #[cfg(feature = "cirisgraph")]
     graph: Vec<(String, String)>,
@@ -95,10 +98,10 @@ struct About {
 
 /// A value that does not read is in a row that the host goes on without, for all rows were looked at before. Nobody can ask about it.
 fn that_reads<T>(value: rusqlite::Result<T>) -> Option<rusqlite::Result<T>> {
-    use rusqlite::Error::{FromSqlConversionFailure, InvalidColumnType};
+    use rusqlite::Error::{FromSqlConversionFailure, InvalidColumnType, Utf8Error};
     let reads = !matches!(
         value,
-        Err(FromSqlConversionFailure(..) | InvalidColumnType(..))
+        Err(FromSqlConversionFailure(..) | InvalidColumnType(..) | Utf8Error(..))
     );
     reads.then_some(value)
 }
@@ -225,7 +228,9 @@ impl About {
                  UNION SELECT root_sha256 FROM federation_manifest_children UNION SELECT child_sha256 FROM federation_manifest_children \
                  UNION SELECT chunk_sha FROM federation_stream_chunks UNION SELECT at_rest_sha256 FROM federation_blob_key_grants \
                  UNION SELECT digest FROM disclosure_seals UNION SELECT at_rest_sha256 FROM disclosure_seals \
-                 UNION SELECT sha256 FROM local_blob_received UNION SELECT sha256 FROM file_tree_cache",
+                 UNION SELECT sha256 FROM local_blob_received UNION SELECT sha256 FROM file_tree_cache \
+                 UNION SELECT at_rest_sha256 FROM federation_community_blob_epoch UNION SELECT sha256 FROM federation_blob_associations \
+                 UNION SELECT hash_in_hex(record_ref) FROM purge_tombstones WHERE plane = 'blob' AND hash_in_hex(record_ref) IS NOT NULL",
                 NOBODYS,
             )?,
             streams: list(
@@ -280,6 +285,11 @@ impl About {
             agents_records: pairs(
                 c,
                 "SELECT agent, name_key FROM local_agent_records UNION SELECT agent, name_key FROM local_agent_record_views",
+                (no_name(), NOBODYS),
+            )?,
+            given: pairs(
+                c,
+                "SELECT DISTINCT agent, granted_to FROM local_agent_records WHERE granted_to IS NOT NULL",
                 (no_name(), NOBODYS),
             )?,
         })
@@ -410,6 +420,15 @@ fn hashed(name: &str) -> String {
     format!("the name {}", hex::encode(&Sha256::digest(name)[..8]))
 }
 
+/// A family in a message. Whoever signs a row writes it, so only one that the Constitution has is said as it is.
+fn family_said(family: &str) -> String {
+    use crate::federation::namespace::family_table::row_types_allowed;
+    match row_types_allowed(family) {
+        Some(_) => family.to_owned(),
+        None => hashed(family),
+    }
+}
+
 impl Both<'_> {
     fn same<T: Debug>(
         &mut self,
@@ -510,7 +529,7 @@ impl Both<'_> {
             both_bytes!(self, hex::encode(id); edition2_statement(id));
         }
         for (id, role) in &about.named {
-            both!(self, format!("{} by {role}", hex::encode(id)); edition2_rows_naming(&RowId(*id), role));
+            both!(self, format!("{} by {}", hex::encode(id), hashed(role)); edition2_rows_naming(&RowId(*id), role));
         }
         for id in &about.starts {
             let (row, name) = (RowId(*id), hex::encode(id));
@@ -535,16 +554,17 @@ impl Both<'_> {
         }
         // Not of the rows: the answer is every statement there is, from both stores at once. Each of them is asked for by its id.
         for typ in about.types.iter().filter(|t| *t != ROW_TYP) {
-            both_bytes!(self, typ; edition2_objects(typ));
+            both_bytes!(self, hashed(typ); edition2_objects(typ));
         }
         for family in &about.families {
-            both!(self, family; edition2_rows_of_family(family));
+            let name = family_said(family);
+            both!(self, name; edition2_rows_of_family(family));
             let mut after: Option<String> = None;
             loop {
                 let limit = PAGE as usize;
                 let (old, new) =
                     ask!(self.edition2_subs_of_family(family, after.as_deref(), limit));
-                self.same("edition2_subs_of_family", family, &old, &new)?;
+                self.same("edition2_subs_of_family", &name, &old, &new)?;
                 after = old.ok().and_then(|page| page.last().cloned());
                 if after.is_none() {
                     break;
@@ -552,13 +572,13 @@ impl Both<'_> {
             }
         }
         for (family, sub) in &about.subs {
-            both_bytes!(self, format!("{family}, {}", hashed(sub)); edition2_statements_about(family, sub));
+            both_bytes!(self, format!("{}, {}", family_said(family), hashed(sub)); edition2_statements_about(family, sub));
         }
         for (family, author) in &about.authors {
-            both!(self, format!("{family}, {}", hashed(author)); edition2_rows_authored_in_family(family, author));
+            both!(self, format!("{}, {}", family_said(family), hashed(author)); edition2_rows_authored_in_family(family, author));
         }
         for (family, address) in &about.addresses {
-            both!(self, format!("{family}, {}", hashed(address)); edition2_rows_at_address(family, address));
+            both!(self, format!("{}, {}", family_said(family), hashed(address)); edition2_rows_at_address(family, address));
         }
         let of_old_rows: Vec<String> = self.unplaced.addressed.keys().cloned().collect();
         for key in about.keys.iter().chain(&of_old_rows) {
@@ -592,7 +612,18 @@ impl Both<'_> {
             self.same("edition2_rows_addressed_to", &name, &old, &new)?;
         }
         for key in &about.revoked {
-            both!(self, key; revocations_for_subject(key));
+            let (old, new) = ask!(self.revocations_for_subject(key));
+            let again = self.old.revocations_for_subject(key).await.map_err(drop);
+            if print(&old) == print(&again) {
+                self.same("revocations_for_subject", key, &old, &new)?;
+                continue;
+            }
+            // One of them goes by the clock: a time after the year 9999. Which there are, and in which order, does not
+            self.by_the_clock("revocations_for_subject", key);
+            let ids = |all: Result<Vec<Revocation>, ()>| {
+                all.map(|all| all.into_iter().map(|r| r.revocation_id).collect::<Vec<_>>())
+            };
+            self.same("revocations_for_subject", key, &ids(old), &ids(new))?;
         }
         Ok(())
     }
@@ -785,7 +816,11 @@ impl Both<'_> {
                 .await
                 .unwrap_or_default()
             {
-                both!(self, name; agent_records_to_grant(agent, &writer, &NOBODYS, u32::MAX));
+                // those that were not given to this set: with one that nobody has that is every record
+                let sets = about.given.iter().filter(|(of, _)| of == agent);
+                for to in sets.map(|(_, to)| to).chain([&NOBODYS]) {
+                    both!(self, name; agent_records_to_grant(agent, &writer, to, u32::MAX));
+                }
             }
         }
         for (agent, key) in &about.agents_records {

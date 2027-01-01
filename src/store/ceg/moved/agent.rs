@@ -139,13 +139,13 @@ pub(super) const LEFT_OUT: &[(&str, &str, &str)] = &[
     (
         "cirisgraph_nodes",
         "persist_row_hash",
-        "a copy of `signature` that SQLite's door writes beside it; the three columns of a signature are not what the graph shows of a record, and no door reads this one (AGENT.md, section 8)",
+        "a copy of `signature` that SQLite's door writes beside it, or a fixed word that telemetry writes; the three columns of a signature are not what the graph shows of a record, and no door reads this one (AGENT.md, section 8)",
     ),
     #[cfg(feature = "cirisgraph")]
     (
         "cirisgraph_nodes",
         "consolidation_level",
-        "read by telemetry's own SQL and by nothing that is kept: the old kind, which goes with the Python surface (AGENT.md, section 17)",
+        "read by telemetry's own SQL and by nothing that is kept: the old kind, which goes with the Python surface (AGENT.md, section 17). It stands in the attributes of each summary, too. A store with summaries is not moved before the host has said that it does not use telemetry any more",
     ),
 ];
 

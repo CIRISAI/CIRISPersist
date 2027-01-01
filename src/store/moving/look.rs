@@ -19,7 +19,7 @@ pub const MARK: i32 = 9000;
 
 /// Of a statement beside its bytes: the head of its record, its entries in the index, and the steps in which that grows.
 const FOR_EACH_STATEMENT: u64 = 2_500;
-/// Of any other line. A guess, to be measured with the code for the facts.
+/// Of any other line beside what is in it: the names of its columns, the head of its record, its entries in the index.
 const FOR_EACH_LINE: u64 = 1_000;
 /// For a step of the index, and for the write-ahead file while the old file is emptied and made shorter (`Old::shrink`).
 const BESIDE: u64 = 64_000_000;
@@ -48,15 +48,20 @@ const NOT_PLACED: [(&str, &str, &str); 5] = [
     ),
     (
         "hard_case_events",
-        "attestation_id IS NULL",
+        "attestation_id IS NULL OR attestation_id NOT IN (SELECT attestation_id FROM federation_attestations)",
         "an event without the row that it is made from",
     ),
 ];
 
+/// The nodes of the graph that telemetry makes (`src/telemetry/sqlite.rs`).
+const SUMMARIES: &str = "SELECT count(*) FROM cirisgraph_nodes WHERE node_type IN \
+    ('tsdb_summary', 'task_summary', 'conversation_summary', 'trace_summary', 'audit_summary')";
+
 /// What the host says of the tables that stay in the old file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Uses {
-    /// The groups it still uses through this engine.
+    /// The groups it still uses through this engine. **Nobody asks about a group without rows**, so a host that uses one says it here: the new store has no such
+    /// table, and would refuse its first row.
     pub used: Vec<Group>,
     /// Those it does not use any more, and whose rows are to be deleted from the old file, written over like what was moved.
     pub delete: Vec<Group>,
@@ -65,6 +70,9 @@ pub struct Uses {
     pub keep: Vec<Group>,
     /// The same choice for the tables of an earlier form that nobody reads.
     pub earlier: Option<Left>,
+    /// And for one that this release still reads ([`Stop::StillRead`]), each by its name: **the host can do without what it answers.** The new store says "none" there, or
+    /// that it has no such thing.
+    pub still_read: Vec<(String, Left)>,
 }
 
 /// What becomes of rows that are left over.
@@ -86,8 +94,16 @@ impl Uses {
         }
     }
 
+    /// What the host said of a table that is still read.
+    fn of_one_still_read(&self, table: &str) -> Option<Left> {
+        let mut said = self.still_read.iter().filter(|(t, _)| t == table);
+        let first = said.next()?.1;
+        // two answers are none
+        said.all(|(_, left)| *left == first).then_some(first)
+    }
+
     /// Whether the rows of this table are to be deleted, though they are not moved.
-    pub(super) fn deletes(&self, class: Class) -> bool {
+    pub(super) fn deletes(&self, table: &str, class: Class) -> bool {
         match class {
             Class::Host(group) => {
                 !self.used.contains(&group) && self.left(group) == Some(Left::Delete)
@@ -96,6 +112,10 @@ impl Uses {
                 read_by: ReadBy::Nobody | ReadBy::Shut,
                 ..
             } => self.earlier == Some(Left::Delete),
+            Class::Earlier {
+                read_by: ReadBy::Door | ReadBy::Public,
+                ..
+            } => self.of_one_still_read(table) == Some(Left::Delete),
             _ => false,
         }
     }
@@ -205,11 +225,47 @@ fn beside_bytes(path: &Path) -> [u64; 2] {
     ["-wal", "-shm"].map(|end| std::fs::metadata(beside(&file, end)).map_or(0, |m| m.len()))
 }
 
-/// The file itself, where `path` is a link to it: SQLite keeps `-wal` and `-shm` beside the file, and not beside the link.
+/// The file itself, where `path` is a link to it, also to one that is not there: SQLite keeps `-wal` and `-shm` beside the file, and not beside the link.
 pub(super) fn itself(path: &Path) -> PathBuf {
-    let is_a_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
-    let file = is_a_link.then(|| std::fs::canonicalize(path).ok());
-    file.flatten().unwrap_or_else(|| path.to_owned())
+    let mut file = path.to_owned();
+    // as many as a system follows
+    for _ in 0..40 {
+        let Ok(to) = std::fs::read_link(&file) else {
+            break;
+        };
+        // a whole path takes the place of the folder
+        file = file.parent().map_or_else(|| to.clone(), |f| f.join(&to));
+    }
+    file
+}
+
+/// The file that SQLite opens for this path. One that begins with `file:` is an address for it: a host behind two slashes, a query behind `?`, and `%41` for an `A`.
+pub(crate) fn file_of(path: &str) -> PathBuf {
+    let Some(address) = path.strip_prefix("file:") else {
+        return path.into();
+    };
+    let address = match address.strip_prefix("//") {
+        Some(behind) => behind.find('/').map_or("", |at| &behind[at..]),
+        None => address,
+    };
+    let mut rest = address.split(['?', '#']).next().unwrap_or("").as_bytes();
+    let mut file = vec![];
+    while let [first, behind @ ..] = rest {
+        let of_two = |two: &[u8]| u8::from_str_radix(std::str::from_utf8(two).ok()?, 16).ok();
+        let two = behind.get(..2).filter(|_| *first == b'%');
+        (file, rest) = match two.and_then(of_two) {
+            Some(byte) => ([&file[..], &[byte]].concat(), &behind[2..]),
+            None => ([&file[..], &[*first]].concat(), behind),
+        };
+    }
+    let file = String::from_utf8_lossy(&file).into_owned();
+    // `file:///C:/store.db`
+    #[cfg(windows)]
+    let file = match file.as_bytes() {
+        [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => file[1..].to_owned(),
+        _ => file,
+    };
+    file.into()
 }
 
 pub(super) fn beside(path: &Path, end: &str) -> PathBuf {
@@ -336,7 +392,11 @@ pub(super) fn count(c: &Connection, path: &Path, uses: &Uses) -> Result<Look, Er
             Class::Earlier {
                 read_by: ReadBy::Door | ReadBy::Public,
                 ..
-            } => stops.push(Stop::StillRead(name, rows)),
+            } => {
+                if uses.of_one_still_read(name).is_none() {
+                    stops.push(Stop::StillRead(name, rows));
+                }
+            }
             Class::Earlier {
                 text: Holds::Statement | Holds::Words,
                 ..
@@ -347,6 +407,17 @@ pub(super) fn count(c: &Connection, path: &Path, uses: &Uses) -> Result<Look, Er
                 }
             }
             _ => {}
+        }
+    }
+    // Telemetry's own table is empty while its summaries stand in the graph, where they are moved with it. Its doors are not in the new store
+    if there.iter().any(|t| t == "cirisgraph_nodes") {
+        let summaries = number(SUMMARIES)?;
+        for (n, _) in of_groups
+            .iter_mut()
+            .zip(Group::ALL)
+            .filter(|(_, g)| *g == Group::Telemetry)
+        {
+            *n += summaries;
         }
     }
     // an earlier version may lack a column that is asked for
@@ -379,11 +450,21 @@ pub(super) fn count(c: &Connection, path: &Path, uses: &Uses) -> Result<Look, Er
     };
     let statement_bytes = bytes_of("ceg_statements", "bytes")?;
     let blob_bytes = bytes_of("federation_blobs", "bytes_inline")?;
+    // all else that is in the lines that become facts
+    let mut in_lines = 0;
+    for (table, _, _) in tables.iter().filter(|t| t.1 == Class::Facts && t.2 > 0) {
+        let of_a_line =
+            "SELECT group_concat('coalesce(length(CAST(\"' || name || '\" AS BLOB)), 0)', ' + ') \
+                         FROM pragma_table_info(?1) WHERE name <> 'bytes_inline'";
+        let of_a_line: String = c.query_row(of_a_line, [table], |r| r.get(0))?;
+        in_lines += number(&format!("SELECT sum({of_a_line}) FROM {table}"))?;
+    }
     let rows_of = |class| -> u64 { tables.iter().filter(|t| t.1 == class).map(|t| t.2).sum() };
     let need = statement_bytes
         + FOR_EACH_STATEMENT * rows_of(Class::Statements)
         + blob_bytes
         + blob_bytes / 100
+        + in_lines
         + FOR_EACH_LINE * rows_of(Class::Facts)
         + BESIDE;
     let folder = std::path::absolute(path)?;
@@ -442,7 +523,7 @@ impl fmt::Display for Stop {
             }
             Self::StillRead(t, n) => write!(
                 f,
-                "{t}: {n} rows of an earlier form that this release still reads"
+                "{t}: {n} rows of an earlier form that this release still reads. The host can say that it does without them"
             ),
             Self::InUse(g) => write!(f, "waits for: {}, which the host still uses", g.name()),
             Self::NotSaid(g, n) => write!(

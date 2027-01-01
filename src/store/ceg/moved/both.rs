@@ -19,6 +19,7 @@ use crate::store::Backend as _;
 pub(super) async fn an_old_store() -> SqliteBackend {
     let old = SqliteBackend::open_in_memory().await.expect("sqlite");
     old.run_migrations().await.expect("migrations");
+    crate::store::moving::facts::give_functions(&old.conn_handle().lock()).expect("functions");
     old
 }
 

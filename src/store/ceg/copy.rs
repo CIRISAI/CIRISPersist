@@ -3,9 +3,10 @@
 //!
 //! - A file named [`mover::COPY`] in the folder says so from before the first record until after the change. It is the last to go when a copy is wiped, so
 //!   a folder that was wiped in part still says what it is.
-//! - The fact `move` in the space `DEVICE` says "in use" after the change. It counts for more than the file, which a power cut can bring back.
+//! - The change is told by a second line in that file, synced before the file goes. A power cut can bring the file back, and it says then that the store is in use.
 //!
-//! A backend that is opened on a copy is refused ([`refuse_a_copy`]).
+//! So what a folder is can be said without opening the store in it, also of one that is damaged. A backend that is opened on a copy is refused before it opens
+//! anything ([`refuse_a_copy`]).
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -16,6 +17,7 @@ use ceg_store::store::{Settings, Text};
 use ceg_store::types::{Id, Put, Space};
 use ceg_store::{Error, Result};
 use chrono::{DateTime, Utc};
+use sha2::{Digest as _, Sha256};
 
 use super::files::HostFiles;
 use super::lost::Absence;
@@ -23,9 +25,10 @@ use super::rule::CegRule;
 use super::{held, spaces, CegStore};
 use crate::store::moving::facts::{Fact, Piece};
 
-/// The key of the fact, in the space `DEVICE`.
-const MOVE: &[u8] = b"move";
-const IN_USE: &[u8] = b"in use";
+/// What is in the file [`mover::COPY`], and the line that [`use_it`] writes behind it. Nobody writes behind the first before the change was made in the older
+/// store. So whatever is longer says that the store is in use, also where a power cut left the second line in pieces.
+const A_COPY: &[u8] = b"a copy\n";
+const IN_USE: &[u8] = b"in use\n";
 /// The space of [`LeftAtMove`], for the count.
 pub(crate) const LEFT: Space = spaces::LEFT_AT_MOVE;
 const STATEMENTS: &str = "ceg_statements";
@@ -118,23 +121,91 @@ pub(crate) struct Moved {
 pub(crate) struct Copy {
     store: CegStore,
     files: Arc<HostFiles>,
+    /// The open found that something is lost or damaged.
+    hurt: bool,
     _lock: Option<ceg_store::lock::Lock>,
 }
 
-/// Whether the folder says that it is a copy. It opens no store.
-pub(crate) fn is_marked(folder: &Path) -> bool {
+/// What a folder says of itself by the file [`mover::COPY`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Says {
+    /// The file is not there.
+    Nothing,
+    /// It is a copy, whole or in part, and nobody has ever used it.
+    Copy,
+    /// It was told that it is in use.
+    InUse,
+}
+
+impl Says {
+    fn by(length: Option<u64>) -> Self {
+        match length {
+            None => Self::Nothing,
+            Some(n) if n > A_COPY.len() as u64 => Self::InUse,
+            Some(_) => Self::Copy,
+        }
+    }
+}
+
+/// What the folder says of itself. It opens no store.
+pub(crate) fn says(folder: &Path) -> Result<Says> {
     #[cfg(feature = "ceg-under-test")]
     if let Some(disk) = super::on_sim::disk_of(folder) {
-        return disk.disk().0.contains_key(mover::COPY);
+        let file = disk.disk().0.get(mover::COPY).map(|f| f.len() as u64);
+        return Ok(Says::by(file));
     }
-    folder.join(mover::COPY).exists()
+    match std::fs::metadata(folder.join(mover::COPY)) {
+        Ok(m) => Ok(Says::by(Some(m.len()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Says::Nothing),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// **The change has been made in the older store: say so here.** It opens no store, so that damage in one does not stop it.
+pub(crate) fn use_it(folder: &Path) -> Result<()> {
+    let (files, ..) = files_of(folder)?;
+    let _lock = files.lock()?;
+    if let Some(mark) = files.open(mover::COPY, false)? {
+        mark.write_at(IN_USE, A_COPY.len() as u64)?;
+        mark.sync()?;
+    }
+    files.delete(mover::COPY)
+}
+
+/// The file [`mover::COPY`] of a store that is in use goes: a power cut brought it back. It says "in use", so nothing waits for this.
+pub(crate) fn forget_the_file(folder: &Path) {
+    let gone = files_of(folder).and_then(|(files, ..)| files.delete(mover::COPY));
+    if let Err(e) = gone {
+        tracing::warn!(error = %e, "ceg: the file that said that this store was a copy is there again");
+    }
+}
+
+/// Begin a copy, and put nothing in it: the folder says that it is one.
+pub(crate) fn begin(folder: &Path) -> Result<()> {
+    let (files, ..) = files_of(folder)?;
+    let _lock = files.lock()?;
+    say_a_copy(&files)
+}
+
+fn say_a_copy(files: &HostFiles) -> Result<()> {
+    let Some(mark) = files.open(mover::COPY, true)? else {
+        return Err(Error::Invalid("a file layer that makes no file"));
+    };
+    if mark.size()? < A_COPY.len() as u64 {
+        mark.write_at(A_COPY, 0)?;
+    }
+    mark.sync()
 }
 
 /// Whether there is a store in the folder, or a part of one. A wiped store leaves its lock and the empty folders of its pieces; and files of the host can lie there.
+///
+/// An empty file is none of a store: a wipe cuts each file to nothing before it deletes it, and a power cut can bring one back after the file that said "a copy" went.
 pub(crate) fn has_something(folder: &Path) -> Result<bool> {
     #[cfg(feature = "ceg-under-test")]
     if let Some(disk) = super::on_sim::disk_of(folder) {
-        return Ok(disk.disk().0.keys().any(|n| mover::is_the_stores(n)));
+        let is_one =
+            |(name, file): (&String, &Arc<Vec<u8>>)| mover::is_the_stores(name) && !file.is_empty();
+        return Ok(disk.disk().0.iter().any(is_one));
     }
     let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
@@ -142,8 +213,9 @@ pub(crate) fn has_something(folder: &Path) -> Result<bool> {
         Err(e) => return Err(e.into()),
     };
     for entry in entries {
-        let name = entry?.file_name();
-        if name.to_str().is_some_and(mover::is_the_stores) {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.to_str().is_some_and(mover::is_the_stores) && entry.metadata()?.len() > 0 {
             return Ok(true);
         }
     }
@@ -172,18 +244,15 @@ pub(crate) fn free_on_a_test_disk(folder: &Path) -> Option<u64> {
     super::on_sim::disk_of(folder)?.free_space().ok()?
 }
 
-/// For the open of a store that is to be used.
-pub(super) fn refuse_a_copy(store: &CegStore, files: &HostFiles) -> Result<()> {
-    if files.open(mover::COPY, false)?.is_none() || is_in_use(store)? {
+/// For the open of a store that is to be used, before anything of it is opened: an open can set the files of a damaged log aside and begin it anew.
+pub(super) fn refuse_a_copy(files: &HostFiles) -> Result<()> {
+    let length = files.open(mover::COPY, false)?.map(|mark| mark.size());
+    if Says::by(length.transpose()?) != Says::Copy {
         return Ok(());
     }
     Err(Error::Invalid(
         "this folder is a copy of an older store that was not moved to its end. The older one is in use, or the move has to be called again",
     ))
-}
-
-fn is_in_use(store: &CegStore) -> Result<bool> {
-    Ok(store.fact(spaces::DEVICE, MOVE)?.as_deref() == Some(IN_USE))
 }
 
 /// The store's handle and the index's, and the folder if there is one.
@@ -197,30 +266,32 @@ pub(super) fn files_of(folder: &Path) -> Result<(HostFiles, HostFiles, Option<&P
 }
 
 impl Copy {
-    /// Begin a copy in this folder, or go on with one.
+    /// Begin a copy in this folder, or go on with one. An error where it is damaged.
     pub(crate) fn open(folder: &Path) -> Result<Self> {
         let (files, index, at) = files_of(folder)?;
-        Self::on(files, index, at, true)
+        let lock = files.lock()?;
+        // before anything else is in the folder
+        say_a_copy(&files)?;
+        let copy = Self::on(files, index, at, lock)?;
+        if copy.hurt {
+            return Err(Error::Invalid("the copy is damaged"));
+        }
+        Ok(copy)
     }
 
-    /// Open one that is perhaps in use. Damage does not stop this: a store in use goes on and tells of it.
-    pub(crate) fn open_as_it_is(folder: &Path) -> Result<Self> {
+    /// Open what is in the folder, a copy or a store in use. Damage does not stop this: [`Self::hurt`].
+    fn open_as_it_is(folder: &Path) -> Result<Self> {
         let (files, index, at) = files_of(folder)?;
-        Self::on(files, index, at, false)
+        let lock = files.lock()?;
+        Self::on(files, index, at, lock)
     }
 
     fn on(
         files: HostFiles,
         for_index: HostFiles,
         folder: Option<&Path>,
-        strict: bool,
+        lock: Option<ceg_store::lock::Lock>,
     ) -> Result<Self> {
-        let lock = files.lock()?;
-        // before anything else is in the folder
-        let Some(mark) = files.open(mover::COPY, true)? else {
-            return Err(Error::Invalid("a file layer that makes no file"));
-        };
-        mark.sync()?;
         let settings = Settings {
             // counted in puts, and a put is a batch here
             flush_every: 4,
@@ -232,31 +303,78 @@ impl Copy {
         let (store, found) = CegStore::open(files.clone(), index, rule, settings, folder)?;
         // `facts_named`: the index that was there has them, and the log has them no more
         let lost = found.facts_lost || found.statements_lost || found.facts_named > 0;
-        if strict && (lost || !found.damage.is_empty() || !found.aside.is_empty()) {
-            return Err(Error::Invalid("the copy is damaged"));
-        }
         Ok(Self {
             store,
             files,
+            hurt: lost || !found.damage.is_empty() || !found.aside.is_empty(),
             _lock: lock,
         })
     }
 
-    /// The change has been made in the older store: say so here.
-    pub(crate) fn use_it(&self) -> Result<()> {
-        if !is_in_use(&self.store)? {
-            self.store.change(&[Change {
-                space: spaces::DEVICE,
-                key: MOVE,
-                value: Some(IN_USE),
-            }])?;
-        }
-        self.files.delete(mover::COPY)
+    /// Whether a sync on this volume is kept, as far as it has shown by now.
+    pub(crate) fn keeps_syncs(&self) -> bool {
+        self.files.durability() == Durability::Synced
     }
 
-    /// Whether it says that it is in use.
-    pub(crate) fn is_in_use(&self) -> Result<bool> {
-        is_in_use(&self.store)
+    /// The first thing that is here by its name and does not read, if there is one. It reads all.
+    fn what_does_not_read(&self) -> Result<Option<String>> {
+        let mut after = 0;
+        loop {
+            let page = self.store.feed(after, PAGE)?;
+            let Some(last) = page.last() else { break };
+            after = last.number;
+            for h in page.iter().filter(|h| !h.erased) {
+                let voice = self.store.statement(&h.statement)?;
+                if !voice.is_some_and(|v| matches!(v.text, Text::Whole(_))) {
+                    return Ok(Some(format!("the statement {}", hex::encode(h.statement))));
+                }
+            }
+        }
+        for (_, space) in spaces::ALL {
+            let mut from = vec![];
+            loop {
+                let page = self.store.facts(*space, &from, PAGE)?;
+                let Some(last) = page.last() else { break };
+                // the first key behind it
+                from = [&last[..], b"\0"].concat();
+                for key in &page {
+                    if !matches!(self.store.fact(*space, key), Ok(Some(_))) {
+                        return Ok(Some(format!("a fact in {}", name_of(*space))));
+                    }
+                }
+            }
+        }
+        let mut from = [0_u8; 32];
+        loop {
+            let page = self.store.pieces(&from, PAGE)?;
+            let Some(last) = page.last() else { break };
+            for hash in &page {
+                if self.hash_of_piece(hash)? != Some(*hash) {
+                    return Ok(Some(format!("the bytes {}", hex::encode(hash))));
+                }
+            }
+            match behind(last) {
+                Some(next) => from = next,
+                None => break,
+            }
+        }
+        Ok(None)
+    }
+
+    /// The hash of the bytes that are kept under this one. They are read in parts, for they can be long.
+    fn hash_of_piece(&self, hash: &Id) -> Result<Option<Id>> {
+        const PART: usize = 1 << 20;
+        let (mut of_all, mut at) = (Sha256::new(), 0);
+        loop {
+            let Some(part) = self.store.read_piece(hash, at, PART)? else {
+                return Ok(None);
+            };
+            of_all.update(&part);
+            at += part.len() as u64;
+            if part.len() < PART {
+                return Ok(Some(of_all.finalize().into()));
+            }
+        }
     }
 
     /// When this statement was first held here, if it is.
@@ -423,15 +541,9 @@ impl Copy {
         loop {
             let page = self.store.pieces(&from, PAGE)?;
             pieces += page.len() as u64;
-            let Some(last) = page.last() else { break };
-            from = *last;
-            // the next number. Behind the last of all there is none
-            let grew = from.iter_mut().rev().any(|b| {
-                *b = b.wrapping_add(1);
-                *b != 0
-            });
-            if !grew {
-                break;
+            match page.last().and_then(behind) {
+                Some(next) => from = next,
+                None => break,
             }
         }
         Ok(Counts {
@@ -484,6 +596,42 @@ pub(crate) fn name_of(space: Space) -> &'static str {
     spaces::name_of(space)
 }
 
+/// The next number behind this one. Behind the last of all there is none.
+fn behind(id: &Id) -> Option<Id> {
+    let mut next = *id;
+    let grew = next.iter_mut().rev().any(|b| {
+        *b = b.wrapping_add(1);
+        *b != 0
+    });
+    grew.then_some(next)
+}
+
+/// **Is all of it there, and does all of it read?** What is wrong, if something is. For whoever is to empty the older store at a later start than the one that compared
+/// them: from then on this is the only place.
+///
+/// `counted`: [`Counts::number`] of when all was compared, for a copy that nobody has used since. Without it only what is lost or does not read shows.
+pub(crate) fn what_is_wrong(folder: &Path, counted: Option<u64>) -> Result<Option<String>> {
+    let copy = Copy::open_as_it_is(folder)?;
+    if copy.hurt {
+        return Ok(Some("something of it is lost or damaged".into()));
+    }
+    if let Some(counted) = counted {
+        if copy.counts()?.number() != counted {
+            return Ok(Some(
+                "it does not have as much as when it was compared".into(),
+            ));
+        }
+    }
+    let what = copy.what_does_not_read()?;
+    Ok(what.map(|what| format!("{what} does not read")))
+}
+
+/// The damaged rows that a copy was made without, as far as it can be read.
+pub(crate) fn left_out_of(folder: &Path) -> Vec<LeftAtMove> {
+    let left = Copy::open_as_it_is(folder).and_then(|copy| left_at_move(&copy.store));
+    left.unwrap_or_default()
+}
+
 /// How much there is in a copy.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Counts {
@@ -494,6 +642,18 @@ pub(crate) struct Counts {
     /// The facts of each space that has some.
     pub(crate) facts: BTreeMap<Space, u64>,
     pub(crate) pieces: u64,
+}
+
+impl Counts {
+    /// All of them in one number, for the older store to keep beside its mark.
+    pub(crate) fn number(&self) -> u64 {
+        let mut all = format!("{} {} {}", self.statements, self.erased, self.pieces);
+        for (space, n) in &self.facts {
+            all += &format!(" {space}:{n}");
+        }
+        let hash: Id = Sha256::digest(all).into();
+        u64::from_be_bytes(std::array::from_fn(|n| hash[n]))
+    }
 }
 
 /// The fact of a statement whose receipts were merged, as `held.rs` writes it.
@@ -522,8 +682,8 @@ mod tests {
             };
             let copy = Copy::open(home.path()).unwrap();
             copy.leave_out(std::slice::from_ref(&left)).unwrap();
-            copy.use_it().unwrap();
             copy.close().unwrap();
+            use_it(home.path()).unwrap();
             for _ in 0..2 {
                 let news = super::super::CegBackend::open(home.path())
                     .await
