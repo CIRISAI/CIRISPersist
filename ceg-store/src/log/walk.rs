@@ -39,7 +39,7 @@ impl<F: Files> Log<F> {
 
     /// The same, and nothing is written: what cannot be read stays as it is, and so does what a cut left of an erasure.
     /// For whoever only looks, or has something to write down before [`Log::walk`] writes over what says that something
-    /// is lost. It tells the same.
+    /// is lost. It tells the same, **also of an erasure that is not done yet**: the text can be in a file still.
     pub fn look_through(
         &self,
         from: (Position, Position),
@@ -292,7 +292,12 @@ impl<F: Files> Log<F> {
             }
         }
         if mend {
-            self.finish(&asks, rule)?;
+            self.finish(&asks, rule, &mut |lost| {
+                let is_new = |d: &&Damage| !damaged.iter().any(|t| (&t.file, t.at, t.kind) == (&d.file, d.at, d.kind));
+                let new: Vec<_> = lost.iter().filter(is_new).cloned().collect();
+                damaged.extend(new);
+                Ok(())
+            })?;
         }
         told.all()?;
         // The record of the last erasure may have been cut off damaged, and the power gone while it was written once more.

@@ -1,6 +1,6 @@
 //! Tidying: getting back the room of what is overwritten.
 use super::{
-    chain::{self, Chain, Found, Header, Kind, New, HEADER},
+    chain::{self, nothing_in, Chain, Found, Header, Kind, New, HEADER},
     record::{self, Body, Bytes, Head, Seal, Target, What, FIXED},
     reserve::with_room,
     scan::{Hole, Item, Scanner},
@@ -454,7 +454,8 @@ impl<F: Files> Log<F> {
     ) -> Result<(bool, Vec<(u32, u32)>)> {
         let (mut fits, mut again) = (true, vec![]);
         let copy = last.copy.map(|(segment, generation)| (segment, generation, false));
-        for (segment, generation, finished) in copy.into_iter().chain(last.others.iter().copied()) {
+        let all: Vec<_> = copy.into_iter().chain(last.others.iter().copied()).collect();
+        for (segment, generation, finished) in all {
             let old = self.there(segment, generation.wrapping_sub(1))?.is_some();
             let new = self.there(segment, generation)?;
             let mut done = finished
@@ -471,7 +472,11 @@ impl<F: Files> Log<F> {
                 let (word, sure) = self.word_of(segment, generation, last.damage.is_empty())?;
                 done = word.is_some() || !sure;
                 if word.is_none() && !sure {
-                    self.erase_in_the_new(segment, generation, last_commit, rule)?;
+                    self.erase_in_the_new(segment, generation, last_commit, rule, &mut |lost| {
+                        say(std::slice::from_ref(&lost))?;
+                        last.damage.push(lost);
+                        Ok(())
+                    })?;
                     again.push((segment, generation));
                     continue;
                 }
@@ -518,10 +523,10 @@ impl<F: Files> Log<F> {
         })
     }
 
-    /// Whether a segment has this file; `true`: with a sound header, so it is whole.
+    /// Whether a segment has this file; `true`: with a sound header of this log, so it is whole.
     fn there(&self, segment: u32, generation: u32) -> Result<Option<bool>> {
         let Some(f) = self.files.open(&name(Kind::Statements, segment, generation), false)? else { return Ok(None) };
-        let header = Header::read(&f)?.is_some();
+        let header = Header::read(&f)?.is_some_and(|h| h.salt == self.statements.salt);
         Ok((header || f.size()? > HEADER.into()).then_some(header))
     }
 
@@ -555,15 +560,18 @@ impl<F: Files> Log<F> {
         Ok((None, sure))
     }
 
-    /// Carry out in the new file the erasures of the last commit. Whatever has no sound head there goes too, for that may be of the row, and nobody can read it.
+    /// Carry out in the new file the erasures of the last commit. Whatever has no sound head there goes too, for that may be of the row, and nobody can read it: `say` is
+    /// told of each such place before.
     fn erase_in_the_new(
         &self,
         segment: u32,
         generation: u32,
         last_commit: &[(Head, Body)],
         rule: &dyn Rule,
+        say: &mut dyn FnMut(Damage) -> Result<()>,
     ) -> Result<()> {
-        let Some(file) = self.files.open(&name(Kind::Statements, segment, generation), false)? else { return Ok(()) };
+        let name = name(Kind::Statements, segment, generation);
+        let Some(file) = self.files.open(&name, false)? else { return Ok(()) };
         let (seal, size) = (self.statements.seal(segment), u32::try_from(file.size()?).unwrap_or(u32::MAX));
         for (by, list) in last_commit.iter().filter(|(h, _)| h.what.is_erasure()) {
             let (mut there, mut scan) = (vec![], Scanner::new(&file, seal, HEADER, size));
@@ -571,6 +579,8 @@ impl<F: Files> Log<F> {
                 match item {
                     Item::Record(h, body) if by.what.erases(&h.what) => there.push((h, body)),
                     Item::Garbage { from, to, hole: Hole::Text } => {
+                        nothing_in(&mut Scanner::new(&file, seal, from, size), &name, to)?;
+                        say(Damage::of(Harm::Hole, name.clone(), from.into(), (to - from).into()))?;
                         let blank = record::encode_blank(seal, from, to - from);
                         file.write_at(&blank.unwrap_or_else(|| vec![0; (to - from) as usize]), from.into())?;
                     }

@@ -266,6 +266,9 @@
 //! says "overwritten". A text behind a head with one wrong bit is gone with that. Two things are left alone: a sound record of a kind that this program
 //! does not know, for a newer one wrote it, and a file whose own header says that it is of another log.
 //!
+//! Before any of that is written over it is read once more, and if something sound is found in it the walk is an error: whoever was told of it would not have
+//! what is there.
+//!
 //! What is written there is a record of kind 8, and so is what an erasure writes where the head cannot be read. It says
 //! that the log did this. **Zeros without it are damage** like anything else, for the log did not write them: a
 //! tidying stops there. It goes past a kind 8, and of one among the statements it keeps the head, so that an index
@@ -276,7 +279,8 @@
 //! What a commit asks for beside itself is done once more if nothing says that it was done. An erasure only if
 //! nothing sound is behind it: else it was done, and its places may be those of a file from before a tidying. And it is
 //! done by the open, before a walk tells of its row, so that two opens tell the same. If its list of places cannot be read,
-//! the texts are found by the row that its head says. **Nobody is told of an erasure, or of a fact that was replaced, before the text is gone:**
+//! the texts are found by the row that its head says, and whatever has no sound head before it goes too, for it may be one of them: that is told like any other
+//! damage, before it is written over. **Nobody is told of an erasure, or of a fact that was replaced, before the text is gone:**
 //! a read can go wrong in the open and not in the walk, so where the open could not read what is confirmed to its end, the walk does what
 //! the last commit asks for too, and tells of it after that. What is kept of an erased
 //! statement is read where the statement is: if that is damaged, every open says so, and the row is under none of its
@@ -707,8 +711,13 @@ impl<F: Files> Log<F> {
             aside,
         };
         let (fits, again) = log.settle(&mut last, &a.last, rule, say)?;
-        log.finish(&a.last, rule)?;
-        log.finish(&b.last, rule)?;
+        for done in [&a.last, &b.last] {
+            log.finish(done, rule, &mut |lost| {
+                say(lost)?;
+                last.damage.extend_from_slice(lost);
+                Ok(())
+            })?;
+        }
         // from here on that commit is not the last one any more
         for (segment, generation) in again {
             log.finish_again(segment, generation)?;
@@ -752,10 +761,12 @@ impl<F: Files> Log<F> {
         Ok(())
     }
 
-    /// What this erasure overwrites, where its own list of that cannot be read: every statement of its row that stands before it, and whatever has no sound
-    /// head, for that may be one of them, and nobody can read it. This reads the log up to there.
-    fn targets_of(&self, by: &Head, rule: &dyn Rule) -> Result<Vec<Target>> {
-        let mut targets = vec![];
+    /// What this erasure overwrites, where its own list of that cannot be read: every statement of its row that stands before it. And whatever has no sound
+    /// head, for that may be one of them, and nobody can read it; `true`: it was written over before, and the sync behind that may have failed. This reads the log up to there,
+    /// and a file of another log is one hole ([`Chain::fill`] leaves it alone).
+    #[allow(clippy::type_complexity)]
+    fn targets_of(&self, by: &Head, rule: &dyn Rule) -> Result<(Vec<Target>, Vec<(u32, u32, u32, bool)>)> {
+        let (mut targets, mut holes) = (vec![], vec![]);
         for n in self.statements.first..=by.at.segment {
             let s = match self.statements.segment(n) {
                 Err(Error::Damaged { .. }) => continue,
@@ -769,28 +780,48 @@ impl<F: Files> Log<F> {
                         let kept = body.kept(h.area(), rule);
                         targets.push(Target { at: h.at, kept: kept.unwrap_or_else(|| record::NOT_KNOWN.to_vec()) });
                     }
-                    Item::Garbage { from, to, hole: Hole::Text } if n < by.at.segment || to <= by.at.offset => {
-                        let at = At { segment: n, offset: from, len: to - from };
-                        targets.push(Target { at, kept: vec![] });
+                    Item::Garbage { from, to, hole: hole @ (Hole::Text | Hole::Blank) }
+                        if n < by.at.segment || to <= by.at.offset =>
+                    {
+                        holes.push((n, from, to, hole == Hole::Blank));
                     }
                     _ => {}
                 }
             }
         }
-        Ok(targets)
+        Ok((targets, holes))
     }
 
-    /// Do once more what the last commit asked for beside itself.
-    fn finish(&self, last: &[(Head, Body)], rule: &dyn Rule) -> Result<()> {
+    /// Do once more what the last commit asked for beside itself. `say` is told of what this writes over without knowing what it was, before it does.
+    fn finish(
+        &self,
+        last: &[(Head, Body)],
+        rule: &dyn Rule,
+        say: &mut dyn FnMut(&[Damage]) -> Result<()>,
+    ) -> Result<()> {
         let mut facts = vec![];
         for (h, body) in last {
             match (&h.what, body) {
                 (by @ (What::Erase { .. } | What::EraseVoice { .. }), body) => {
-                    let targets = match body {
-                        Body::Whole(b) => record::decode_targets(b).ok_or_else(|| self.statements.damaged(h.at))?,
+                    let (targets, holes) = match body {
+                        Body::Whole(b) => {
+                            (record::decode_targets(b).ok_or_else(|| self.statements.damaged(h.at))?, vec![])
+                        }
                         _ => self.targets_of(h, rule)?,
                     };
                     self.wipe_statements(by, &targets)?;
+                    for holes in holes.chunk_by(|a, b| a.0 == b.0) {
+                        let s = self.statements.segment(holes[0].0)?;
+                        let of = |&(_, from, to, _): &(u32, u32, u32, bool)| {
+                            Damage::of(Harm::Hole, s.name.clone(), from.into(), (to - from).into())
+                        };
+                        let new: Vec<_> = holes.iter().filter(|h| !h.3).map(of).collect();
+                        if !new.is_empty() {
+                            say(&new)?;
+                        }
+                        let places: Vec<_> = holes.iter().map(|&(_, from, to, _)| (from, to)).collect();
+                        self.statements.fill(&s, &places, &[])?;
+                    }
                 }
                 (What::Put { space, key, old: Some(old) } | What::Delete { space, key, old: Some(old) }, _) => {
                     facts.push((*space, key, *old));
@@ -992,7 +1023,7 @@ impl<F: Files> Log<F> {
                     Ok((_, Body::Damaged)) | Err(Error::Damaged { .. }) => vec![],
                     Err(e) => return Err(e),
                 },
-                Found::Unsound => vec![],
+                Found::Unsound | Found::Blank => vec![],
                 Found::Gone | Found::Other => continue,
             };
             seen.insert(at);

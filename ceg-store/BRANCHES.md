@@ -25,7 +25,19 @@ Six tests were red when this page was first written. What they showed is mended,
 5. **One wrong bit in the list of an erasure, and the process died before the overwriting:** the index heard "erased", no damage was told, and the text stayed for good. The head of the record says the row, and the texts are found by that now. `no_wrong_bit_lets_anybody_hear_of_work_that_is_not_done`, `an_open_that_is_stopped_leaves_the_work_to_the_next`, `a_row_keeps_its_places_where_the_list_of_its_erasure_is_hurt`
 6. **The word of a tidying is damaged and its old file is back, and the last commit is an erasure that came after that tidying and was not done:** it was not carried out in the new file. `the_word_of_a_tidying_that_an_open_writes_does_not_say_that_an_erasure_was_done`
 
-The rule behind 1, 5 and 6, as the tests ask it: **nobody is told of an erasure, or that a fact was replaced or deleted, before the text is in no file.** The log's own words have it under "What no erasure would reach".
+An independent reviewer looked at these mends twice. The first time six points came of it, and all are mended; the second time six more, of which the first five are mended here. Each needs several faults at
+once: a read that goes wrong some times in a row, a hurt list, a file of another store.
+
+7. **A head that a walk read wrong, and right a moment later, was left alone and told as damage, and no index had it.** A later erasure of its row left its text. Such a walk is an error now, and the next one
+   reads it. `what_a_walk_passed_over_is_in_no_index_for_long`
+8. **Where the list of an erasure is hurt, a file of another log was written over**, and the new file of a tidying counted as the segment though it was of another log. `a_file_of_another_log_is_left_alone`
+9. **What goes there because it has no sound head was not told.** It can be a live statement of another row with one wrong bit. `what_is_written_over_unknown_is_told`
+10. **What was written over, and its sync failed, was not written again**, so a power cut could bring the text back. `a_blank_whose_sync_failed_is_written_again`
+
+The rule behind 1, 5, 6, 7 and 10, as the tests ask it: **nobody is told of an erasure, or that a fact was replaced or deleted, before the text is in no file.** The log's own words have it under "What no erasure would reach".
+
+**What stays, and is known:** a live voice of a row is taken for erased where its mark is hurt and another voice of the same row was erased and has a hurt head. The damage is told, and its text stays in the
+file. That is two wrong bits in two records of one row; it was so before these mends.
 
 Smaller, with no test: `Wiped::files` also counts names that were in the list and had no file, and its words say "how many files there were".
 

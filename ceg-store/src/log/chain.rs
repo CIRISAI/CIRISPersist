@@ -303,6 +303,8 @@ pub(super) enum Found {
     Other,
     /// Nothing any more: the file is lost, or its end.
     Gone,
+    /// It was written over already. Whether that is safe nobody can say: the sync behind it may have failed.
+    Blank,
     /// Nothing sound.
     Unsound,
 }
@@ -1082,7 +1084,7 @@ impl<F: Files> Chain<F> {
             Some(h) if h.what == What::Blank => {
                 let end = h.at.offset.saturating_add(h.at.len);
                 match Scanner::new(&s.file, self.seal(at.segment), at.offset, end).next()? {
-                    Some(Item::Garbage { hole: Hole::Blank, .. }) => Found::Gone,
+                    Some(Item::Garbage { hole: Hole::Blank, .. }) => Found::Blank,
                     _ => Found::Unsound,
                 }
             }
@@ -1120,8 +1122,11 @@ impl<F: Files> Chain<F> {
     /// Write over what is no record (`holes`), and zeros over what is `left` of a text that was overwritten only half, and
     /// sync: no index has the place of the one, and none has the other as something to erase. So no erasure would reach
     /// it. What comes from another log, by its own header, is left alone: then this one's salt may be the wrong one.
+    ///
+    /// `Error::Damaged`: a sound record lies in a hole after all, and was read wrong a moment ago. It is not written over, and whoever is told of this walk does not
+    /// have it. So this is no walk that ended: the next one reads it again.
     pub fn fill(&self, s: &Segment<F::File>, holes: &[(u32, u32)], left: &[(u32, u32)]) -> Result<()> {
-        if holes.is_empty() && left.is_empty() || s.header.is_some_and(|h| h.salt != self.salt) {
+        if holes.is_empty() && left.is_empty() || self.is_another_logs(s) {
             return Ok(());
         }
         for (from, to) in left {
@@ -1129,12 +1134,15 @@ impl<F: Files> Chain<F> {
             s.file.write_at(&vec![0; (to - from) as usize], (*from).into())?;
         }
         for (from, to) in holes {
-            // a sound record that was read wrong is none
-            if self.lies_in(s, *from, *from, *to)?.is_none() {
-                self.blank(s, *from, to - from)?;
-            }
+            nothing_in(&mut self.scan(s, *from)?, &s.name, *to)?;
+            self.blank(s, *from, to - from)?;
         }
         s.file.sync()
+    }
+
+    /// Whether this segment's file is of another log, by its own header.
+    pub fn is_another_logs(&self, s: &Segment<F::File>) -> bool {
+        s.header.is_some_and(|h| h.salt != self.salt)
     }
 
     /// Write over bytes in which nothing can be read, and say that it was done.
@@ -1146,7 +1154,7 @@ impl<F: Files> Chain<F> {
 
     /// Overwrite the bodies of records and sync. Readers wait for the writes of one record, not for the sync.
     /// Doing it twice is the same as once. `is` says of a target, by its place in the list, whether a record is that
-    /// one: if not it is left alone. One without a sound head is overwritten whole.
+    /// one: if not it is left alone. One without a sound head is overwritten whole, and one that was before is so once more.
     pub fn wipe<'a>(
         &self,
         targets: impl Iterator<Item = (At, &'a [u8])>,
@@ -1213,6 +1221,21 @@ impl<F: Files> Chain<F> {
         self.first = first;
         Ok(())
     }
+}
+
+/// That no sound record begins before `to`, where this scan goes on: then what is there may be written over. `Error::Damaged`: one does, and it was read wrong a moment ago.
+pub(super) fn nothing_in<F: crate::files::File>(scan: &mut Scanner<'_, F>, file: &str, to: u32) -> Result<()> {
+    while let Some(item) = scan.next()? {
+        match item {
+            Item::Record(h, _) if h.at.offset < to => {
+                return Err(Error::Damaged { file: file.to_owned(), at: h.at.offset.into() })
+            }
+            Item::Record(..) => break,
+            Item::Garbage { from, .. } if from >= to => break,
+            Item::Garbage { .. } => {}
+        }
+    }
+    Ok(())
 }
 
 /// Which segment of a log is the first one, and the lowest number that may still be there. Once it is there, there was

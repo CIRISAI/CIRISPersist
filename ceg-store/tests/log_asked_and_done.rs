@@ -7,7 +7,7 @@ use ceg_store::{
     files::Files,
     index::{Commit, Fact},
     log::{Change, Harm, Log, Settings},
-    sim::{Disk, SimFiles},
+    sim::{Disk, Fault, SimFiles},
     types::{At, Position, Put},
     Error, Result,
 };
@@ -820,4 +820,165 @@ fn whoever_hears_erased_finds_no_text_in_logs_by_chance() {
 #[ignore = "takes minutes"]
 fn whoever_hears_erased_finds_no_text_in_logs_by_chance_long() {
     random_logs(0..200_000);
+}
+
+/// The list of the last erasure is hurt, so whatever has no sound head is written over: but for a file that says by its own header that it is another log's.
+#[test]
+fn a_file_of_another_log_is_left_alone() {
+    let (other, mut s) = new(Settings { salt: Some(77), ..SETTINGS });
+    (100..120).for_each(|i| _ = put(&mut s, i, 400));
+    let other = bytes(&other, ONE);
+    let (files, mut s) = new(SETTINGS);
+    (1..30).for_each(|i| _ = put(&mut s, i, 400));
+    let (from, begins) = (files.record().len(), s.0.covers().0);
+    erase(&mut s, 29);
+    drop(s);
+    let files = SimFiles::from_disk(files.record().killed(from + 3).disk(), false);
+    replace(&files, ONE, &other);
+    assert!(files.damage(&format!("log-{:08}", begins.segment), u64::from(begins.offset) + 74, 1));
+    _ = open(&files, SETTINGS, Model::default()).unwrap();
+    assert!(bytes(&files, ONE) == other);
+
+    // the same in the new file of a tidying, whose old one is back: that one is the segment then
+    let made = |salt| {
+        let set = Settings { statements: 8192, salt: Some(salt), ..SETTINGS };
+        let (files, mut s) = new(set);
+        (1..20).for_each(|i| _ = put(&mut s, i, 700));
+        erase(&mut s, 1);
+        let old = bytes(&files, ONE);
+        let c = s.0.tidy(1, s.0.covers().0).unwrap().unwrap();
+        s.1.add(&c);
+        let (word, from) = (s.0.covers().0, files.record().len());
+        erase(&mut s, 3);
+        drop(s);
+        (files.record().killed(from + 3).disk(), old, set, word)
+    };
+    let (disk, old, set, word) = made(0x5a17);
+    let files = SimFiles::from_disk(disk, false);
+    replace(&files, ONE, &old);
+    replace(&files, "log-00000001-b", &made(99).0 .0["log-00000001-b"]);
+    assert!(files.damage(&format!("log-{:08}", word.segment), u64::from(word.offset) - 104 + 42, 1));
+    let ((_, m), _) = open(&files, set, Model::default()).unwrap();
+    assert!(m.rows.contains_key(&5) && is_in_a_file(&files, &say(5, 700)[11..]), "the segment is gone");
+}
+
+/// A live statement of another row whose head is read wrong, or has one wrong bit, where the list of the last erasure is hurt. What is written over without anybody knowing
+/// what it was is told, each time.
+#[test]
+fn what_is_written_over_unknown_is_told() {
+    for (back, tidied) in [(false, false), (false, true), (true, true)] {
+        let set = Settings { statements: 8192, ..SETTINGS };
+        let (files, mut s) = new(set);
+        (1..20).for_each(|i| _ = put(&mut s, i, 700));
+        erase(&mut s, 1);
+        let (old, word) = (bytes(&files, ONE), s.0.covers().0);
+        if tidied {
+            let c = s.0.tidy(1, word).unwrap().unwrap();
+            s.1.add(&c);
+        }
+        let (index, from, begins) = (s.1.clone(), files.record().len(), s.0.covers().0);
+        erase(&mut s, 3);
+        drop(s);
+        let base = SimFiles::from_disk(files.record().killed(from + 3).disk(), false);
+        if back {
+            replace(&base, ONE, &old);
+            assert!(base.damage(&format!("log-{:08}", word.segment), u64::from(word.offset) + 42, 1));
+        } else {
+            assert!(base.damage(&format!("log-{:08}", begins.segment), u64::from(begins.offset) + 74, 1));
+        }
+        let (name, at) = (if tidied { "log-00000001-b" } else { ONE }, index.rows[&5].at);
+        let head = u64::from(at.offset) + 50;
+        let is_told = |files: &Hooked, index: Model, place: &str| {
+            let told = open(files, set, index).map(|(_, damage)| damage.iter().any(|d| d.file.starts_with(ONE)));
+            files.heal();
+            let is_there = is_in_a_file(&files.disk, &say(5, 700)[11..]);
+            // an open that failed has told nobody that it is well, and the next one finds what there is
+            assert!(is_there || !matches!(told, Ok(false)), "{place}: written over, and nobody is told");
+            is_there
+        };
+        let mut gone = 0;
+        for (first, many) in (0..24_usize).flat_map(|first| (1..=8_usize).map(move |many| (first, many))) {
+            for index in [index.clone(), Model::default()] {
+                let files = Hooked::new(SimFiles::from_disk(base.disk(), false));
+                files.set(wrong_reads(name, head, move |n| (first..first + many).contains(&n)));
+                let place = format!("back {back}, tidied {tidied}, {many} reads from {first} on");
+                let stays = is_told(&files, index, &place);
+                // and it is read twice before that, each time two times if need be
+                assert!(stays || many > 3, "{place}: written over");
+                gone += usize::from(!stays);
+            }
+        }
+        assert!(gone > 0, "no scene writes over it");
+        let files = Hooked::new(SimFiles::from_disk(base.disk(), false));
+        assert!(files.disk.damage(name, head, 1));
+        assert!(!is_told(&files, index, "one wrong bit"));
+    }
+}
+
+/// The head of an erased statement is hurt, so all of it is written over, and a sync fails. The next open writes it once more: what the system threw away with the
+/// failed sync would be back after a power cut.
+#[test]
+fn a_blank_whose_sync_failed_is_written_again() {
+    for (sync, list) in (0..14_u64).flat_map(|n| [(n, false), (n, true)]) {
+        let (files, mut s) = new(LARGE);
+        (1..5).for_each(|i| _ = put(&mut s, i, 300));
+        let (index, from, begins) = (s.1.clone(), files.record().len(), s.0.covers().0);
+        erase(&mut s, 2);
+        drop(s);
+        let files = SimFiles::from_disk(files.record().killed(from + 3).disk(), false);
+        assert!(files.damage(ONE, u64::from(index.rows[&2].at.offset) + 50, 1));
+        if list {
+            assert!(files.damage(ONE, u64::from(begins.offset) + 74, 1));
+        }
+        let files = SimFiles::from_disk(files.disk(), true);
+        files.fail_at(files.operations() + sync, Fault::Sync);
+        drop(open(&files, LARGE, index.clone()));
+        files.heal();
+        let Ok(((log, m), _)) = open(&files, LARGE, index) else { continue };
+        drop(log);
+        let record = files.record();
+        for kind in 0..12 {
+            let cut = SimFiles::from_disk(record.disk(record.len(), kind, &mut ceg_store::sim::Rng(kind)), false);
+            let is_back = m.erased.contains(&2) && is_in_a_file(&cut, &say(2, 300)[11..]);
+            assert!(!is_back, "sync {sync}, list hurt {list}, kind {kind}: the text is back");
+        }
+    }
+}
+
+/// A walk from the beginning reads the head of a live statement or of a fact wrong, and its second look finds it. Whoever is told of a walk that ended has it: else a later
+/// erasure, or a newer value, would leave the text where nobody looks.
+#[test]
+fn what_a_walk_passed_over_is_in_no_index_for_long() {
+    for (first, many) in (0..20_usize).flat_map(|first| (1..=8_usize).map(move |many| (first, many))) {
+        let place = format!("{many} reads from {first} on");
+        let (files, mut s) = new(LARGE);
+        put_bytes(&mut s, 1, 9, &say(1, 300));
+        put_bytes(&mut s, 2, 9, &say(2, 300));
+        let at = s.1.rows[&1].at;
+        drop(s);
+        let files = Hooked::new(SimFiles::from_disk(files.disk(), false));
+        files.set(wrong_reads(ONE, u64::from(at.offset) + 50, move |n| (first..first + many).contains(&n)));
+        let opened = open(&files, LARGE, Model::default());
+        files.heal();
+        if let Ok((mut s, _)) = opened {
+            if s.1.rows.contains_key(&2) {
+                erase(&mut s, 9);
+            }
+            assert!(!is_in_a_file(&files.disk, &say(1, 300)[11..]), "{place}: its row is erased and the text is there");
+        }
+
+        let value = |of: u8| format!("fact {of:03} ").bytes().cycle().take(300).collect::<Vec<_>>();
+        let (files, mut s) = new(LARGE);
+        let at = change(&mut s, &[1], Some(&value(1))).unwrap();
+        change(&mut s, &[2], Some(&value(2)));
+        drop(s);
+        let files = Hooked::new(SimFiles::from_disk(files.disk(), false));
+        files.set(wrong_reads("own-00000001", u64::from(at.offset) + 10, move |n| (first..first + many).contains(&n)));
+        let opened = open(&files, LARGE, Model::default());
+        files.heal();
+        if let Ok((mut s, _)) = opened {
+            change(&mut s, &[1], Some(b"new"));
+            assert!(!is_in_a_file(&files.disk, &value(1)), "{place}: a newer value came and the old one is there");
+        }
+    }
 }
