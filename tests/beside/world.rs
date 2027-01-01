@@ -1564,8 +1564,20 @@ impl World {
             let st = self.sign(hand, &d);
             return self.push("an invitation is declined", &st);
         }
-        let d = accept_invitation(&pen, kind, &group, &prop_id.0, None, &said(&invited), at)
-            .expect("acceptance");
+        // some name the first record of their key, as a host does since 63.11.0
+        let own = [self.actors[who].record.0];
+        let own = if self.rng.chance(50) { &own[..] } else { &[] };
+        let d = accept_invitation(
+            &pen,
+            kind,
+            &group,
+            &prop_id.0,
+            None,
+            &said(&invited),
+            own,
+            at,
+        )
+        .expect("acceptance");
         let acc = self.sign(hand, &d);
         self.row(&acc, "membership:acceptance:v1", Kind::Claim, who, Some(r));
         self.push("an invitation is accepted", &acc);
@@ -1616,13 +1628,14 @@ impl World {
                 ResignRefs::PrivateRoom {
                     head: ref32(&head),
                     voice: ref32(&voice),
+                    cites: &[],
                     trusted_through: &[],
                 }
             } else {
                 ResignRefs::PublicRoom {
                     head: ref32(&head),
-                    voice: ref32(&voice),
-                    voice_cites: &[],
+                    voice: self.rng.chance(70).then(|| ref32(&voice)),
+                    cites: &[],
                     trusted_through: &[],
                 }
             };
