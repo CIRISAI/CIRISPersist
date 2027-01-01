@@ -747,7 +747,7 @@ where
 {
     let mut best: Option<RowId> = None;
     for r in dir.delegations_to(key).await? {
-        if crate::federation::admission::is_owner_binding_envelope(&r.attestation_envelope) {
+        if crate::federation::admission::binds_a_key_to_its_owner(&r.attestation_envelope) {
             continue;
         }
         let Some(id) = hex::decode(&r.attestation_id)

@@ -190,6 +190,10 @@ pub fn owner_binding_draft_envelope(
 /// ([`check_owner_binding_placement`]), and its `scope` is
 /// `infra:*` only and carries every token of `required_scopes`.
 ///
+/// v63.12.0 (CC 2.6.1.4) — or on the dimension of an agent's binding
+/// ([`owner_binding_of_agent`](crate::ask::produce::owner_binding_of_agent)):
+/// then `node_key_id` is the agent's key and there is no `scope`.
+///
 /// It does not verify the signature (the door does) and does not know
 /// whether the node has voiced it.
 ///
@@ -346,11 +350,16 @@ fn owner_binding_shape(
             .and_then(Value::as_text)
     };
     let text = |k: &str| payload.get_text(k).and_then(Value::as_text);
-    if text("dimension") != Some(super::types::owner_binding::DIMENSION) {
-        return Err(F::NotAnOwnerBinding(
-            "its dimension is not the owner binding's".into(),
-        ));
-    }
+    // v63.12.0 (CC 2.6.1.4) — an agent's binding has a leaf of its own, and no scope.
+    let of_an_agent = match text("dimension") {
+        Some(super::types::owner_binding::DIMENSION) => false,
+        Some(super::types::owner_binding::DIMENSION_OF_AGENT) => true,
+        _ => {
+            return Err(F::NotAnOwnerBinding(
+                "its dimension is not the owner binding's".into(),
+            ))
+        }
+    };
     if claim(1) != Some(owner_iss) || text("author") != Some(owner_iss) {
         return Err(F::OwnerMismatch);
     }
@@ -368,7 +377,12 @@ fn owner_binding_shape(
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(Value::as_text).collect())
         .unwrap_or_default();
-    if scope.is_empty() || scope.iter().any(|t| !t.starts_with("infra:")) {
+    if of_an_agent && payload.get_text("scope").is_some() {
+        return Err(F::ScopeNotInfra(
+            "a binding of an agent's key carries no scope".into(),
+        ));
+    }
+    if !of_an_agent && (scope.is_empty() || scope.iter().any(|t| !t.starts_with("infra:"))) {
         return Err(F::ScopeNotInfra(format!("{scope:?}")));
     }
     if let Some(missing) = required_scopes.iter().find(|t| !scope.contains(t)) {

@@ -12,7 +12,8 @@ use ciris_persist::ask::claims::{live_config, ClaimState, ConfigLive};
 use ciris_persist::ask::occurrence_plan::{OwedScope, PlanError};
 use ciris_persist::ask::party::{bound_identity, seating_cites};
 use ciris_persist::ask::produce::{
-    config_set_citing, further_voice, owner_binding, BindingScope, ClaimScope, ConfigSet, Pen,
+    config_set_citing, further_voice, owner_binding, owner_binding_of_agent, BindingScope,
+    ClaimScope, ConfigSet, Pen,
 };
 use ciris_persist::ask::rows::{load_row, Loaded};
 use ciris_persist::ask::seats::AskError;
@@ -88,9 +89,42 @@ pub async fn also_by(by: &Person, st: &[u8]) -> Vec<u8> {
 pub async fn owns(owner: &Person, node: &Person, at: BindingScope<'_>, ts: u64) -> Vec<Vec<u8>> {
     let scopes = ["infra:serve".to_owned()];
     let d = owner_binding(&owner.pen, &node.pen.iss, &scopes, &at, ts).expect("binding");
-    let by_owner = sign(owner, &d).await;
-    let by_node = also_by(node, &by_owner).await;
-    vec![by_owner, by_node]
+    both_voices(owner, node, &d).await
+}
+
+async fn both_voices(owner: &Person, bound: &Person, d: &Draft) -> Vec<Vec<u8>> {
+    let by_owner = sign(owner, d).await;
+    let by_bound = also_by(bound, &by_owner).await;
+    vec![by_owner, by_bound]
+}
+
+tokio::task_local! {
+    static THE_AGENTS_LEAF: bool;
+}
+
+/// The scene with every agent bound by the leaf of its own (CC 2.6.1.4), which hosts write some day. The
+/// other scenes have the node's leaf, as every agent has until now: it goes on standing. With
+/// `THE_AGENTS_LEAF=1` in the environment all of them have the agent's.
+pub async fn with_the_agents_leaf<F: std::future::Future>(scene: F) -> F::Output {
+    THE_AGENTS_LEAF.scope(true, scene).await
+}
+
+/// The owner binding of `agent` by `owner`, as [`owns`].
+pub async fn owns_agent(
+    owner: &Person,
+    agent: &Person,
+    at: BindingScope<'_>,
+    ts: u64,
+) -> Vec<Vec<u8>> {
+    let asked = || std::env::var_os("THE_AGENTS_LEAF").is_some();
+    if !THE_AGENTS_LEAF
+        .try_with(|is| *is)
+        .unwrap_or_else(|_| asked())
+    {
+        return owns(owner, agent, at, ts).await;
+    }
+    let d = owner_binding_of_agent(&owner.pen, &agent.pen.iss, &at, ts).expect("binding");
+    both_voices(owner, agent, &d).await
 }
 
 /// The store `of` runs over.
@@ -216,7 +250,7 @@ impl World {
 
     /// The owner binding of the agent.
     pub async fn agent_bound(&self) -> Vec<Vec<u8>> {
-        owns(&self.p, &self.a, BindingScope::SelfScope, BOUND).await
+        owns_agent(&self.p, &self.a, BindingScope::SelfScope, BOUND).await
     }
 
     /// `store` with the records and the binding of the agent.

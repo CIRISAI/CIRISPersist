@@ -1307,6 +1307,14 @@ pub fn is_owner_binding_envelope(envelope: &serde_json::Value) -> bool {
             && !dim.is_some_and(is_agent_owner_binding_dimension))
 }
 
+/// v63.12.0 — an owner binding of any key: a node's ([`is_owner_binding_envelope`]) or an
+/// agent's with its own leaf. What both are: they name a key and its one owner, and confer
+/// nothing to act under.
+pub(crate) fn binds_a_key_to_its_owner(envelope: &serde_json::Value) -> bool {
+    is_owner_binding_envelope(envelope)
+        || envelope_dimension(envelope).is_some_and(is_agent_owner_binding_dimension)
+}
+
 /// v62.0.0 (BIND-1) — is `dimension` an agent owner binding's
 /// (`ownership:{relation}:agent:{version}`)?
 #[must_use]

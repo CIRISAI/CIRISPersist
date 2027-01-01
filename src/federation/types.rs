@@ -483,6 +483,10 @@ pub mod owner_binding {
     /// single-owner admission gate + [`super::super::admission::owner_of`] on
     /// this exact string. Versioned (`:v1`) per the dimension gate.
     pub const DIMENSION: &str = "ownership:responsible_party:node:v1";
+    /// v63.12.0 (CC 3.1.1, CC 2.6.1.4) — the `dimension` of the binding of an AGENT's key. It
+    /// carries no `scope`. A binding of an agent's key with [`DIMENSION`], as every release until
+    /// now wrote it, stands as that agent's all the same.
+    pub const DIMENSION_OF_AGENT: &str = "ownership:responsible_party:agent:v1";
     /// The owner-binding `delegation_purpose`: the **CC 2.4.1.2 canonical**
     /// marker, `owner_binding`. The substrate recognizes an owner-binding by
     /// EITHER this value OR the internal [`DIMENSION`] (a raw

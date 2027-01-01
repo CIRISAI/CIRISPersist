@@ -463,7 +463,11 @@ async fn the_producer_refuses_what_would_not_count() {
     // made a place of another, nor does a place get places.
     let third = typed_person(0x19, M, "agent").await;
     hold(s, std::slice::from_ref(&third.record)).await;
-    hold(s, &owns(&w.p, &w.a2, BindingScope::SelfScope, BOUND).await).await;
+    hold(
+        s,
+        &owns_agent(&w.p, &w.a2, BindingScope::SelfScope, BOUND).await,
+    )
+    .await;
     let to_a2 = add_key(s, by_p, &w.a2, &third, &at, ADDED - 2).await;
     hold(s, &to_a2.expect("a place of the other agent")).await;
     let has_places = why(add_key(s, by_p, &w.a, &w.a2, &at, ADDED).await);
@@ -480,7 +484,7 @@ async fn the_producer_refuses_what_would_not_count() {
     hold(&other, std::slice::from_ref(&third.record)).await;
     hold(
         &other,
-        &owns(&w.p, &w.a2, BindingScope::SelfScope, BOUND).await,
+        &owns_agent(&w.p, &w.a2, BindingScope::SelfScope, BOUND).await,
     )
     .await;
     let to_a_place = why(add_key(&other, by_p, &w.a2, &third, &at, ADDED + 1).await);
@@ -508,7 +512,7 @@ async fn the_producer_refuses_what_would_not_count() {
     // reads at a node that has nothing of the owner's `self`.
     hold(
         s,
-        &owns(&w.p, &w.a, BindingScope::Federation, BOUND + 1).await,
+        &owns_agent(&w.p, &w.a, BindingScope::Federation, BOUND + 1).await,
     )
     .await;
     assert_eq!(

@@ -552,7 +552,7 @@ async fn a_place_that_was_an_agent_of_its_own_joins(on: On<'_>) {
     let t = Two::apart(on).await;
     let (one, two) = (t.one(), t.two());
     let (a, a2) = (&t.w.a.pen.iss, &t.w.a2.pen.iss);
-    let bound = owns(&t.w.p, &t.w.a2, BindingScope::SelfScope, BOUND).await;
+    let bound = owns_agent(&t.w.p, &t.w.a2, BindingScope::SelfScope, BOUND).await;
     hold(two, &bound).await;
     let grace = json!({"name": "Grace", "seen": 2});
     put(two, "user/7", json!({"name": "Grace", "seen": 1})).await;
@@ -648,7 +648,7 @@ async fn a_place_that_left_comes_again(on: On<'_>) {
 
     t.ends_second(None).await;
     t.meet().await;
-    let bound = owns(&t.w.p, &t.w.a2, BindingScope::SelfScope, BOUND).await;
+    let bound = owns_agent(&t.w.p, &t.w.a2, BindingScope::SelfScope, BOUND).await;
     hold(two, &bound).await;
     assert_eq!(sync(two).await.agent.as_ref(), Some(a2));
     for id in ["notes/mill", "config:limit", "user/1", "user/2"] {
@@ -883,7 +883,11 @@ async fn an_agent_bound_anew_by_its_owner_keeps_what_it_knows(on: On<'_>) {
     assert_eq!(says(one, "user/1").await, Some(json!({"n": 1})));
 
     let now = scene_clock::now_ms();
-    hold(one, &owns(&w.p, &w.a, BindingScope::SelfScope, now).await).await;
+    hold(
+        one,
+        &owns_agent(&w.p, &w.a, BindingScope::SelfScope, now).await,
+    )
+    .await;
     let done = sync_all(one).await;
     // Two nodes, the host's own record, and that one was forgotten.
     assert_eq!((done.taken_over, done.deleted), (4, 0), "{done:?}");
@@ -912,7 +916,11 @@ async fn another_owner_gets_nothing_the_agent_kept(on: On<'_>) {
     put_unrecorded(one, edited, had).await;
 
     let now = scene_clock::now_ms();
-    hold(one, &owns(&w.q, &w.a, BindingScope::SelfScope, now).await).await;
+    hold(
+        one,
+        &owns_agent(&w.q, &w.a, BindingScope::SelfScope, now).await,
+    )
+    .await;
     // Not to be read before the sync either, nor written over.
     let read = one.agent_record_read(OWN).await.expect("a read");
     assert!(read.heads.is_empty(), "{read:?}");
@@ -966,7 +974,11 @@ async fn a_write_before_the_sync_carries_nothing_over(on: On<'_>) {
     let had = old.version;
     ends_the_binding(&t, scene_clock::now_ms()).await;
     let now = scene_clock::now_ms();
-    hold(one, &owns(&w.q, &w.a, BindingScope::SelfScope, now).await).await;
+    hold(
+        one,
+        &owns_agent(&w.q, &w.a, BindingScope::SelfScope, now).await,
+    )
+    .await;
     assert!(is_conflict(one.agent_graph_put_node(old, had).await));
     assert_eq!(says(one, "user/1").await, None);
 }
@@ -1184,7 +1196,7 @@ async fn the_profile_goes_to_another_owner(on: On<'_>) {
 
     ends_the_binding(&t, scene_clock::now_ms()).await;
     let now = scene_clock::now_ms();
-    let by_q = owns(&w.q, &w.a, BindingScope::SelfScope, now).await;
+    let by_q = owns_agent(&w.q, &w.a, BindingScope::SelfScope, now).await;
     hold(one, &by_q).await;
     let done = sync_all(one).await;
     assert_eq!((done.taken_over, done.of_another_owner), (1, 3), "{done:?}");
@@ -1215,7 +1227,7 @@ async fn a_former_owner_keeps_what_they_had(on: On<'_>) {
     ends_the_binding(&t, scene_clock::now_ms()).await;
     phone.cross().await;
     let now = scene_clock::now_ms();
-    let by_q = owns(&w.q, &w.a, BindingScope::SelfScope, now).await;
+    let by_q = owns_agent(&w.q, &w.a, BindingScope::SelfScope, now).await;
     hold(one, &by_q).await;
     sync_all(one).await;
     let new = put_any(one, "user/2", json!({"name": "Okapi"})).await;
@@ -1483,7 +1495,7 @@ async fn two_agents_on_one_graph(on: On<'_>) {
     assert_eq!(says(one, "user/0").await, None);
     assert!(is_forgotten(one, "user/0").await);
 
-    let bound = owns(&t.w.p, &t.w.a2, BindingScope::SelfScope, BOUND).await;
+    let bound = owns_agent(&t.w.p, &t.w.a2, BindingScope::SelfScope, BOUND).await;
     hold(two, &bound).await;
     let sync_both = async || {
         for (e, agent) in [(one, a), (two, a2)] {

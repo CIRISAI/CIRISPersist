@@ -84,8 +84,8 @@ pub const MAX_COSIGN_HOPS: usize = 4;
 /// v62.0.0 (wave T1; CC 2.1, "whom a targeted row may name") — **the keys
 /// a row's family DELIVERS it to**, beyond the members at its head: a
 /// membership proposal's invitee (`subject_key_ids`), a key grant's recipient
-/// (`attested_key_id`), the owner's own node on an owner-binding (the bound
-/// device). Empty for every other row: a row about a key reaches it only
+/// (`attested_key_id`), the bound key on an owner-binding, the owner's own
+/// node's or agent's. Empty for every other row: a row about a key reaches it only
 /// through the audience rule.
 #[must_use]
 pub fn delivered_keys(row: &crate::federation::types::Attestation) -> Vec<String> {
@@ -96,8 +96,13 @@ pub fn delivered_keys(row: &crate::federation::types::Attestation) -> Vec<String
     if crate::federation::key_grant::is_key_grant_row(row) {
         return vec![row.attested_key_id.clone()];
     }
-    if let Some((_owner, node)) = crate::federation::owner_binding_of(row) {
-        return vec![node];
+    let is_a_delegation =
+        row.attestation_type == crate::federation::types::attestation_type::DELEGATES_TO;
+    if is_a_delegation
+        && !row.attested_key_id.is_empty()
+        && crate::federation::admission::binds_a_key_to_its_owner(&row.attestation_envelope)
+    {
+        return vec![row.attested_key_id.clone()];
     }
     Vec::new()
 }
@@ -230,4 +235,29 @@ where
         target
     };
     Ok(Some((scope, target)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::delivered_keys;
+    use crate::federation::namespace::matcher::tests_support::scores_row;
+    use crate::federation::types::{attestation_type, owner_binding as ob};
+
+    /// The key that an owner binding binds gets it, a node's as an agent's, and a delegation that
+    /// binds nobody reaches nobody by this.
+    #[test]
+    fn a_bound_key_gets_its_binding() {
+        for (dimension, gets) in [
+            (Some(ob::DIMENSION), true),
+            (Some(ob::DIMENSION_OF_AGENT), true),
+            (Some("trust:confers:v1"), false),
+            (None, false),
+        ] {
+            let mut row = scores_row(serde_json::json!({ "dimension": dimension }));
+            row.attestation_type = attestation_type::DELEGATES_TO.to_owned();
+            row.attested_key_id = "bound".to_owned();
+            let to: &[&str] = if gets { &["bound"] } else { &[] };
+            assert_eq!(delivered_keys(&row), to, "{dimension:?}");
+        }
+    }
 }

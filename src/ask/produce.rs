@@ -3798,23 +3798,57 @@ pub fn owner_binding_for(
     to: Option<&Addressed<'_>>,
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
-    use crate::federation::types::owner_binding as ob;
     if infra_scopes.is_empty() || infra_scopes.iter().any(|s| !s.starts_with("infra:")) {
         return Err(Error::InvalidArgument(format!(
             "owner binding: its scope is infra:* tokens only, and at least one; got {infra_scopes:?}"
         )));
     }
     let scope = crate::federation::self_at_login::scope_set(infra_scopes);
+    let scope = Value::Array(scope.iter().map(|s| t(s)).collect());
+    binding_row(pen, node, Some(scope), at, to, asserted_at_ms)
+}
+
+/// v63.12.0 (CC 2.6.1.4, CC 3.1.1) — **THE OWNER BINDING OF AN AGENT**, the owner's statement:
+/// [`owner_binding`] with the agent's own leaf (`ownership:responsible_party:agent:v1`) and no
+/// `scope`, for what an agent may do is its template's (CC 2.7.11). `agent` is the agent's first
+/// key; its own voice over the same payload is [`further_voice`], as a node's is.
+///
+/// Every reader of an owner binding here reads both leaves, and a binding of an agent's key with
+/// the node's leaf goes on standing as the agent's. A release before 63.12.0 keeps this row and
+/// reads the agent's owner from it, and its `submit_owner_binding` refuses it.
+///
+/// # Errors
+/// `edition2_payload_invalid` from persist's own check.
+pub fn owner_binding_of_agent(
+    pen: &Pen,
+    agent: &str,
+    at: &BindingScope<'_>,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    binding_row(pen, agent, None, at, None, asserted_at_ms)
+}
+
+/// An owner binding: a node's with its `scope`, an agent's without one.
+fn binding_row(
+    pen: &Pen,
+    key: &str,
+    scope: Option<Value>,
+    at: &BindingScope<'_>,
+    to: Option<&Addressed<'_>>,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    use crate::federation::types::owner_binding as ob;
+    let dimension = match scope {
+        Some(_) => ob::DIMENSION,
+        None => ob::DIMENSION_OF_AGENT,
+    };
     let mut m = vec![
-        (t("dimension"), t(ob::DIMENSION)),
+        (t("dimension"), t(dimension)),
         (t("delegation_purpose"), t(ob::PURPOSE)),
-        (
-            t("scope"),
-            Value::Array(scope.iter().map(|s| t(s)).collect()),
-        ),
         (t("author"), t(&pen.iss)),
         (t("asserted_at"), Value::Uint(asserted_at_ms)),
     ];
+    m.extend(scope.map(|scope| (t("scope"), scope)));
     let (cohort, id) = at.members();
     if to.is_some() && !matches!(at, BindingScope::SelfScope) {
         return Err(Error::InvalidArgument(
@@ -3833,9 +3867,9 @@ pub fn owner_binding_for(
     }
     finish(
         pen,
-        node,
+        key,
         attestation_type::DELEGATES_TO,
-        &stage_family(ob::DIMENSION)?,
+        &stage_family(dimension)?,
         m,
     )
 }

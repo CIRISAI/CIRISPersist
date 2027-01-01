@@ -341,6 +341,16 @@ async fn a_key_ends_itself() {
 /// signed in between. A new key the new owner adds counts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_owner_adds_new_keys() {
+    new_owner().await;
+}
+
+/// The same with each binding of the agent by the agent's own leaf.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_owner_adds_new_keys_by_the_agents_leaf() {
+    with_the_agents_leaf(new_owner()).await;
+}
+
+async fn new_owner() {
     let w = world().await;
     let s = &w.n1.engine;
     w.working(s).await;
@@ -353,7 +363,7 @@ async fn a_new_owner_adds_new_keys() {
 
     hold(
         s,
-        &owns(&w.q, &w.a, BindingScope::SelfScope, ENDED + 10).await,
+        &owns_agent(&w.q, &w.a, BindingScope::SelfScope, ENDED + 10).await,
     )
     .await;
     assert_eq!(
