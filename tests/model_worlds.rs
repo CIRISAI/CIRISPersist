@@ -11,7 +11,7 @@
 //!    two arrival orders.
 //! 2. Model agreement. That outcome is the case's expected answer (the model's,
 //!    computed by `tools/kernel_vectors.py`, never typed in), except for the
-//!    questions listed in [`OPEN`], and the one of [`LOCKED`].
+//!    questions listed in [`OPEN`], and the two of [`RULED_SINCE`].
 //!
 //! A case's own orders (`delivery_order`, and `orders` in the Kernel's next
 //! export) are used where it has them. Otherwise the orders are: every
@@ -62,11 +62,19 @@ const NOT_ANSWERED: [&str; 3] = [
 /// differently. (case id, fn)
 const OPEN: [(&str, &str); 0] = [];
 
+/// What was ruled after a case was written, each with the one answer that is right since.
+///
 /// v63.9.0: four people found the room of `persons.device_speaks_for_person` and name no
 /// moderator, so it is locked from its founding (CC 4.5.13) and `az` takes nobody in. The
 /// Kernel's vector states no fact of the lock, and its model lets `az` count.
-const LOCKED: &str = "persons.device_speaks_for_person: \"seat::conclude\" \
-     {\"id\":\"row\",\"label\":\"az\"} null: model answer true, persist answer false";
+///
+/// v63.11.0 (Kernel 0.18.0, CIRISConstitution#335): in `persons.keys_agent_key` the row that puts
+/// `ag` on p1's list does not name `ag`'s own record, so the place is a device's of p1. The
+/// Kernel's `VECTORS.md` calls the case out of date and replaces it by two.
+const RULED_SINCE: [&str; 2] = [
+    r#"persons.device_speaks_for_person: "seat::conclude" {"id":"row","label":"az"} null: model answer true, persist answer false"#,
+    r#"persons.keys_agent_key: "seat::person_keys" {"key":"p1"} null: model answer ["p1","p1b","p1c"], persist answer ["ag","p1","p1b","p1c"]"#,
+];
 
 fn signer() -> Arc<LocalSigner> {
     Arc::new(LocalSigner::from_parts(
@@ -260,8 +268,8 @@ fn judge(
             continue;
         }
         let differs = format!("{}: {k}: model {w}, persist {got}", c.id);
-        if differs == LOCKED {
-            report.push(format!("LOCKED {differs}"));
+        if RULED_SINCE.contains(&differs.as_str()) {
+            report.push(format!("RULED SINCE {differs}"));
             continue;
         }
         failures.push(format!("DIFFERS {differs}"));

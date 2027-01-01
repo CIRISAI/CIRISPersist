@@ -209,8 +209,8 @@ async fn rows(dsn: &str, w: &World, who: &Person, kind: Kind) -> Vec<Vec<u8>> {
         Kind::Resignation => {
             let refs = ResignRefs::PublicRoom {
                 head: &w.head.0,
-                voice: &id(&who.record).0,
-                voice_cites: &[],
+                voice: None,
+                cites: &[],
                 trusted_through: &[],
             };
             let d = resign(pen, GroupKind::Community, &w.group, &refs, None, AT).unwrap();
@@ -223,7 +223,16 @@ async fn rows(dsn: &str, w: &World, who: &Person, kind: Kind) -> Vec<Vec<u8>> {
         Kind::Acceptance => {
             let p = own_proposal().await;
             let (group, to, voice) = (&w.group, id(&p).0, RoomVoice::Public);
-            let d = accept_invitation(pen, GroupKind::Community, group, &to, None, &voice, AT + 1);
+            let d = accept_invitation(
+                pen,
+                GroupKind::Community,
+                group,
+                &to,
+                None,
+                &voice,
+                &[],
+                AT + 1,
+            );
             let a = citing(who, &d.unwrap(), me).await;
             vec![p, a]
         }
@@ -684,8 +693,8 @@ async fn who_leaves_a_seat_taken_twice(dsn: &str) {
     assert!(room.wrap_keys().contains(x) && !room.roster().contains(&w.rc.pen.iss));
     let refs = ResignRefs::PublicRoom {
         head: &tip.0,
-        voice: &id(&w.x.record).0,
-        voice_cites: &[],
+        voice: None,
+        cites: &[],
         trusted_through: &[],
     };
     let d = resign(&w.x.pen, GroupKind::Community, &w.group, &refs, None, 4_000);

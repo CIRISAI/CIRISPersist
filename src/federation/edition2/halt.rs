@@ -1013,6 +1013,32 @@ async fn store<F>(dir: &F, accord_root: &str, held: &AccordHalts) -> Result<(), 
 where
     F: FederationDirectory + ?Sized,
 {
+    // v63.11.0 (CC 4.2.1.1) — and, before the latch says so, by the record of its own row each
+    // halt that latched, and each confirmation or resumption that was counted. Where the latch is
+    // lost, or cannot be read, that says what this node had found, whoever holds a seat by then
+    // ([`AccordHalts::held`]). The accord's own doors write it ([`put_invocation`],
+    // [`put_lifecycle`]); the statement door did not.
+    let latched = held.notes.latched.iter().map(|l| l.halt);
+    let latched = latched.map(|row| (row, FAMILY_CONSTITUTIONAL));
+    let counted = held.notes.counted.keys();
+    let counted = counted.map(|row| (*row, FAMILY_LIFECYCLE));
+    for (NotedRow(row), family) in latched.chain(counted) {
+        let is_written = match dir.fold_state(&row).await? {
+            Some(_) => family == FAMILY_CONSTITUTIONAL || dir.fold_held(&row).await?.is_none(),
+            None => false,
+        };
+        if !is_written && !dir.edition2_voices(&row).await?.is_empty() {
+            super::fold::record(
+                dir,
+                row,
+                family,
+                super::ingest::INGEST_TIER,
+                None,
+                std::iter::once(super::fold::Dep::Row(row).read_key()).collect(),
+            )
+            .await?;
+        }
+    }
     let mut named = held.standing().first().map(|(id, _)| id.hex());
     if let Some(a) = dir.get_active_halt(accord_root).await? {
         let held_row = match row_id_of_hex(&a.active_halt_id) {

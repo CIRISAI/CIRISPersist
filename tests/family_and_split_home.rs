@@ -209,6 +209,7 @@ async fn a_family_is_founded_widened_and_read_on_the_seat_lane_on(dsn: &str) {
         &proposal,
         Some("member"),
         &RoomVoice::Public,
+        &[],
         3000,
     )
     .expect("accept");

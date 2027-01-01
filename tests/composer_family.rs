@@ -342,6 +342,7 @@ async fn target(e: &Engine, kind: Kind, a: &Person, b: &Person, c: &Person) -> T
                 &row(&prop).0,
                 None,
                 &RoomVoice::Public,
+                &[],
                 2_010,
             )
             .expect("acceptance");

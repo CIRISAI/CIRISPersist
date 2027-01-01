@@ -28,6 +28,8 @@ enum Case {
     OwnerEnded,
     /// The owner's second device signing as the owner.
     OwnerSecondDevice,
+    /// The owner, of an agent whose key says of itself besides that it is a person's.
+    OwnerOfOneWhoSaysOtherwise,
 }
 
 async fn body(dsn_x: &str, scan: Scan, case: Case) {
@@ -123,11 +125,16 @@ async fn body(dsn_x: &str, scan: Scan, case: Case) {
     if matches!(case, Case::OwnerSecondDevice) {
         add_device_at(&x.engine, &ow, &ow2, 600, true, None).await;
     }
+    if matches!(case, Case::OwnerOfOneWhoSaysOtherwise) {
+        let word = typed_person(0xD2, m, "user").await.record;
+        let kept = x.engine.put_edition2_statement(&word, None).await;
+        kept.expect("the door keeps both records of the key");
+    }
     let (by, at_head) = match case {
         Case::OwnerSecondDevice => (&ow2, binding.0),
         // Headed at the end of its own binding: at that head it owns nothing.
         Case::OwnerEnded => (&ow, ended_at),
-        Case::Owner => (&ow, binding.0),
+        Case::Owner | Case::OwnerOfOneWhoSaysOtherwise => (&ow, binding.0),
         Case::Stranger => (&z, binding.0),
         Case::OwnerOtherHead => (&ow, head),
     };
@@ -152,7 +159,7 @@ async fn body(dsn_x: &str, scan: Scan, case: Case) {
     let swept = x.engine.withdrawal_sweep().await.expect("sweep");
     println!("{case:?}: held {} after the sweep {swept:?}", held().await);
     match case {
-        Case::Owner => {
+        Case::Owner | Case::OwnerOfOneWhoSaysOtherwise => {
             assert_eq!(
                 held().await,
                 0,
@@ -189,6 +196,7 @@ async fn an_agents_owner_deletes_the_agents_row_on_sqlite() {
         Case::OwnerOtherHead,
         Case::OwnerEnded,
         Case::OwnerSecondDevice,
+        Case::OwnerOfOneWhoSaysOtherwise,
     ] {
         let home = tempfile::tempdir().expect("home");
         body(
@@ -209,6 +217,7 @@ async fn an_agents_owner_deletes_the_agents_row_on_postgres() {
         Case::OwnerOtherHead,
         Case::OwnerEnded,
         Case::OwnerSecondDevice,
+        Case::OwnerOfOneWhoSaysOtherwise,
     ] {
         let Some((admin, names, d)) = pg_dbs(1).await else {
             eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");

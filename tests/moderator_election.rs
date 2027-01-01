@@ -423,11 +423,10 @@ async fn a_moderator_leaves_the_room(dsn: &str) {
         let mut stay = BTreeSet::from([&r.a, &r.b, &r.c].map(|p| p.pen.iss.clone()));
         let leaves: &[&Person] = if elected { &[&r.b] } else { &[&r.a, &r.b] };
         for (p, at) in leaves.iter().copied().zip(5_000..) {
-            let own = RowId::of_statement(&p.record).expect("a row id");
             let refs = ResignRefs::PublicRoom {
                 head: &r.head.0,
-                voice: &own.0,
-                voice_cites: &[],
+                voice: None,
+                cites: &[],
                 trusted_through: &[],
             };
             let bye = resign(&p.pen, GroupKind::Community, &r.group, &refs, None, at);

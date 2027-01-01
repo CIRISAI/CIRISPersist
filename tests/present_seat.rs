@@ -1902,7 +1902,6 @@ fn cut() -> PersistCut<'static> {
         key_view: None,
         trust_root: None,
         links: None,
-        held_records: &[],
         rosters: Default::default(),
     }
 }
@@ -2332,7 +2331,6 @@ fn persist_cut_delegates_everything_to_seat_cut() {
         key_view: Some(&kv),
         trust_root: None,
         links: None,
-        held_records: &[],
         rosters: Default::default(),
     };
     assert!(with.key_view().is_some());

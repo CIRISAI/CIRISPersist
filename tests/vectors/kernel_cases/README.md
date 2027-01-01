@@ -111,3 +111,7 @@ the first two in `ask_seats` moved with them. The persons cases stay those of 0.
 
 2026-12-30 (persist 63.10.0): the Kernel pin moved to kernel-v0.17.0. `seats.json`,
 `key_person.json` and `audience.json` are the tag's as they are here, byte for byte.
+
+2026-12-31 (persist 63.11.0): the Kernel pin moved to kernel-v0.18.0. `key_person.json` is
+re-vendored from the tag; `seats.json` and `audience.json` have not changed. All three are the
+tag's, byte for byte.

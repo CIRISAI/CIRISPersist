@@ -5,6 +5,110 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [63.11.0] - 2027-01-01
+
+**Summary.** What a key says of itself takes back nothing that was decided before it said so.
+A member whose key later signs a record that calls it an agent's or a node's keeps their seat,
+the votes they gave stand, and the room's count still removes them (CIRISConstitution#335,
+CIRISKernel 0.18.0). A report by somebody who was removed from a room, or left it, no longer
+removes an item for want of an answer. There is no migration. The pins are CIRISVerify 27.4.1
+and CIRISKernel 0.18.0; the rules are CIRISConstitution `v1.0-rc24`.
+
+What a host acts on:
+- **Update.** In every release before this one, a member with a changed app could sign one
+  record of their own key and by that undo the votes they had given: whoever they had let in
+  dropped out of the room, and whoever they had put out was back and got the next key. Nor did
+  a removal by the room's count end their seat any more. A room where that was done reads as
+  its rows were meant from the first start of this release on. Nothing has to be repaired or
+  sent again.
+- **`ask::produce::accept_invitation` takes `own_records`.** Pass what
+  `ask::seats::own_first_records` answers for the key that signs. The place that the key is
+  given is then read as what it says of itself there. It is an error where an agent's every first
+  record names another row: have the key sign one that names none.
+- **`ask::produce::ResignRefs` has changed.** In an open room the head of the signer's device
+  list is optional now: pass what `ask::seats::voice_to_name` answers. An agent's key is on no
+  list, and could not leave such a room. A person's list is placed at `self`, and the others
+  get it afterwards, from a node of that person. A resignation that named it waited until then,
+  and they went on counting whoever had left. Let the person's first key sign it where you have
+  it: one that another device signs needs the list all the same. `voice_cites` is `cites`, and a
+  private room's has it too.
+- **Name the open reports of somebody who goes, where they are to go on**: in the removal
+  (`Change::voice_entries`, beside what `counted_cites` gives) or in the resignation (`cites`).
+  `ask::moderation::reports_to_name` gives them. A report that the row does not name asks
+  nobody any more. **Name none that it has in `left_out`**, and report the item anew. That is a
+  report of a small file above all: its row goes whole when it is withdrawn or taken down, and
+  whoever is let in after that could never read the room.
+- **`CountedCites` says more, and `counted_cites` can leave out a resignation.** One that stands on
+  a row the others never get, or on one that goes whole when it is withdrawn, is in `left_out`:
+  whoever left by it is counted on, and a removal by the room's count ends that. One in
+  `on_a_list` is named in `cites` all the same. It names the list of devices of whoever left, or
+  another device of theirs signed it, and the others get that list from that person's own nodes
+  alone. A member who never got it waits for the change that names it: where none of those nodes
+  comes back, make the change without it.
+- **`ask::moderation::new_report_names` answers a `CountedCites`.** What the report names is in
+  `cites`. In `left_out` is what it cannot name: a decision there answers the new report as well,
+  and whoever left by a resignation there has a vote on it.
+- **An agent that an earlier release let into an open room** or a household has a place whose
+  rows do not name its record. It is told from the records of its key that are held, and only
+  while each of them calls it an agent's or a node's. Whoever runs the agent can change that by
+  signing another: it is a member then, also where one moderator had put it out alone. Where
+  you do not trust them with it, remove the agent by the room's full count and let it in again.
+  (A removal by one moderator alone ends with that moderator's duty as well, unless another
+  moderator has signed a receipt of it: CC 4.5.13.)
+- **Take an agent's or a node's key off a person's list of devices before you update**, and put
+  none on. Up to 63.10.1 such a key was none of the person's, whatever the list said. It is
+  their device from now on where the row that added it does not name the key's own record. In a
+  room that has seated it as an agent it speaks for itself alone: a row that it signs there
+  under the person's name is refused, also after its seat has ended.
+- **Found a room without an agent, and admit the agent then.** A founding record that lists an
+  agent's key and does not name its record seats it as a person, with a vote, and up to 63.10.1
+  it had none. `Engine::state_community_founding` names the record. Where you call
+  `ask::produce::found_room` yourself, put what `ask::seats::a_machines_first_records` gives into
+  `Founding::cites`.
+- **Ask for `WrapTo::roster_heads` anew** where you keep them: they name the yes of another
+  device as well, where it came in a row of its own.
+- **`present::seat::PersistCut` has no `held_records` any more**, and
+  `present::seat::is_key_record` is gone. Only a host that asks the Kernel itself used them.
+- **The first reads after the update take longer**: every held statement is proven once more.
+
+### Fixed
+- **What a key is, is read where it is given a place** (CC 2.4.1.1, CC 2.6.1.7, CC 8.3.4): an
+  agent's or a node's by its own word in the past of the row that gives the place, and by no
+  word that came later. The same for a key on a person's list and for the first key of a list.
+- **What a device signed for its person stays proven** when that device was taken off the list
+  and says afterwards that it is an agent's.
+- **A key that a room has seated as an agent's or a node's is that machine's there** (CC 4.5.4):
+  its votes, its answers and what it writes are not taken for those of a person whose list
+  has the key. When it resigns, its own seat ends and nobody else's, also where the room had
+  removed it before.
+- **A withdrawal stands** when the key that signed it, or the agent whose row its owner took
+  back, says later that it is a person's, an agent's or a node's. (A key that calls itself an
+  affiliation's still has no say over rows about it, also over those it withdrew before.)
+- **The next change of a list names every first record of it that is held.**
+- **A row that one node alone can read stalls no room** (CC 2.6.1.8). A counted row names the
+  resignations that are held, and a report what was decided before it. One that stands on a row
+  that the other members are never given is left out now. Whoever left could have given such a
+  row to one member alone, and the next change that this member signed waited at every other
+  node for good. (With the list of their devices they still can, see `on_a_list` above.)
+- **A person's own binding that names a private room changes nothing there** (CC 3.1.3.2). Since
+  63.10.1 `ask::seats::node_member` could answer `Waiting` for it.
+- **A report by somebody whose seat has ended** (CC 3.3.4, CC 4.5.13; CIRISPersist#1404) opens no
+  window where neither the row that ended the seat nor the report names the other. Votes that
+  members gave on it are counted as before, and nothing is removed on it. What had gone before
+  their leaving counted here stays gone.
+- **A vote on a report counts on when its voter leaves the room** (CC 4.5.13). Where they
+  resigned it was dropped, since 63.1.0, and an item that they had voted to keep went when
+  the window closed. The same for a report of theirs that the resignation names. Whoever had
+  left before a report was made has no vote on it: a new report names the resignations that are
+  held (CC 3.3.4), and `new_report_names` gives them with the rest.
+- **A device let in by a yes in a row of its own reads the rooms it is in**
+  (CIRISPersist#1395). It was told to need a new key with every write.
+- **A halt of the accord stands though this node's note of it is lost or cannot be read**
+  (CC 4.2.1.1), also where the holder who signed it has no seat any more. That was so for a halt
+  that a host handed in; one that came from another node was forgotten in that case. The same for
+  a confirmation or a resumption that was counted.
+- A Postgres test of the quarantine runs twice on one database (CIRISPersist#1405).
+
 ## [63.10.1] - 2026-12-31
 
 **Summary.** A node stands in an open room again through the member that bound it there.

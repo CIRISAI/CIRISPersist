@@ -14,8 +14,8 @@
 //! and [`room_key_removal_next`] gives its steps.
 
 use super::{
-    fam, identity_types, present_for, rows, text_member, AskError, Key, PRow, RowId, Seed,
-    LIST_WINDOWS, P_KEY_RECORD, P_OBJECTION, P_OCCURRENCE, P_OCCURRENCE_REVOCATION, P_WINDOW,
+    fam, identity_types, is_founding, present_for, rows, text_member, AskError, Key, PRow, RowId,
+    Seed, LIST_WINDOWS, P_KEY_RECORD, P_OBJECTION, P_OCCURRENCE, P_OCCURRENCE_REVOCATION, P_WINDOW,
 };
 use crate::ask::moderation::{window_held_citing, window_landing, Landing, WindowAt};
 use crate::ask::produce::{
@@ -667,7 +667,8 @@ where
                 "next_list_change: the signing device is not on the person's list",
             ));
         }
-        Ok(list_of(c, person).map(|list| {
+        let list = list_of(c, person).or_else(|| begun_by(c, person));
+        Ok(list.map(|list| {
             let (heads, mut cites) = seat::next_change_names(c, law, spec, &list, off, Some(by));
             cites.extend(proof_of_voice(p.rows(), person, by, |id| {
                 c.concluded_id(id)
@@ -675,7 +676,7 @@ where
             (heads, cites)
         }))
     })?;
-    // No second device yet: the list begins at the person's own key record.
+    // The person's own key record says nothing here yet: the door knows it alone.
     let (heads, cites) = match read {
         Some((heads, cites)) => (heads.into_iter().collect::<Vec<RowId>>(), cites),
         None => (
@@ -716,6 +717,16 @@ fn list_of(c: &Concluded<'_, PRow>, person: &Key) -> Option<Obj<RowId, Key>> {
         .filter(|r| fam(r, P_OCCURRENCE) || fam(r, P_OCCURRENCE_REVOCATION))
         .filter_map(|r| r.seat.obj.clone())
         .find(begun_by_them)
+}
+
+/// The list `person` began, by one of its first records: the crate reads all of them as one
+/// list, whichever names it.
+fn begun_by(c: &Concluded<'_, PRow>, person: &Key) -> Option<Obj<RowId, Key>> {
+    c.cs()
+        .iter()
+        .map(|&i| c.g.row(i))
+        .find(|r| fam(r, P_KEY_RECORD) && is_founding(r) && r.signer == *person)
+        .and_then(|r| r.seat.obj.clone())
 }
 
 async fn list_facts<D>(

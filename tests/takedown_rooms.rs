@@ -1094,7 +1094,8 @@ async fn a_lifted_takedown_of_a_reported_item(dsn: &str) {
     // A report made after the lift names what lifted it, and is a new matter: nobody defends
     // the item, and it goes.
     let names = new_report_names(dir.as_ref(), &gid, &id(&f.st)).await;
-    let names: Vec<[u8; 32]> = names.expect("names").iter().map(|r| r.0).collect();
+    let names = names.expect("names").cites;
+    let names: Vec<[u8; 32]> = names.iter().map(|r| r.0).collect();
     assert_eq!(names.len(), 3, "the three objections");
     let flag = Flag {
         after: &names,

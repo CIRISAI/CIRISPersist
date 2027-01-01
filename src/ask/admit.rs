@@ -831,6 +831,19 @@ where
         }
     };
 
+    // v63.11.0 (CC 4.5.4) — a key that the room had seated as a machine's by then speaks there for
+    // itself. That is read from the past that the statement names, so nothing held later changes
+    // it: refused, and not held as a key that nobody has said yet whose it is. Where not all of that
+    // past is held, it is read as its signer says for now, and asked again ([`voice_proof`]).
+    let mut for_now = false;
+    match for_itself_there(dir, statement).await? {
+        ThereFor::Nobody(VoiceReading::Invalid(why)) => {
+            return Err(refuse(token::STATEMENT_INVALID, why))
+        }
+        ThereFor::Nobody(_) => undetermined = true,
+        ThereFor::ItsIssuer { settled } => for_now = !settled,
+    }
+
     // CC 3.3.6.2: only a node carries a transport binding. A node's identity
     // type is read from its held record; with none held (or records that
     // disagree) the row is held, never refused and never admitted unchecked.
@@ -931,6 +944,7 @@ where
         && !predecessor_waits
         && not_of_iss.is_none()
         && !truncated
+        && !for_now
     {
         if let Ok(Some(kept)) = crate::ask::rows::Scan::kept(dir).await {
             kept.proof_note(statement_id, true);
@@ -985,6 +999,34 @@ where
     D: FederationDirectory + ?Sized,
 {
     Ok(voice_reading(dir, statement).await? == VoiceReading::Proven)
+}
+
+/// v63.11.0 — what the proof of a held statement is worth ([`voice_proof`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Proof {
+    /// It is a voice of its `iss`, and nothing held later takes that away.
+    Holds,
+    /// It is one by what is held. Not all that it names is, and a row that comes can say that its
+    /// key speaks for itself in that room ([`for_itself_there`]). Asked again with the next state
+    /// of the store.
+    HoldsForNow,
+    /// It is none yet.
+    No,
+}
+
+/// [`voice_is_proven`], and whether the answer can be kept.
+///
+/// # Errors
+/// Directory read failures.
+pub(crate) async fn voice_proof<D>(dir: &D, statement: &[u8]) -> Result<Proof, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(match read_voice(dir, statement).await? {
+        (VoiceReading::Proven, true) => Proof::Holds,
+        (VoiceReading::Proven, false) => Proof::HoldsForNow,
+        _ => Proof::No,
+    })
 }
 
 /// v62.8.0 — the keys a PROVEN landing makes provable: the statements
@@ -1056,9 +1098,17 @@ pub async fn voice_reading<D>(dir: &D, statement: &[u8]) -> Result<VoiceReading,
 where
     D: FederationDirectory + ?Sized,
 {
+    Ok(read_voice(dir, statement).await?.0)
+}
+
+/// [`voice_reading`], and whether nothing held later can change a [`VoiceReading::Proven`].
+async fn read_voice<D>(dir: &D, statement: &[u8]) -> Result<(VoiceReading, bool), Error>
+where
+    D: FederationDirectory + ?Sized,
+{
     let gathered = gather_keys(dir, statement, None).await?;
     if gathered.truncated {
-        return Ok(VoiceReading::KeyWalkTruncated);
+        return Ok((VoiceReading::KeyWalkTruncated, true));
     }
     let mut every: BTreeSet<RowId> = gathered.occurrences.iter().map(|(r, _)| *r).collect();
     // v63.8.0 (CC 3.3.6) — an agent adds no key to itself: an occurrence it
@@ -1069,7 +1119,12 @@ where
     let keys = gathered.directory(&every);
     let plain = verify_row_statement(statement, &keys);
     if matches!(plain, Verdict::Valid(_)) {
-        return voice_in_family(dir, statement, &keys).await;
+        return Ok(match for_itself_there(dir, statement).await? {
+            ThereFor::Nobody(told) => (told, true),
+            ThereFor::ItsIssuer { settled } => {
+                (voice_in_family(dir, statement, &keys).await?, settled)
+            }
+        });
     }
     // v63.8.0 — what the proof that the key is an agent's further key waits on.
     let mut adding_waits = Vec::new();
@@ -1081,7 +1136,7 @@ where
                 iss,
             };
             if matches!(verify_row_statement(statement, &keys), Verdict::Valid(_)) {
-                return voice_in_family(dir, statement, &keys).await;
+                return Ok((voice_in_family(dir, statement, &keys).await?, true));
             }
         }
         FurtherKey::Waits(on) => adding_waits = on,
@@ -1098,11 +1153,11 @@ where
     if matches!(plain, Verdict::Waiting { .. }) {
         if let Some(own) = OwnRecord::of(statement, &keys) {
             if matches!(verify_row_statement(statement, &own), Verdict::Valid(_)) {
-                return Ok(VoiceReading::Proven);
+                return Ok((VoiceReading::Proven, true));
             }
         }
     }
-    Ok(match plain {
+    let told = match plain {
         Verdict::Valid(_) => VoiceReading::Proven,
         Verdict::Waiting { missing } => VoiceReading::Waiting(
             missing
@@ -1119,7 +1174,8 @@ where
             VoiceReading::Waiting(adding_waits)
         }
         Verdict::Invalid(i) => VoiceReading::Invalid(invalid_label(&i)),
-    })
+    };
+    Ok((told, true))
 }
 
 /// v63.10.0 — whether the key that `statement` names did sign it, and all that is missing is a
@@ -1139,6 +1195,63 @@ where
     Ok(
         matches!(read, Verdict::Waiting { missing } if !missing.is_empty() && missing.iter().all(lapsed)),
     )
+}
+
+/// The label of a statement that a machine's key signed under a person's name in a room that had
+/// seated it as a machine's ([`for_itself_there`]).
+const SEATED_AS_A_MACHINE: &str = "kid_not_of_iss:seated_as_a_machine";
+
+/// For whom a statement is that its key signed in a room under another name ([`for_itself_there`]).
+enum ThereFor {
+    /// Whom it says, as far as this goes: it is read on. `settled`: nothing held later changes that.
+    ItsIssuer { settled: bool },
+    /// Not for whom it says, or that cannot be told yet.
+    Nobody(VoiceReading),
+}
+
+/// v63.11.0 (CC 4.5.4) — what becomes of a statement placed in a room that its key signed as
+/// somebody else, where that room had seated the key as a machine's by then
+/// ([`super::seats::is_seated_as_a_machine`]): it is not theirs. A row of the seat law's own
+/// families is read on: the Kernel reads whose voice that is itself.
+async fn for_itself_there<D>(dir: &D, statement: &[u8]) -> Result<ThereFor, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use super::seats::MachinePlace;
+    let read_on = ThereFor::ItsIssuer { settled: true };
+    let Some((kid, _, _)) = signed_as_another(statement) else {
+        return Ok(read_on);
+    };
+    let Ok(row) = super::rows::decode_statement(statement) else {
+        return Ok(read_on);
+    };
+    let placed = ["community_id", "family_id", "group"]
+        .into_iter()
+        .find_map(|m| row.payload.get_text(m).and_then(Value::as_text));
+    let Some(group) = placed.filter(|_| !super::seats::is_seat_family(&row.family)) else {
+        return Ok(read_on);
+    };
+    let past =
+        |n: &&Name| crate::federation::edition2::index_reads::is_past_name(&row.family, &n.role);
+    let names: Vec<RowId> = row.names.iter().filter(past).map(|n| n.row).collect();
+    let key = identity_ref(&kid);
+    let place = super::seats::is_seated_as_a_machine(dir, group, &names, &key).await;
+    let place = place.map_err(|e| {
+        let what = "whether a room had seated the key as a machine's";
+        super::wait_error::federation_error(e, "ask:seats", what)
+    })?;
+    Ok(match place {
+        MachinePlace::Seated => {
+            ThereFor::Nobody(VoiceReading::Invalid(SEATED_AS_A_MACHINE.to_owned()))
+        }
+        MachinePlace::No => read_on,
+        MachinePlace::NotByWhatIsHeld => ThereFor::ItsIssuer { settled: false },
+        MachinePlace::TooMany => ThereFor::Nobody(VoiceReading::KeyWalkTruncated),
+        MachinePlace::Waits(on) => {
+            let on = on.iter().map(|r| format!("row:{}", r.hex())).collect();
+            ThereFor::Nobody(VoiceReading::Waiting(on))
+        }
+    })
 }
 
 /// A statement Verify reads Valid over `keys`, read under its family's checks.
@@ -1379,6 +1492,21 @@ where
     })
 }
 
+/// v63.11.0 — every identity type that a record of the identity's own key states, whatever its
+/// other records say ([`identity_types_of`] answers only where they agree). For what one of them
+/// settles for good: a key signs a further record of itself whenever it likes, and that takes back
+/// nothing that was read from an earlier one (CIRISConstitution#335). Empty where none is held.
+///
+/// # Errors
+/// Directory read failures.
+pub async fn all_identity_types_of<D>(dir: &D, identity: &str) -> Result<BTreeSet<String>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let records = own_record_types(dir, identity).await?;
+    Ok(records.into_iter().flatten().collect())
+}
+
 /// The identity types a KEY states: its OWN self-signed record first
 /// ([`identity_types_of`]); where it holds none, the type of the person the
 /// key speaks for (`seats::person_of_key`, the device a person issued a
@@ -1472,16 +1600,33 @@ async fn types_state<D>(dir: &D, identity: &str) -> Result<TypesState, Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    use ciris_verify_core::edition2::keys::check_key_record;
-    let Some(genesis) = identity_ref_thumbprint(identity) else {
+    let mut records = own_record_types(dir, identity).await?;
+    let Some(one) = records.pop() else {
         return Ok(TypesState::Absent);
     };
-    let mut found: Option<Vec<String>> = None;
+    Ok(if records.iter().all(|t| *t == one) {
+        TypesState::Agreed(one)
+    } else {
+        TypesState::Disagree
+    })
+}
+
+/// What each record of the identity's own key that reads Valid by its own signature states
+/// ([`identity_types_of`]).
+async fn own_record_types<D>(dir: &D, identity: &str) -> Result<Vec<Vec<String>>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use ciris_verify_core::edition2::keys::check_key_record;
+    let mut found = Vec::new();
+    let Some(genesis) = identity_ref_thumbprint(identity) else {
+        return Ok(found);
+    };
     let records = dir
         .edition2_statements_about(KEY_RECORD_FAMILY, identity)
         .await?;
     if records.is_empty() {
-        return Ok(TypesState::Absent);
+        return Ok(found);
     }
     // 63.1.0: a node's record that states no `cohort_scope` is placed by a
     // genesis bundle (CC 2.6.1.11); alone it waits on that placement, so the
@@ -1499,16 +1644,11 @@ where
         let mut alone = KeyRecordDirectory::new();
         alone.hold_genesis_placed_rows(placed.iter().copied());
         alone.insert(st.clone());
-        if !matches!(verify_row_statement(&st, &alone), Verdict::Valid(_)) {
-            continue;
-        }
-        match &found {
-            None => found = Some(rec.identity_type),
-            Some(t) if *t == rec.identity_type => {}
-            Some(_) => return Ok(TypesState::Disagree),
+        if matches!(verify_row_statement(&st, &alone), Verdict::Valid(_)) {
+            found.push(rec.identity_type);
         }
     }
-    Ok(found.map_or(TypesState::Absent, TypesState::Agreed))
+    Ok(found)
 }
 
 /// The transport members of an `identity:occurrence` (CC 3.3.6.2).

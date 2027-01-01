@@ -243,6 +243,7 @@ async fn world(dsn: &str, list: List, goes: Goes, tablet_too: bool) -> World {
         &ask.0,
         None,
         &voice(list, &head_b),
+        &[],
         1_300,
     );
     let yes = put(&store, &b, &yes.expect("acceptance")).await;
@@ -1905,6 +1906,31 @@ async fn a_grant_before_the_key_it_names(dsn: &str, list: List) {
     assert!(!next().await, "and then the key is on the list");
 }
 
+/// A device joins the list, and the yes of another device comes in a row of its own. A grant that
+/// goes to it as the room says is good: it names that yes as well, without which the device would
+/// be on no list in the grant's own past (CIRISPersist#1395).
+async fn let_in_by_a_yes_of_its_own(dsn: &str, list: List) {
+    let w = world(dsn, list, Goes::ThePhone, false).await;
+    let ask = w.ask_for(&w.a, &w.tablet, 2_500).await;
+    let tablet = &w.tablet.pen.iss;
+    assert!(!w.keys().await.contains(tablet), "one of two said so");
+    w.answer(&w.phone, YES, &row(&ask), 2_700).await;
+    assert!(w.keys().await.contains(tablet), "and now both");
+    w.grant_epoch_1().await;
+    let given = w.grant_epoch_2_as_told(5_000).await;
+    let all = [&w.a, &w.phone, &w.tablet, &w.b].map(|p| p.pen.iss.clone());
+    assert_eq!(given, BTreeSet::from(all), "{list:?}");
+    // and the first one reached it too: nobody is asked to make a new key
+    let dir = w.store.federation_directory();
+    let open = mint_is_open(dir.as_ref(), &w.group, &w.b.pen.iss, 2).await;
+    assert!(open.expect("read"), "{list:?}");
+    let (held, me) = ([(w.b.pen.iss.clone(), 1)], &w.b.pen.iss);
+    let signer = GrantSigner { voice: me, key: me };
+    let first = grantable_all(dir.as_ref(), &w.group, &held, signer).await;
+    let first = first.expect("read");
+    assert!(first.mints.is_empty() && !first.mint_next, "{first:?}");
+}
+
 /// The statements a store holds, in the order it took them in.
 async fn held(store: &Engine) -> Vec<Vec<u8>> {
     let dir = store.federation_directory();
@@ -1936,6 +1962,12 @@ macro_rules! both {
 }
 
 both! {
+    let_in_by_a_yes_of_its_own(List::Devices):
+        a_device_let_in_by_a_yes_of_its_own_reads_sqlite,
+        a_device_let_in_by_a_yes_of_its_own_reads_postgres;
+    let_in_by_a_yes_of_its_own(List::RoomKeys):
+        a_room_key_let_in_by_a_yes_of_its_own_reads_sqlite,
+        a_room_key_let_in_by_a_yes_of_its_own_reads_postgres;
     alone_after_a_day(List::Devices):
         a_device_comes_off_after_a_day_sqlite, a_device_comes_off_after_a_day_postgres;
     alone_after_a_day(List::RoomKeys):

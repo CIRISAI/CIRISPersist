@@ -2849,7 +2849,18 @@ impl Engine {
             })
             .collect();
         let nonce = crate::federation::edition2::group_id::fresh_nonce()?;
-        let seat_cites = self.seating_cites(&pen).await?;
+        let mut seat_cites = self.seating_cites(&pen).await?;
+        // v63.11.0 (CIRISConstitution#335) — a listed key is a machine's in this room where the
+        // founding names its own word for it.
+        let dir = self.federation_directory();
+        for f in &founders {
+            let word = crate::ask::seats::a_machines_first_records(dir.as_ref(), &f.key).await;
+            seat_cites.extend(word.map_err(|e| {
+                crate::ask::wait_error::federation_error(e, "ask:seats", "a founder's own records")
+            })?);
+        }
+        seat_cites.sort_unstable();
+        seat_cites.dedup();
         let room = found_room(
             &pen,
             &Founding {

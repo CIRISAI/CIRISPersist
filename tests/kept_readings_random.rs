@@ -465,6 +465,7 @@ impl World {
                     &id(&prop).0,
                     None,
                     &RoomVoice::Public,
+                    &[],
                     at + 1,
                 );
                 let Some(d) = self.drafted(d) else { return };
@@ -529,8 +530,8 @@ impl World {
                     &group,
                     &ResignRefs::PublicRoom {
                         head: &head.0,
-                        voice: &self.records[by].0,
-                        voice_cites: &[],
+                        voice: None,
+                        cites: &[],
                         trusted_through: &[],
                     },
                     None,
