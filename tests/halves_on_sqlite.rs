@@ -9,7 +9,7 @@ mod erase_scene;
 #[path = "common/file_scene.rs"]
 mod file_scene;
 
-use ciris_persist::engine::piece_doors::Begun;
+use ciris_persist::engine::piece_doors::{Begun, NotKept, Received};
 use ciris_persist::federation::edition2::emit::{draft_row, family_of_dimension, sorted_map};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::erasable;
@@ -248,7 +248,8 @@ async fn a_takedown_while_the_bytes_come() {
     let trigger = "CREATE TRIGGER cut BEFORE UPDATE ON purge_executions BEGIN SELECT RAISE(ABORT, 'cut here'); END";
     sql(&store.path).execute_batch(trigger).expect("a trigger");
     assert!(e.takedown_tombstone(&f.act).await.is_err());
-    assert!(r.finish().await.is_err());
+    let end = r.finish().await.expect("it says why");
+    assert_eq!(end, Received::NotKept(NotKept::TakenDown));
     drop(e);
     store.mend();
     let e = store.open(0xF3).await;
