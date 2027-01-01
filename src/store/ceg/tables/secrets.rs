@@ -39,7 +39,7 @@ use crate::secrets::types::{
     SecretRecallResult, SecretReference, SecretsListFilter, SecretsServiceStats,
 };
 use crate::secrets::{hardware, SecretsError, SecretsService};
-use crate::store::ceg::blobs::facts::{get, number, or_passed_over, under, Batch};
+use crate::store::ceg::blobs::facts::{get, is_there, number, or_passed_over, under, Batch};
 use crate::store::ceg::lost::Absence;
 use crate::store::ceg::{disk_takes_none, spaces, CegBackend, CegStore, Failed};
 use crate::ClaimResult;
@@ -447,16 +447,31 @@ pub(in crate::store::ceg) fn seed_is_in_use(store: &CegStore, absence: &Absence)
     Ok(false)
 }
 
+/// [`active`] for whoever decides by it. The records of the keys are read one by one, so a change of the key that comes between can show
+/// none as the active one, or two. Anything but one is asked again under the writers' lock.
+async fn active_now(
+    ceg: &CegBackend,
+    function: &'static str,
+) -> Result<Option<ActiveRow>, SecretsError> {
+    let absence = ceg.absence();
+    let look = move |store: &CegStore| active(store, &absence);
+    if let Ok(Some(key)) = ceg.store(function, look.clone()).await {
+        return Ok(Some(key));
+    }
+    ceg.statements(function, move |s| {
+        let (store, _alone) = (s.store, s.lock());
+        look(store)
+    })
+    .await
+}
+
 /// What needs the active master key, on a thread where it may take its time.
 async fn with_active<T: Send + 'static>(
     ceg: &CegBackend,
     function: &'static str,
     work: impl FnOnce(&str, &[u8]) -> Result<T, SecretsError> + Send + 'static,
 ) -> Result<T, SecretsError> {
-    let absence = ceg.absence();
-    let row = ceg
-        .store(function, move |store| active(store, &absence))
-        .await?;
+    let row = active_now(ceg, function).await?;
     crate::host::rt::dispatch_blocking(move || {
         let master = opened_active(row)?;
         let (key_ref, bytes) = (master.key_ref, Zeroizing::new(master.bytes));
@@ -508,24 +523,36 @@ fn id_is_taken() -> SecretsError {
 }
 
 impl New {
-    /// Under the lock: keep it, or find the one that is there.
+    /// Under the lock: keep it, or find the one that is there. Where the one with this text cannot be read that is an error, and
+    /// the text is not kept twice. Only who brings the same text under the same id writes it anew.
     fn kept(&self, store: &CegStore, mut row: Row) -> Done<Came> {
         let mut batch = Batch::default();
-        let there = match row.bytes_opt("content_hmac")? {
-            Some(hmac) => SECRETS.first_in(store, &of(KNOWN_AGAIN, hmac))?,
-            None => None,
-        };
+        let key = SECRETS.key_of(&row)?;
+        let (mut there, mut is_this) = (None, false);
+        if let Some(hmac) = row.bytes_opt("content_hmac")? {
+            for place in under(store, SECRETS.lists, &of(KNOWN_AGAIN, hmac))? {
+                let at = &place[place.len() - 32..];
+                match SECRETS.get(store, at) {
+                    Err(ceg_store::Error::Damaged { .. } | ceg_store::Error::Invalid(_))
+                        if *at == key[..] =>
+                    {
+                        is_this = true;
+                    }
+                    known => there = there.or(known?),
+                }
+            }
+        }
         let came = match there {
             Some(there) => Came::WasThere(there),
-            None => match SECRETS.get(store, &SECRETS.key_of(&row)?) {
+            None => match SECRETS.get(store, &key) {
                 Ok(Some(_)) => Came::IdIsTaken,
-                // a damaged one can be written anew
-                Ok(None) | Err(ceg_store::Error::Damaged { .. } | ceg_store::Error::Invalid(_)) => {
+                Err(e) if !is_this => return Err(e.into()),
+                // none, or the one that cannot be read and had this text
+                Ok(None) | Err(_) => {
                     row.set("created_at", filled_in(now()));
                     SECRETS.put(store, &mut batch, &row)?;
                     Came::Stored(row)
                 }
-                Err(e) => return Err(e.into()),
             },
         };
         let [stored, was_there, is_taken] = &self.purposes;
@@ -611,8 +638,9 @@ type Anew = HashMap<Vec<u8>, (Vec<u8>, Option<Sealed>)>;
 /// The secrets that are not among `anew`, or were sealed by somebody else since, the oldest first.
 fn not_yet_anew(store: &CegStore, absence: &Absence, anew: &Anew) -> Done<Vec<Found>> {
     let mut found = vec![];
-    for row in secrets(store)? {
-        let (key, nonce) = (SECRETS.key_of(&row)?, nonce_of(&row));
+    for (key, row) in secrets(store)? {
+        let Some(row) = row else { continue };
+        let nonce = nonce_of(&row);
         if anew.get(&key).is_some_and(|(was, _)| *was == nonce) {
             continue;
         }
@@ -629,11 +657,20 @@ fn nonce_of(row: &Row) -> Vec<u8> {
     nonce.unwrap_or_default().to_vec()
 }
 
-/// All of them, the oldest first. A damaged one is passed over: its text is lost under whatever key, and the store tells of it.
-fn secrets(store: &CegStore) -> Kept<Vec<Row>> {
+/// All of them, the oldest first, each with its key. `None`: its record cannot be read.
+fn secrets(store: &CegStore) -> Kept<Vec<(Vec<u8>, Option<Row>)>> {
     let mut all = vec![];
-    SECRETS.each_in(store, &[ALL_SECRETS], &[ALL_SECRETS], &mut |row| {
-        all.push(row);
+    walk(store, SECRETS.lists, &[ALL_SECRETS], &[], &mut |place| {
+        let key = place[place.len() - 32..].to_vec();
+        match SECRETS.get(store, &key) {
+            Ok(Some(row)) if SECRETS.key_of(&row)? == key => all.push((key, Some(row))),
+            // it was forgotten since its place was read
+            Ok(None) => {}
+            Ok(Some(_)) | Err(ceg_store::Error::Damaged { .. } | ceg_store::Error::Invalid(_)) => {
+                all.push((key, None));
+            }
+            Err(e) => return Err(e),
+        }
         Ok(true)
     })?;
     all.reverse();
@@ -673,7 +710,8 @@ fn seal_anew(found: Vec<Found>, to: &[u8], anew: &mut Anew) -> Result<(), Secret
 const ROUNDS: usize = 3;
 
 /// **Every secret under the master key `to`, and that one the active one**, in one commit. Where some do not open, the others
-/// go and the active key stays, as on SQLite. `new`: the key's record, if it is not in the store yet.
+/// go and the active key stays, as on SQLite. **So it is where the record of one cannot be read**, for it may be read again one day,
+/// and then the old key opens it: until it is forgotten no key is put away that it can be under. `new`: the key's record, if it is not in the store yet.
 async fn all_under(
     ceg: &CegBackend,
     function: &'static str,
@@ -756,8 +794,19 @@ fn change_key(
         .into());
     }
     let (mut done, mut failures) = (0, vec![]);
-    for mut row in secrets(store)? {
-        match anew.remove(&SECRETS.key_of(&row)?) {
+    for (key, row) in secrets(store)? {
+        let Some(mut row) = row else {
+            // its place in the list of its key is there. Its uuid is not known, so it is named as the store's news name it
+            if !is_there(
+                store,
+                SECRETS.lists,
+                &[&of(UNDER_KEY, to.as_bytes())[..], &key].concat(),
+            )? {
+                failures.push(hex::encode(&key));
+            }
+            continue;
+        };
+        match anew.remove(&key) {
             Some((_, Some(sealed))) => {
                 set_sealed(&mut row, sealed, to);
                 SECRETS.put(store, &mut batch, &row)?;
@@ -797,6 +846,20 @@ fn change_key(
     Ok((done, failures))
 }
 
+/// The newest secret of a list. If that one is damaged it is an error, and not the one before it.
+fn newest_in(store: &CegStore, list: &[u8]) -> Kept<Option<Row>> {
+    loop {
+        let first = store.facts(SECRETS.lists, list, 1)?.pop();
+        let Some(place) = first.filter(|place| place.starts_with(list)) else {
+            return Ok(None);
+        };
+        // none: it was forgotten since its place was read, and then the one before it is the newest
+        if let Some(row) = SECRETS.get(store, &place[place.len() - 32..])? {
+            return Ok(Some(row));
+        }
+    }
+}
+
 impl SecretsService for CegBackend {
     async fn store_secret(
         &self,
@@ -827,13 +890,7 @@ impl SecretsService for CegBackend {
         let (list, absence) = (of(OF_NAME, key.as_bytes()), self.absence());
         let found = self
             .store("retrieve_secret", move |store| {
-                // the newest of this name. If that one is damaged it is an error, and not the one before it
-                let first = store.facts(SECRETS.lists, &list, 1)?.pop();
-                let first = first.filter(|place| place.starts_with(&list));
-                let row = match first {
-                    Some(place) => SECRETS.get(store, &place[place.len() - 32..])?,
-                    None => None,
-                };
+                let row = newest_in(store, &list)?;
                 // also where one is found: a newer one of this name may be lost
                 absence.may_lack("retrieve_secret");
                 let Some(row) = row else {
@@ -1061,6 +1118,12 @@ impl SecretsService for CegBackend {
     ) -> Result<FilterUpdateResult, SecretsError> {
         let value = serde_json::to_string(&updates.new_config)
             .map_err(|e| SecretsError::Internal(format!("config_value serialize: {e}")))?;
+        // what goes in has to come out again
+        if serde_json::from_str::<serde_json::Value>(&value).is_err() {
+            return Err(SecretsError::InvalidArgument(
+                "new_config is nested so deep that it could not be read again".into(),
+            ));
+        }
         let mut row = Row::default();
         row.set("config_id", updates.config_id)
             .set("config_value", value)
@@ -1069,8 +1132,8 @@ impl SecretsService for CegBackend {
         self.statements("update_filter_config", move |s| {
             let (store, _alone) = (s.store, s.lock());
             let before = match FILTER.get(store, &FILTER.key_of(&row)?) {
-                Ok(Some(before)) => version_of(&before)?,
-                // a damaged one is written anew
+                // one that cannot be read is written anew
+                Ok(Some(before)) => version_of(&before).unwrap_or(0),
                 Ok(None) | Err(ceg_store::Error::Damaged { .. } | ceg_store::Error::Invalid(_)) => {
                     0
                 }
@@ -1092,7 +1155,7 @@ impl SecretsService for CegBackend {
     async fn get_service_stats(&self) -> Result<SecretsServiceStats, SecretsError> {
         const NAME: &str = "get_service_stats";
         let absence = self.absence();
-        let (mut stats, key) = self
+        let mut stats = self
             .store(NAME, move |store| {
                 absence.may_lack("get_service_stats");
                 let mut filters = vec![];
@@ -1112,7 +1175,7 @@ impl SecretsService for CegBackend {
                     Ok(true)
                 })?;
                 let is_empty = |row: &&Row| text_of(row, "config_value") == "{}";
-                let stats = SecretsServiceStats {
+                Ok::<_, Failed<SecretsError>>(SecretsServiceStats {
                     total_secrets: SECRETS.count(store)?,
                     active_filters: filters.iter().filter(|f| !is_empty(f)).count() as u64,
                     filter_matches_today: matches,
@@ -1122,11 +1185,10 @@ impl SecretsService for CegBackend {
                     master_key: MasterKeyState::Unknown,
                     last_rotation: latest(&put_away, "activated_at")?,
                     rotation_count: put_away.len() as u64,
-                };
-                let key = active(store, &absence).map_err(|e| e.said(NAME));
-                Ok::<_, Failed<SecretsError>>((stats, key))
+                })
             })
             .await?;
+        let key = active_now(self, NAME).await;
         (stats.master_key, stats.hardware_key_active) =
             crate::host::rt::dispatch_blocking(move || state_of_active(key)).await;
         stats.encryption_enabled = stats.master_key == MasterKeyState::Usable;
@@ -1221,15 +1283,14 @@ impl SecretsService for CegBackend {
     ) -> Result<MasterKeyRef, SecretsError> {
         const NAME: &str = "migrate_to_hardware_key";
         let absence = self.absence();
-        let in_use = self
-            .store(NAME, move |store| {
-                Ok::<_, Failed<SecretsError>>(seed_is_in_use(store, &absence)?)
+        let (master, descriptor) = self
+            .statements(NAME, move |s| {
+                // under the lock, as the first content master asks it: nothing comes under the seal between the question and the answer
+                let (store, _alone) = (s.store, s.lock());
+                let in_use = seed_is_in_use(store, &absence)?;
+                Ok::<_, Failed<SecretsError>>(hardware::derive_hardware_master_key(!in_use)?)
             })
             .await?;
-        let (master, descriptor) = crate::host::rt::dispatch_blocking(move || {
-            hardware::derive_hardware_master_key(!in_use)
-        })
-        .await?;
         let key_id = Uuid::new_v4().to_string();
         software_keys_put(key_id.clone(), master)?;
         let mut row = Row::default();

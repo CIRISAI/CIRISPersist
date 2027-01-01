@@ -91,8 +91,8 @@ fn seed_is_in_use(store: &CegStore, absence: &Absence) -> Result<bool, StoreErro
 /// beside it**: the master is a drawn one then.
 ///
 /// Ask it under the writers' lock, and write the master before the lock goes: so nothing comes under the seal between the question
-/// and the answer. It is the one place where the lock is held while the hardware is asked, once in a store's life and once for each
-/// order of new keys.
+/// and the answer. The lock is held while the hardware is asked only here, once in a store's life and once for each order of new keys, and
+/// where the secrets go under a sealed key.
 fn fresh_master(
     store: &CegStore,
     absence: &Absence,

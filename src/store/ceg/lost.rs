@@ -81,6 +81,8 @@ const MENDED_BY: &[(&str, &str)] = &[
         "GRAPH_NODES",
         "GraphService::delete_node, then Engine::agent_graph_sync(true); its edges are not shown again",
     ),
+    ("SECRETS", "SecretsService::forget_secret with its uuid, and the secret stored again. Until then no master key is put away"),
+    ("SECRETS_FILTER", "SecretsService::update_filter_config, the settings written again"),
     ("RECEIPTS", "the statement offered again with its receipts"),
     ("statement", "the statement offered again"),
 ];

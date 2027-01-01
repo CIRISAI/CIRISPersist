@@ -8,6 +8,7 @@ use rusqlite::types::ValueRef;
 
 use super::super::{Cell, ALL};
 use super::*;
+use crate::secrets::hardware::test_doubles::{set_platform, FakeHardwareStorage};
 use crate::secrets::hardware::SECRETS_SEED_KEY_ID as SEED;
 use crate::secrets::key_cache::software_keys_remove;
 use crate::secrets::restart_tests::{Platform, ONE};
@@ -514,8 +515,9 @@ async fn a_damaged_record_is_never_taken_for_none() {
     assert!(ceg.forget_secret(&newest, me()).await.expect("forgotten"));
     let read = ceg.retrieve_secret("a name", me()).await.expect("read");
     assert_eq!(read.as_deref(), Some("one"));
-    // the one that the agent has can be given again
+    // one that the agent has can be given again when what is left of it is forgotten
     damage(&ceg, &SECRETS, SECRETS.at(&[ID])).await;
+    assert!(ceg.forget_secret(ID, me()).await.expect("forgotten"));
     let again = ceg.store_detected_secret(detected(ID, "four"), me()).await;
     assert!(matches!(again, Ok(ClaimResult::Stored(_))), "{again:?}");
 
@@ -802,4 +804,346 @@ async fn an_order_of_content_keys_makes_no_second_seed() {
     platform.0.store(SEED, &seed).expect("the seed is back");
     let read = ceg.retrieve_secret("a", me()).await.expect("read");
     assert_eq!(read.as_deref(), Some("one"));
+}
+
+/// Which keys are active, by their records.
+async fn active_keys(ceg: &CegBackend) -> Vec<String> {
+    let keys = held(ceg, &KEYS).await;
+    let active = keys.iter().filter(|key| is_active(key));
+    active
+        .map(|key| text_of(key, "key_ref").to_owned())
+        .collect()
+}
+
+/// The ids of the secrets with this description, the newest first.
+async fn of_name(s: &impl SecretsService, name: &str) -> Vec<String> {
+    let all = s.list_stored_secrets(99, Default::default()).await;
+    let all = all.expect("a list").into_iter();
+    all.filter(|r| r.description == name)
+        .map(|r| r.uuid)
+        .collect()
+}
+
+/// A secret whose record cannot be read is still under the old key. So that key stays the active one, whoever asks for a change, until
+/// the secret is forgotten.
+#[tokio::test]
+async fn no_key_is_put_away_while_a_secret_under_it_cannot_be_read() {
+    let _one = ONE.lock().await;
+    let _platform = Platform::new();
+    let ceg = CegBackend::open_in_memory().await.expect("a store");
+    let old = ceg.rotate_master_key(None, me()).await.expect("a key");
+    some(&ceg).await;
+    let lost = of_name(&ceg, "a name").await.remove(0);
+    let key = SECRETS.at(&[&lost]);
+    damage(&ceg, &SECRETS, key.clone()).await;
+    let new = ceg.rotate_master_key(None, me()).await.expect("a key");
+    for _ in 0..2 {
+        let done = ceg
+            .reencrypt_all(new.clone(), me())
+            .await
+            .expect("an answer");
+        assert_eq!((done.success, done.secrets_reencrypted), (false, 3));
+        assert_eq!(done.failures, [hex::encode(&key)]);
+        assert_eq!(active_keys(&ceg).await, [key_ref_of(&old)]);
+    }
+    let sealed = ceg.migrate_to_hardware_key(me()).await;
+    assert!(matches!(sealed, Err(SecretsError::Crypto(_))));
+    assert_eq!(active_keys(&ceg).await, [key_ref_of(&old)]);
+    assert_eq!(texts(&ceg).await, set_of(&["one", "three", "four"]));
+    assert!(ceg.forget_secret(&lost, me()).await.expect("forgotten"));
+    let done = ceg.reencrypt_all(new.clone(), me()).await.expect("changed");
+    assert_eq!((done.success, done.secrets_reencrypted), (true, 3));
+    assert_eq!(active_keys(&ceg).await, [key_ref_of(&new)]);
+    // one that is under the new key already holds no other back
+    damage(&ceg, &SECRETS, SECRETS.at(&[ID])).await;
+    let done = ceg.reencrypt_all(new.clone(), me()).await.expect("changed");
+    assert_eq!((done.success, done.secrets_reencrypted), (true, 2));
+    assert_eq!(active_keys(&ceg).await, [key_ref_of(&new)]);
+}
+
+/// A text whose secret cannot be read is not kept a second time, and an id whose secret cannot be read does not go to another text.
+#[tokio::test]
+async fn a_text_that_cannot_be_read_is_not_kept_twice() {
+    let ceg = CegBackend::open_in_memory().await.expect("a store");
+    ceg.rotate_master_key(None, me()).await.expect("a key");
+    some(&ceg).await;
+    let claimed = of_name(&ceg, "claimed").await.remove(0);
+    damage(&ceg, &SECRETS, SECRETS.at(&[&claimed])).await;
+    damage(&ceg, &SECRETS, SECRETS.at(&[ID])).await;
+    let count = async || {
+        let n: Result<u64, SecretsError> = ceg
+            .store("a_count", |store| Ok(SECRETS.count(store)?))
+            .await;
+        n.expect("a count")
+    };
+    assert_eq!(count().await, 4);
+    let again = ceg.try_claim_secret("three", "d", Sensitivity::Low, vec![], me());
+    let again = again.await;
+    assert!(matches!(again, Err(SecretsError::Backend(_))), "{again:?}");
+    for (id, text) in [(claimed.as_str(), "four"), (ID, "three"), (ID, "another")] {
+        let again = ceg.store_detected_secret(detected(id, text), me()).await;
+        assert!(matches!(again, Err(SecretsError::Backend(_))), "{again:?}");
+    }
+    assert_eq!(count().await, 4);
+    // the same text under the same id is written anew, and is there once
+    let again = ceg.store_detected_secret(detected(ID, "four"), me()).await;
+    assert!(matches!(again, Ok(ClaimResult::Stored(_))), "{again:?}");
+    let again = ceg.store_detected_secret(detected(ID, "four"), me()).await;
+    assert!(matches!(again, Ok(ClaimResult::AlreadyClaimed(_))));
+    assert_eq!(count().await, 4);
+    // and so is one that was forgotten
+    assert!(ceg.forget_secret(&claimed, me()).await.expect("forgotten"));
+    assert!(!claim(&ceg, "three").await);
+    assert!(claim(&ceg, "three").await);
+}
+
+/// Settings that cannot be read are an error, and never none: a text would go on unsearched. They can be written anew, and what could
+/// not be read again is not written.
+#[tokio::test]
+async fn settings_that_cannot_be_read_are_not_none() {
+    let ceg = CegBackend::open_in_memory().await.expect("a store");
+    ceg.rotate_master_key(None, me()).await.expect("a key");
+    some(&ceg).await;
+    let set = async |new_config| {
+        let updates = FilterUpdateRequest {
+            config_id: "global".into(),
+            new_config,
+        };
+        let set = ceg.update_filter_config(updates, me()).await;
+        set.map(|set| set.new_version)
+    };
+    let mut deep = serde_json::json!(1);
+    for _ in 0..200 {
+        deep = serde_json::json!([deep]);
+    }
+    let refused = set(deep).await;
+    assert!(matches!(refused, Err(SecretsError::InvalidArgument(_))));
+    let held_now = ceg.get_filter_config().await.expect("the settings");
+    assert_eq!(held_now.config_value, serde_json::json!({"patterns": []}));
+    damage(&ceg, &FILTER, FILTER.at(&["global"])).await;
+    let read = ceg.get_filter_config().await;
+    assert!(matches!(read, Err(SecretsError::Backend(_))), "{read:?}");
+    let text = ceg.process_incoming_text("one", "m", me()).await;
+    assert!(matches!(text, Err(SecretsError::Backend(_))), "{text:?}");
+    assert_eq!(set(serde_json::json!({})).await.expect("anew"), 1);
+    assert_eq!(set(serde_json::json!({})).await.expect("set"), 2);
+    // one that reads, and lacks its version
+    let mut row = held(&ceg, &FILTER).await.remove(0);
+    row.set("version", None::<i64>);
+    put(&ceg, &FILTER, vec![row]).await;
+    assert!(ceg.get_filter_config().await.is_err());
+    assert_eq!(set(serde_json::json!({})).await.expect("anew"), 1);
+}
+
+/// What is read and then written is one step: no count, no version and no line of the log is lost where many call at one time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn calls_at_one_time_lose_nothing() {
+    const EACH: usize = 20;
+    let ceg = Arc::new(CegBackend::open_in_memory().await.expect("a store"));
+    ceg.rotate_master_key(None, me()).await.expect("a key");
+    let stored = ceg.store_secret("a".into(), "one".into(), me()).await;
+    stored.expect("stored");
+    let nobody = Uuid::new_v4().to_string();
+    let mut callers = vec![];
+    for _ in 0..4 {
+        let (ceg, nobody) = (Arc::clone(&ceg), nobody.clone());
+        callers.push(tokio::spawn(async move {
+            for _ in 0..EACH {
+                let read = ceg.retrieve_secret("a", me()).await.expect("read");
+                assert_eq!(read.as_deref(), Some("one"));
+                for _ in 0..5 {
+                    assert!(!ceg.forget_secret(&nobody, me()).await.expect("none"));
+                    let updates = FilterUpdateRequest {
+                        config_id: "global".into(),
+                        new_config: serde_json::json!({}),
+                    };
+                    ceg.update_filter_config(updates, me()).await.expect("set");
+                }
+            }
+        }));
+    }
+    for caller in callers {
+        caller.await.expect("all went through");
+    }
+    let row = held(&ceg, &SECRETS).await.remove(0);
+    assert_eq!(row.int("access_count").expect("a number"), 4 * EACH as i64);
+    let config = ceg.get_filter_config().await.expect("the settings");
+    assert_eq!(config.version as usize, 4 * EACH * 5);
+    let looks = ceg.get_access_logs(None, 9999).await.expect("the looks");
+    assert_eq!(looks.len(), 2 + 4 * EACH * 6);
+    assert_eq!(looks[0].log_id as usize, looks.len());
+}
+
+/// Looks are noted and dropped at one time, by more than one upkeep. Each look has had its own number.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn numbers_go_on_while_looks_are_dropped() {
+    use crate::maintenance::ArchiveWindow;
+    const EACH: usize = 400;
+    let ceg = Arc::new(CegBackend::open_in_memory().await.expect("a store"));
+    let nobody = Uuid::new_v4().to_string();
+    let mut callers = vec![];
+    for n in 0..4 {
+        let (ceg, nobody) = (Arc::clone(&ceg), nobody.clone());
+        callers.push(tokio::spawn(async move {
+            for _ in 0..EACH {
+                if n < 2 {
+                    assert!(!ceg.forget_secret(&nobody, me()).await.expect("none"));
+                } else {
+                    let all = ArchiveWindow::Custom { seconds: 0 };
+                    ceg.archive_expired(all).await.expect("the upkeep");
+                }
+            }
+        }));
+    }
+    for caller in callers {
+        caller.await.expect("all went through");
+    }
+    assert!(!ceg.forget_secret(&nobody, me()).await.expect("none"));
+    let looks = ceg.get_access_logs(None, 1).await.expect("the looks");
+    assert_eq!(looks[0].log_id as usize, 2 * EACH + 1);
+}
+
+/// The records of the keys are not read at one instant. Whoever asks for the active one while it changes hears one, and never none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn there_is_an_active_key_all_the_time() {
+    let ceg = Arc::new(CegBackend::open_in_memory().await.expect("a store"));
+    ceg.rotate_master_key(None, me()).await.expect("a key");
+    let is_over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut readers = vec![];
+    for _ in 0..3 {
+        let (ceg, is_over) = (Arc::clone(&ceg), Arc::clone(&is_over));
+        readers.push(tokio::spawn(async move {
+            while !is_over.load(std::sync::atomic::Ordering::SeqCst) {
+                let key = active_now(&ceg, "a_look").await.expect("one");
+                assert!(key.is_some(), "there is none");
+            }
+        }));
+    }
+    for _ in 0..150 {
+        assert!(change(&*ceg).await.0);
+    }
+    is_over.store(true, std::sync::atomic::Ordering::SeqCst);
+    for reader in readers {
+        reader.await.expect("one each time");
+    }
+}
+
+/// The newest secret of a name is forgotten while it is asked for. Then the one before it is the answer, and not none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_one_before_it_is_found_while_the_newest_goes() {
+    let ceg = Arc::new(CegBackend::open_in_memory().await.expect("a store"));
+    ceg.rotate_master_key(None, me()).await.expect("a key");
+    let stored = ceg.store_secret("a".into(), "one".into(), me()).await;
+    stored.expect("stored");
+    let mut newer = held(&ceg, &SECRETS).await.remove(0);
+    let id = Uuid::new_v4().to_string();
+    newer
+        .set("secret_uuid", id.as_str())
+        .set("created_at", filled_in(now() + chrono::Duration::days(1)));
+    let is_over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut readers = vec![];
+    for _ in 0..3 {
+        let (ceg, is_over) = (Arc::clone(&ceg), Arc::clone(&is_over));
+        readers.push(tokio::spawn(async move {
+            while !is_over.load(std::sync::atomic::Ordering::SeqCst) {
+                let found: Result<bool, SecretsError> = ceg
+                    .store("a_look", |store| {
+                        for _ in 0..100 {
+                            if newest_in(store, &of(OF_NAME, b"a"))?.is_none() {
+                                return Ok(false);
+                            }
+                        }
+                        Ok(true)
+                    })
+                    .await;
+                assert!(found.expect("a look"), "there is none");
+            }
+        }));
+    }
+    for _ in 0..1500 {
+        put(&ceg, &SECRETS, vec![newer.clone()]).await;
+        assert!(ceg.forget_secret(&id, me()).await.expect("forgotten"));
+    }
+    is_over.store(true, std::sync::atomic::Ordering::SeqCst);
+    for reader in readers {
+        reader.await.expect("one each time");
+    }
+}
+
+/// Many ask for the content master of a new store at one time, and hear the same. Many order new keys at one time, and one order is
+/// carried out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_content_master_is_made_at_one_time() {
+    use crate::federation::BlobError;
+    let _one = ONE.lock().await;
+    set_platform(Some(Arc::new(FakeHardwareStorage::not_hardware_backed())));
+    for _ in 0..20 {
+        let folder = tempfile::tempdir().expect("a folder");
+        let ceg = Arc::new(CegBackend::open(folder.path()).await.expect("a store"));
+        let asked: Vec<_> = (0..8)
+            .map(|_| {
+                let ceg = Arc::clone(&ceg);
+                tokio::spawn(async move { ceg.load_or_init_content_master().await })
+            })
+            .collect();
+        let mut masters = BTreeSet::new();
+        for asked in asked {
+            masters.insert(asked.await.expect("it ran").expect("the master"));
+        }
+        assert_eq!(masters.len(), 1);
+        let gone: Result<(), SecretsError> = ceg
+            .store("a_loss", |store| {
+                let mut batch = Batch::default();
+                for place in under(store, spaces::CONTENT_MASTER, &[])? {
+                    batch.delete(spaces::CONTENT_MASTER, place);
+                }
+                Ok(batch.write(store)?)
+            })
+            .await;
+        gone.expect("gone");
+        drop(ceg);
+        crate::store::ceg::lost::say(folder.path()).expect("written");
+        let ceg = CegBackend::open_anew(folder.path()).await.expect("a store");
+        let ceg = Arc::new(ceg);
+        let orders: Vec<_> = (0..4)
+            .map(|_| {
+                let ceg = Arc::clone(&ceg);
+                tokio::spawn(async move { ceg.make_new_content_keys().await })
+            })
+            .collect();
+        let mut made = 0;
+        for order in orders {
+            match order.await.expect("it ran") {
+                Ok(keys) => made += keys.len(),
+                Err(e) => assert!(matches!(e, BlobError::InvalidArgument(_)), "{e}"),
+            }
+        }
+        assert_eq!(made, 2);
+    }
+    set_platform(None);
+}
+
+/// Settings that many write at one time count each time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_writing_of_the_settings_counts() {
+    const EACH: i32 = 500;
+    let ceg = Arc::new(CegBackend::open_in_memory().await.expect("a store"));
+    let mut writers = vec![];
+    for _ in 0..4 {
+        let ceg = Arc::clone(&ceg);
+        writers.push(tokio::spawn(async move {
+            for _ in 0..EACH {
+                let updates = FilterUpdateRequest {
+                    config_id: "global".into(),
+                    new_config: serde_json::json!({}),
+                };
+                ceg.update_filter_config(updates, me()).await.expect("set");
+            }
+        }));
+    }
+    for writer in writers {
+        writer.await.expect("all went through");
+    }
+    let config = ceg.get_filter_config().await.expect("the settings");
+    assert_eq!(config.version, 4 * EACH);
 }
