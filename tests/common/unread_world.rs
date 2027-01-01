@@ -624,6 +624,7 @@ macro_rules! on_a_big_stack {
     }};
 }
 
+#[allow(unused_macros)]
 macro_rules! both {
     ($sq:ident, $pg:ident, $body:ident) => {
         #[test]
@@ -657,6 +658,31 @@ macro_rules! both {
                 return;
             };
             on_a_big_stack!($body, dsn);
+        }
+    };
+}
+
+/// [`both!`], on a Postgres database of its own, for a scene that copies all that its store holds, or
+/// moves the clock. The file has `mod fresh_pg`.
+#[allow(unused_macros)]
+macro_rules! both_alone {
+    ($sq:ident, $pg:ident, $body:ident) => {
+        #[test]
+        fn $sq() {
+            on_a_big_stack!($body, "sqlite::memory:".to_string());
+        }
+
+        #[cfg(feature = "postgres")]
+        #[test]
+        fn $pg() {
+            async fn alone(_: &str) {
+                let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+                    return eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+                };
+                $body(&dsn).await;
+                fresh_pg::drop_pg(&base, &name).await;
+            }
+            on_a_big_stack!(alone, String::new());
         }
     };
 }

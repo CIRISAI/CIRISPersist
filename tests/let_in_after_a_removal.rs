@@ -4,6 +4,9 @@
 //! when it is withdrawn, so a report of one is not named. Two stores.
 #![cfg(feature = "sqlite")]
 
+#[cfg(feature = "postgres")]
+#[path = "common/fresh_pg.rs"]
+mod fresh_pg;
 #[macro_use]
 #[path = "common/unread_world.rs"]
 mod uw;
@@ -123,7 +126,7 @@ async fn a_reporter_is_put_out(dsn: &str) {
     }
 }
 
-both!(
+both_alone!(
     sqlite_a_newcomer_reads_a_room_that_put_a_reporter_out,
     postgres_a_newcomer_reads_a_room_that_put_a_reporter_out,
     a_reporter_is_put_out

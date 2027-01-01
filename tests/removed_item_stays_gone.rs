@@ -2,6 +2,9 @@
 //! later** (CC 4.5.13; v63.11.0). A file of its own: it moves the clock of the process.
 #![cfg(feature = "sqlite")]
 
+#[cfg(feature = "postgres")]
+#[path = "common/fresh_pg.rs"]
+mod fresh_pg;
 #[macro_use]
 #[path = "common/unread_world.rs"]
 mod uw;
@@ -37,20 +40,6 @@ enum Goes {
     HidesAndLater,
     /// Both had, and the head that B reports at counts only by a voice that B gives after it.
     BeforeAndKeepsAVoice,
-}
-
-async fn a_removed_item_stays_gone(dsn: &str) {
-    use Goes::{Before, BeforeAndHides, BeforeAndKeepsAVoice, HalfBefore, HidesAndLater, Later};
-    for how in [
-        Later,
-        HalfBefore,
-        Before,
-        BeforeAndHides,
-        HidesAndLater,
-        BeforeAndKeepsAVoice,
-    ] {
-        the_reporter_goes(dsn, how).await;
-    }
 }
 
 async fn the_reporter_goes(dsn: &str, how: Goes) {
@@ -178,8 +167,57 @@ async fn the_reporter_goes(dsn: &str, how: Goes) {
     assert_ne!(page.expect("the page")[0].1, PageItem::Shown, "{how:?}");
 }
 
-both!(
+async fn later(dsn: &str) {
+    the_reporter_goes(dsn, Goes::Later).await;
+}
+
+async fn half_before(dsn: &str) {
+    the_reporter_goes(dsn, Goes::HalfBefore).await;
+}
+
+async fn before(dsn: &str) {
+    the_reporter_goes(dsn, Goes::Before).await;
+}
+
+async fn before_and_hides(dsn: &str) {
+    the_reporter_goes(dsn, Goes::BeforeAndHides).await;
+}
+
+async fn hides_and_later(dsn: &str) {
+    the_reporter_goes(dsn, Goes::HidesAndLater).await;
+}
+
+async fn before_and_keeps_a_voice(dsn: &str) {
+    the_reporter_goes(dsn, Goes::BeforeAndKeepsAVoice).await;
+}
+
+both_alone!(
     sqlite_what_went_before_its_reporter_left_stays_gone,
     postgres_what_went_before_its_reporter_left_stays_gone,
-    a_removed_item_stays_gone
+    later
+);
+both_alone!(
+    sqlite_what_went_before_their_removal_counted_stays_gone,
+    postgres_what_went_before_their_removal_counted_stays_gone,
+    half_before
+);
+both_alone!(
+    sqlite_a_report_of_one_who_was_out_asks_nobody,
+    postgres_a_report_of_one_who_was_out_asks_nobody,
+    before
+);
+both_alone!(
+    sqlite_nor_where_they_hand_over_later_what_it_names,
+    postgres_nor_where_they_hand_over_later_what_it_names,
+    before_and_hides
+);
+both_alone!(
+    sqlite_what_went_on_a_late_report_stays_gone,
+    postgres_what_went_on_a_late_report_stays_gone,
+    hides_and_later
+);
+both_alone!(
+    sqlite_nor_where_they_kept_a_voice_back,
+    postgres_nor_where_they_kept_a_voice_back,
+    before_and_keeps_a_voice
 );
