@@ -23,6 +23,29 @@
 //! **File:** gzip of JSON lines: one header line, then one line for each step: `<n> <hash of the call> <answer as JSON>`.
 //! Answers are JSON, so a field that an answer type gets later does not make a file useless: its name goes into
 //! [`NOT_IN_FILES`], and it is left out of what the store says and of the calls' hashes.
+//!
+//! # Recipe for a service's test file
+//!
+//! 1. Add `#[path = "common/answers.rs"] mod answers;` and make the test's answer enum (`Said`) and step enum (`Step`)
+//!    `serde::Serialize`. An error must be kept as its kind in `Said` already.
+//! 2. In the chance test: before the loop `let mut answers = answers::Answers::open("<service>", seed, N);` and
+//!    `let mut asked = 0;`, where N is the number of `check` calls (steps plus the whole-list steps; the tasks test has
+//!    `steps + steps.div_ceil(7)`). After each call made on both stores: `answers.check(asked, &call, &one, &other);
+//!    asked += 1;`, and after the loop `answers.finish();`. The old `assert_eq!(one, other)` stays until the cut.
+//! 3. What the generator reads from answers to choose the next call (a cursor, a parent) must come from the NEW store's
+//!    answer (`other`), or the calls differ on a replay without SQLite.
+//! 4. Mark every line that goes at the cut of SQLite with `AT-THE-CUT`.
+//! 5. Record while SQLite is still there: run the service's chance tests with `CIRIS_PERSIST_WRITE_ANSWERS=1` on the fork
+//!    (a workflow that runs nextest with the variable, prints `ls -l tests/answers`, and uploads `tests/answers` as an
+//!    artifact; `gh run download <run> -n answers` brings the files back into the tree). Never set the variable in a
+//!    normal run.
+//! 6. Size: at most 1 MB a service. Four seeds of 2,500 steps take 190 to 260 KB. If answers are larger, lower the steps
+//!    or the seeds; a long answer can be kept as its hash, its length and its first part if the test says where it is cut.
+//! 7. Before committing the files, see three reds and write them in the report: (a) one answer changed inside a file
+//!    (decompress, change one answer with a real value, compress): red, naming seed, step, call, the file's answer and
+//!    the store's; (b) the generator changed (for example a chance in the step generator): red with "another call than
+//!    the one recorded"; (c) a file deleted: red with "no answers of ...", never skipped.
+//! 8. A field that an answer type gets after the files were recorded goes into [`NOT_IN_FILES`].
 #![allow(dead_code)]
 
 use std::io::{Read, Write};

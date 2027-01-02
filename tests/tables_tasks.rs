@@ -1133,15 +1133,18 @@ mod below {
             kind(&sqlite.upsert_task(t.clone()).await), // AT-THE-CUT
             kind(&ceg.upsert_task(t.clone()).await),
         );
-        assert_eq!(one, other);
-        assert_eq!(
-            sqlite.get_task("x").await.unwrap().is_some(), // AT-THE-CUT
-            ceg.get_task("x").await.unwrap().is_some()
-        );
+        // The contract: a record that cannot be read back is refused whole and nothing of it is kept. SQLite does it by
+        // reading back inside the write; here it is refused before anything is written. Not a habit: the same for all.
+        assert_eq!(one, other); // AT-THE-CUT
+        assert_eq!(one, "tasks_backend");
+        assert_eq!(other, "tasks_backend");
+        assert!(ceg.get_task("x").await.unwrap().is_none());
+        assert!(sqlite.get_task("x").await.unwrap().is_none()); // AT-THE-CUT
         assert_eq!(
             kind(&sqlite.try_claim_shared_task(t.clone()).await), // AT-THE-CUT
-            kind(&ceg.try_claim_shared_task(t).await)
+            "tasks_backend"
         );
+        assert_eq!(kind(&ceg.try_claim_shared_task(t).await), "tasks_backend");
     }
 
     async fn arc_ceg() -> Arc<CegBackend> {
