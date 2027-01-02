@@ -858,6 +858,8 @@ ciris-verify-core = { git = "https://github.com/CIRISAI/CIRISVerify", tag = "v27
 # v62.0.0 (slice D) — the lib's tokio is the node's (`rt, sync, macros, time`);
 # the test modules' `flavor = "multi_thread"` runtimes are a test build's.
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+# v64.0.0 — the tests keep SQLite's answers as gzip files (tests/common/answers.rs); pure Rust (miniz_oxide).
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # Mission category §4: canonicalization parity. Used to validate our
 # Python-compatible canonicalizer against the JCS reference. NOT a
 # runtime dep (see CRATE_RECOMMENDATIONS §6).

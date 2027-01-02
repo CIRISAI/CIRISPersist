@@ -4,7 +4,7 @@
 //! 2. The same calls by chance on both, for several seeds, with the tasks that the thoughts belong to.
 //! 3. A call that touches a handful of facts, whatever the number of thoughts.
 #![cfg(all(
-    feature = "sqlite",
+    feature = "sqlite", // AT-THE-CUT
     feature = "cirislens_tasks",
     feature = "cirislens_thoughts"
 ))]
@@ -13,17 +13,20 @@ use chrono::{DateTime, TimeZone, Utc};
 use ciris_persist::host::clock::{install, FixedClock};
 #[cfg(feature = "ceg")]
 use ciris_persist::store::ceg::CegBackend;
-use ciris_persist::store::sqlite::SqliteBackend;
+use ciris_persist::store::sqlite::SqliteBackend; // AT-THE-CUT
 use ciris_persist::store::Backend;
-use ciris_persist::tasks::sqlite::SqliteTaskBackend;
+use ciris_persist::tasks::sqlite::SqliteTaskBackend; // AT-THE-CUT
 use ciris_persist::tasks::{Task, TaskService, TaskStatus};
-use ciris_persist::thoughts::sqlite::SqliteThoughtBackend;
+use ciris_persist::thoughts::sqlite::SqliteThoughtBackend; // AT-THE-CUT
 use ciris_persist::thoughts::types::ThoughtType;
 use ciris_persist::thoughts::{
     Error, Thought, ThoughtCursor, ThoughtFilter, ThoughtService, ThoughtStatus,
 };
 use serde_json::json;
 use std::sync::Arc;
+
+#[path = "common/answers.rs"]
+mod answers;
 
 const STATUSES: [ThoughtStatus; 5] = [
     ThoughtStatus::Pending,
@@ -34,11 +37,12 @@ const STATUSES: [ThoughtStatus; 5] = [
 ];
 
 async fn on_sqlite() -> (SqliteBackend, SqliteTaskBackend, SqliteThoughtBackend) {
-    let backend = SqliteBackend::open_in_memory().await.unwrap();
+    // AT-THE-CUT
+    let backend = SqliteBackend::open_in_memory().await.unwrap(); // AT-THE-CUT
     backend.run_migrations().await.unwrap();
     let (tasks, thoughts) = (
-        SqliteTaskBackend::new(backend.conn_handle()),
-        SqliteThoughtBackend::new(backend.conn_handle()),
+        SqliteTaskBackend::new(backend.conn_handle()), // AT-THE-CUT
+        SqliteThoughtBackend::new(backend.conn_handle()), // AT-THE-CUT
     );
     (backend, tasks, thoughts)
 }
@@ -568,8 +572,8 @@ macro_rules! scenes {
         mod $name {
             use super::*;
             #[tokio::test]
-            async fn on_sqlite_and_on_the_store() {
-                let (_keep, tasks, thoughts) = on_sqlite().await;
+            async fn on_sqlite_and_on_the_store() { // AT-THE-CUT
+                let (_keep, tasks, thoughts) = on_sqlite().await; // AT-THE-CUT
                 super::$name(&tasks, &thoughts).await;
                 #[cfg(feature = "ceg")]
                 {
@@ -745,7 +749,7 @@ mod on_both {
         f
     }
 
-    #[derive(Debug, PartialEq)]
+    #[derive(Debug, PartialEq, serde::Serialize)]
     enum Said {
         Thought(Option<Box<Thought>>),
         Page(Vec<Thought>, Option<(DateTime<Utc>, String, String)>),
@@ -759,6 +763,7 @@ mod on_both {
         r.map_or_else(|e| Said::Refused(e.kind().into()), f)
     }
 
+    #[derive(serde::Serialize)]
     enum Step {
         Task(Task),
         DeleteTask(String),
@@ -873,8 +878,11 @@ mod on_both {
     async fn the_same_by_chance(seed: u64, steps: usize) {
         let clock = Arc::new(FixedClock::new(at(0)));
         install(clock.clone());
-        let (_keep, sql_tasks, sql_thoughts) = on_sqlite().await;
+        let (_keep, sql_tasks, sql_thoughts) = on_sqlite().await; // AT-THE-CUT
         let ceg = on_ceg().await;
+        // the steps, and the whole list after every seventh
+        let mut answers = answers::Answers::open("thoughts", seed, steps + steps.div_ceil(7));
+        let mut asked = 0;
         let mut c = Chance(seed | 1);
         let mut cursor = None;
         let mut made = std::collections::BTreeMap::<String, usize>::new();
@@ -882,7 +890,7 @@ mod on_both {
             clock.set(a_time(&mut c));
             let mut what = a_step(&mut c, &cursor);
             if let Step::Upsert(t) = &mut what {
-                let parents = ids_and_parents(&sql_thoughts).await;
+                let parents = ids_and_parents(&ceg).await;
                 if let Some(p) = &t.parent_thought_id {
                     // a thought that is its own parent is allowed, and is deleted alone
                     if *p != t.thought_id && makes_a_ring(&parents, &t.thought_id, p) {
@@ -892,13 +900,13 @@ mod on_both {
             }
             if let Step::Descendants(_) = &what {
                 // SQLite's walk never ends under a thought that is its own parent
-                let parents = ids_and_parents(&sql_thoughts).await;
+                let parents = ids_and_parents(&ceg).await;
                 if parents.iter().any(|(k, v)| k == v) {
                     what = Step::Get(an_id(&mut c));
                 }
             }
             let (one, other) = (
-                step(&sql_tasks, &sql_thoughts, &what).await,
+                step(&sql_tasks, &sql_thoughts, &what).await, // AT-THE-CUT: `one` is the file's
                 step(&ceg, &ceg, &what).await,
             );
             let name = match &what {
@@ -911,26 +919,31 @@ mod on_both {
                 Step::Descendants(_) => "descendants",
                 Step::List(..) => "list",
             };
-            let how = match &one {
+            let how = match &other {
                 Said::Refused(k) => k.clone(),
                 Said::Flag(b) => b.to_string(),
                 Said::Many(v) => (v.len() > 1).to_string(),
                 _ => "ok".into(),
             };
             *made.entry(format!("{name} {how}")).or_default() += 1;
-            if let Said::Page(_, Some((ts, id, _))) = &one {
+            if let Said::Page(_, Some((ts, id, _))) = &other {
                 cursor = Some(ThoughtCursor::from_trailing(*ts, id.clone()));
             }
-            assert_eq!(one, other, "seed {seed}, step {n}");
+            answers.check(asked, &what, &one, &other);
+            asked += 1;
+            assert_eq!(one, other, "seed {seed}, step {n}"); // AT-THE-CUT
             if n % 7 == 0 {
                 let whole = Step::List(all(), None, 10_000);
-                assert_eq!(
-                    step(&sql_tasks, &sql_thoughts, &whole).await,
+                let (one, other) = (
+                    step(&sql_tasks, &sql_thoughts, &whole).await, // AT-THE-CUT: `one` is the file's
                     step(&ceg, &ceg, &whole).await,
-                    "seed {seed}, step {n}, all"
                 );
+                answers.check(asked, &whole, &one, &other);
+                asked += 1;
+                assert_eq!(one, other, "seed {seed}, step {n}, all"); // AT-THE-CUT
             }
         }
+        answers.finish();
         eprintln!("seed {seed}: {made:?}");
         assert!(
             made.keys().any(|k| k == "upsert thoughts_conflict"),
@@ -1103,15 +1116,15 @@ mod below {
     #[tokio::test]
     async fn a_thought_that_does_not_read_back_is_refused_and_kept_nowhere() {
         let late = Utc.with_ymd_and_hms(12_000, 1, 1, 0, 0, 0).unwrap();
-        let (_keep, sql_tasks, sqlite) = on_sqlite().await;
+        let (_keep, sql_tasks, sqlite) = on_sqlite().await; // AT-THE-CUT
         let ceg = on_ceg().await;
-        with_tasks(&sql_tasks, &["t"]).await;
+        with_tasks(&sql_tasks, &["t"]).await; // AT-THE-CUT
         with_tasks(&ceg, &["t"]).await;
         let mut t = thought("x", "t", ThoughtStatus::Pending, "occ");
         t.created_at = late;
         // SQLite writes it and then cannot read it: the record is shut. This store refuses it and keeps nothing.
-        assert_eq!(kind(&sqlite.upsert_thought(t.clone()).await), "ok");
-        assert!(sqlite.get_thought("x").await.is_err());
+        assert_eq!(kind(&sqlite.upsert_thought(t.clone()).await), "ok"); // AT-THE-CUT
+        assert!(sqlite.get_thought("x").await.is_err()); // AT-THE-CUT
         assert_eq!(kind(&ceg.upsert_thought(t).await), "thoughts_backend");
         assert!(ceg.get_thought("x").await.unwrap().is_none());
     }
@@ -1293,8 +1306,8 @@ mod below {
                 .await
                 .map_or_else(|e| e.kind().to_owned(), |_| "ok".to_owned())
         }
-        let (_keep, sql_tasks, sqlite) = on_sqlite().await;
-        assert_eq!(refused(&sql_tasks, &sqlite).await, "tasks_conflict");
+        let (_keep, sql_tasks, sqlite) = on_sqlite().await; // AT-THE-CUT
+        assert_eq!(refused(&sql_tasks, &sqlite).await, "tasks_conflict"); // AT-THE-CUT
         let ceg = on_ceg().await;
         assert_eq!(refused(&ceg, &ceg).await, "tasks_conflict");
     }
@@ -1350,9 +1363,9 @@ mod below {
         }
         let clock = Arc::new(FixedClock::new(at(0)));
         install(clock.clone());
-        let (_keep, sql_tasks, sqlite) = on_sqlite().await;
+        let (_keep, sql_tasks, sqlite) = on_sqlite().await; // AT-THE-CUT
         assert_eq!(
-            shut(&sql_tasks, &sqlite, &clock).await,
+            shut(&sql_tasks, &sqlite, &clock).await, // AT-THE-CUT
             ("ok".to_owned(), "thoughts_backend".to_owned())
         );
         let ceg = on_ceg().await;
@@ -1476,19 +1489,19 @@ mod below {
     /// A list says how many records it left out, and whether the store lost facts it cannot count. SQLite errs instead, so it says 0.
     #[tokio::test]
     async fn a_list_says_how_many_it_left_out() {
-        let (_keep, sql_tasks, sqlite) = on_sqlite().await;
+        let (_keep, sql_tasks, sqlite) = on_sqlite().await; // AT-THE-CUT
         let svc = on_ceg().await;
-        with_tasks(&sql_tasks, &["t"]).await;
+        with_tasks(&sql_tasks, &["t"]).await; // AT-THE-CUT
         with_tasks(&svc, &["t"]).await;
         for i in 0..5 {
             let mut th = thought(&format!("th-{i}"), "t", ThoughtStatus::Pending, "occ");
             th.updated_at = at(i);
-            sqlite.upsert_thought(th.clone()).await.unwrap();
+            sqlite.upsert_thought(th.clone()).await.unwrap(); // AT-THE-CUT
             svc.upsert_thought(th).await.unwrap();
         }
         let mut by_task = all();
         by_task.source_task_id = Some("t".into());
-        let page = sqlite
+        let page = sqlite // AT-THE-CUT
             .list_thoughts(by_task.clone(), None, 10)
             .await
             .unwrap();
