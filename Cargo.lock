@@ -632,6 +632,7 @@ dependencies = [
  "criterion",
  "deadpool-postgres",
  "ed25519-dalek",
+ "flate2",
  "fs4",
  "futures-core",
  "getrandom 0.2.17",
