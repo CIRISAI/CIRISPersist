@@ -8,6 +8,9 @@ repository = "https://github.com/CIRISAI/CIRISPersist"
 authors = ["CIRIS AI <hello@ciris.ai>"]
 rust-version = "1.92"
 publish = false
+# SQLite's recorded answers for the chance tests (tests/answers/): a user of the crate has no use for them.
+# The other test data (tests/vectors, tests/fixtures) is read by code in src/, so it stays.
+exclude = ["tests/answers/"]
 
 # Status: Phase 1 in flight (TDD + MDD; see MISSION.md).
 # Dep tree is added per-phase as features land. Mission framing per
@@ -122,7 +125,7 @@ sqlite         = ["dep:rusqlite", "dep:siphasher"]
 #     debug-assertions = false
 # Without them redb reads its whole file at each open, and panics where a
 # release says "corrupted". A release build needs nothing.
-ceg            = ["dep:ceg-store", "ceg-store/mover", "sqlite"]
+ceg            = ["dep:ceg-store", "ceg-store/mover", "ceg-store/check", "sqlite"]
 # TESTS ONLY, never part of a release: an address that names SQLite opens the
 # CEG store instead (`src/store/ceg/under_test.rs`), so the tests that take an
 # address run on it unchanged.
@@ -858,6 +861,8 @@ ciris-verify-core = { git = "https://github.com/CIRISAI/CIRISVerify", tag = "v27
 # v62.0.0 (slice D) — the lib's tokio is the node's (`rt, sync, macros, time`);
 # the test modules' `flavor = "multi_thread"` runtimes are a test build's.
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+# v64.0.0 — the tests keep SQLite's answers as gzip files (tests/common/answers.rs); pure Rust (miniz_oxide).
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # Mission category §4: canonicalization parity. Used to validate our
 # Python-compatible canonicalizer against the JCS reference. NOT a
 # runtime dep (see CRATE_RECOMMENDATIONS §6).

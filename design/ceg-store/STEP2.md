@@ -99,8 +99,8 @@ leaves between two closures of one call where no test of cuts reaches it.
 For the second commit:
 
 1. Done on `ceg-store/s2-on-6310` (31 December): step 1's `b42591d82` is in, and the five tests that asked for less than it gives, or for something else, ask for what it does now: the store
-   goes on after a full disk by itself (three tests), an open on a full disk takes away the bytes that have to go, no erasure is refused for want of room. One limit is new and pinned as KNOWN
-   (`a_node_starts_though_a_whole_log_is_lost`): a host that judges the loss of a log and writes nothing is told of it once more; the mend is step 1's `later/judged-is-heard.patch`.
+   goes on after a full disk by itself (three tests), an open on a full disk takes away the bytes that have to go, no erasure is refused for want of room. A host that judges the loss of a log
+   hears no more of it, also if it writes nothing (`a_node_starts_though_a_whole_log_is_lost`).
    `no_loss_is_unseen` misses no loss on a full disk (`a_loss_on_a_full_disk_holds_a_delete_back`, 200 sizes of free room). **It did miss one that came while the node runs**: the index
    broke, was made again, and the id of a damaged statement went with it; the news said so, and a delete went on until the next start. Mended, with `a_loss_that_comes_while_the_node_runs_holds_a_delete_back`.
 2. Done on `30ca76e7b` and on `3c30d50a5`: everything in "What is checked before a commit is named", on one commit, with `SHIFT` 0 to 15 and all planted mistakes again.

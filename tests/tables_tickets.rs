@@ -9,14 +9,17 @@ use chrono::{DateTime, TimeZone, Utc};
 use ciris_persist::host::clock::{install, FixedClock};
 #[cfg(feature = "ceg")]
 use ciris_persist::store::ceg::CegBackend;
-use ciris_persist::store::sqlite::SqliteBackend;
+use ciris_persist::store::sqlite::SqliteBackend; // AT-THE-CUT
 use ciris_persist::store::Backend;
-use ciris_persist::tickets::sqlite::SqliteTicketBackend;
+use ciris_persist::tickets::sqlite::SqliteTicketBackend; // AT-THE-CUT
 use ciris_persist::tickets::{
     Error, Ticket, TicketCursor, TicketFilter, TicketService, TicketStatus,
 };
 use serde_json::json;
 use std::sync::Arc;
+
+#[path = "common/answers.rs"]
+mod answers;
 
 const STATUSES: [TicketStatus; 9] = [
     TicketStatus::Proposed,
@@ -31,9 +34,10 @@ const STATUSES: [TicketStatus; 9] = [
 ];
 
 async fn on_sqlite() -> (SqliteBackend, SqliteTicketBackend) {
-    let backend = SqliteBackend::open_in_memory().await.unwrap();
+    // AT-THE-CUT
+    let backend = SqliteBackend::open_in_memory().await.unwrap(); // AT-THE-CUT
     backend.run_migrations().await.unwrap();
-    let svc = SqliteTicketBackend::new(backend.conn_handle());
+    let svc = SqliteTicketBackend::new(backend.conn_handle()); // AT-THE-CUT
     (backend, svc)
 }
 
@@ -540,9 +544,9 @@ macro_rules! scenes {
         mod $name {
             use super::*;
             #[tokio::test]
-            async fn on_sqlite_and_on_the_store() {
-                let (_keep, sqlite) = on_sqlite().await;
-                super::$name(&sqlite).await;
+            async fn on_sqlite_and_on_the_store() { // AT-THE-CUT
+                let (_keep, sqlite) = on_sqlite().await; // AT-THE-CUT
+                super::$name(&sqlite).await; // AT-THE-CUT
                 #[cfg(feature = "ceg")]
                 super::$name(&on_ceg().await).await;
             }
@@ -686,7 +690,7 @@ mod on_both {
         f
     }
 
-    #[derive(Debug, PartialEq)]
+    #[derive(Debug, PartialEq, serde::Serialize)]
     enum Said {
         Ticket(Option<Box<Ticket>>),
         Page(Vec<Ticket>, Option<(DateTime<Utc>, String, String)>),
@@ -699,6 +703,7 @@ mod on_both {
         r.map_or_else(|e| Said::Refused(e.kind().into()), f)
     }
 
+    #[derive(serde::Serialize)]
     enum Step {
         Upsert(Ticket),
         Get(String),
@@ -784,15 +789,18 @@ mod on_both {
     async fn the_same_by_chance(seed: u64, steps: usize) {
         let clock = Arc::new(FixedClock::new(at(0)));
         install(clock.clone());
-        let (_keep, sqlite) = on_sqlite().await;
+        let (_keep, sqlite) = on_sqlite().await; // AT-THE-CUT
         let ceg = on_ceg().await;
+        // the steps, and the whole list after every seventh
+        let mut answers = answers::Answers::open("tickets", seed, steps + steps.div_ceil(7));
+        let mut asked = 0;
         let mut c = Chance(seed | 1);
         let mut cursor = None;
         let mut made = std::collections::BTreeMap::<String, usize>::new();
         for n in 0..steps {
             clock.set(a_time(&mut c));
             let what = a_step(&mut c, &cursor);
-            let (one, other) = (step(&sqlite, &what).await, step(&ceg, &what).await);
+            let (one, other) = (step(&sqlite, &what).await, step(&ceg, &what).await); // AT-THE-CUT: `one` is the file's
             let name = match &what {
                 Step::Upsert(_) => "upsert",
                 Step::Get(_) => "get",
@@ -800,26 +808,28 @@ mod on_both {
                 Step::Update(..) => "update",
                 Step::List(..) => "list",
             };
-            let how = match &one {
+            let how = match &other {
                 Said::Refused(k) => k.clone(),
                 Said::Flag(b) => b.to_string(),
                 Said::Page(items, _) => (!items.is_empty()).to_string(),
                 _ => "ok".into(),
             };
             *made.entry(format!("{name} {how}")).or_default() += 1;
-            if let Said::Page(_, Some((ts, id, _))) = &one {
+            if let Said::Page(_, Some((ts, id, _))) = &other {
                 cursor = Some(TicketCursor::from_trailing(*ts, id.clone()));
             }
-            assert_eq!(one, other, "seed {seed}, step {n}");
+            answers.check(asked, &what, &one, &other);
+            asked += 1;
+            assert_eq!(one, other, "seed {seed}, step {n}"); // AT-THE-CUT
             if n % 7 == 0 {
                 let whole = Step::List(all(), None, 10_000);
-                assert_eq!(
-                    step(&sqlite, &whole).await,
-                    step(&ceg, &whole).await,
-                    "seed {seed}, step {n}, all"
-                );
+                let (one, other) = (step(&sqlite, &whole).await, step(&ceg, &whole).await); // AT-THE-CUT: `one` is the file's
+                answers.check(asked, &whole, &one, &other);
+                asked += 1;
+                assert_eq!(one, other, "seed {seed}, step {n}, all"); // AT-THE-CUT
             }
         }
+        answers.finish();
         eprintln!("seed {seed}: {made:?}");
         assert!(
             made.contains_key("assign true") && made.contains_key("update true"),
@@ -948,13 +958,13 @@ mod below {
     #[tokio::test]
     async fn a_ticket_that_does_not_read_back_is_refused_and_kept_nowhere() {
         let late = Utc.with_ymd_and_hms(12_000, 1, 1, 0, 0, 0).unwrap();
-        let (_keep, sqlite) = on_sqlite().await;
+        let (_keep, sqlite) = on_sqlite().await; // AT-THE-CUT
         let ceg = on_ceg().await;
         let mut t = ticket("x", TicketStatus::Pending);
         t.deadline = Some(late);
         // SQLite writes it and then cannot read it: the record is shut. This store refuses it and keeps nothing.
-        assert_eq!(kind(&sqlite.upsert_ticket(t.clone()).await), "ok");
-        assert!(sqlite.get_ticket("x").await.is_err());
+        assert_eq!(kind(&sqlite.upsert_ticket(t.clone()).await), "ok"); // AT-THE-CUT
+        assert!(sqlite.get_ticket("x").await.is_err()); // AT-THE-CUT
         assert_eq!(kind(&ceg.upsert_ticket(t).await), "tickets_backend");
         assert!(ceg.get_ticket("x").await.unwrap().is_none());
     }
@@ -1164,10 +1174,10 @@ mod below {
         }
         let clock = Arc::new(FixedClock::new(at(0)));
         install(clock.clone());
-        let (_keep, sqlite) = on_sqlite().await;
+        let (_keep, sqlite) = on_sqlite().await; // AT-THE-CUT
         let shut_in = |a: &str, b: &str| (a.to_owned(), b.to_owned());
         assert_eq!(
-            shut(&sqlite, &clock).await,
+            shut(&sqlite, &clock).await, // AT-THE-CUT
             vec![
                 shut_in("ok", "tickets_backend"),
                 shut_in("ok", "tickets_backend"),
@@ -1315,18 +1325,18 @@ mod below {
     /// A list says how many records it left out, and whether the store lost facts it cannot count. SQLite errs instead, so it says 0.
     #[tokio::test]
     async fn a_list_says_how_many_it_left_out() {
-        let (_keep, sqlite) = on_sqlite().await;
+        let (_keep, sqlite) = on_sqlite().await; // AT-THE-CUT
         let svc = on_ceg().await;
         for i in 0..5 {
             let mut t = ticket(&format!("t-{i}"), TicketStatus::Pending);
             t.last_updated = at(i);
             t.deadline = Some(at(100 + i));
-            sqlite.upsert_ticket(t.clone()).await.unwrap();
+            sqlite.upsert_ticket(t.clone()).await.unwrap(); // AT-THE-CUT
             svc.upsert_ticket(t).await.unwrap();
         }
         let mut due = all();
         due.deadline_before = Some(at(1_000));
-        let page = sqlite.list_tickets(all(), None, 10).await.unwrap();
+        let page = sqlite.list_tickets(all(), None, 10).await.unwrap(); // AT-THE-CUT
         assert_eq!((page.left_out, page.may_lack), (0, false));
         let page = svc.list_tickets(all(), None, 10).await.unwrap();
         assert_eq!(

@@ -73,7 +73,7 @@ struct Names {
 pub struct SystemFile(fs::File);
 
 /// A full disk has an error of its own; every other one is the system's.
-fn error(e: io::Error) -> Error {
+pub(crate) fn error(e: io::Error) -> Error {
     match e.kind() {
         io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Error::Full,
         _ => Error::Io(e),

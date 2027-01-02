@@ -9,14 +9,17 @@ use chrono::{DateTime, TimeZone, Utc};
 use ciris_persist::host::clock::{install, FixedClock};
 #[cfg(feature = "ceg")]
 use ciris_persist::store::ceg::CegBackend;
-use ciris_persist::store::sqlite::SqliteBackend;
+use ciris_persist::store::sqlite::SqliteBackend; // AT-THE-CUT
 use ciris_persist::store::Backend;
-use ciris_persist::tasks::sqlite::SqliteTaskBackend;
+use ciris_persist::tasks::sqlite::SqliteTaskBackend; // AT-THE-CUT
 use ciris_persist::tasks::types::TaskUpsertOutcome;
 use ciris_persist::tasks::{Error, Task, TaskCursor, TaskFilter, TaskService, TaskStatus};
 use ciris_persist::ClaimResult;
 use serde_json::json;
 use std::sync::Arc;
+
+#[path = "common/answers.rs"]
+mod answers;
 
 const STATUSES: [TaskStatus; 7] = [
     TaskStatus::Pending,
@@ -29,9 +32,10 @@ const STATUSES: [TaskStatus; 7] = [
 ];
 
 async fn on_sqlite() -> (SqliteBackend, SqliteTaskBackend) {
-    let backend = SqliteBackend::open_in_memory().await.unwrap();
+    // AT-THE-CUT
+    let backend = SqliteBackend::open_in_memory().await.unwrap(); // AT-THE-CUT
     backend.run_migrations().await.unwrap();
-    let svc = SqliteTaskBackend::new(backend.conn_handle());
+    let svc = SqliteTaskBackend::new(backend.conn_handle()); // AT-THE-CUT
     (backend, svc)
 }
 
@@ -513,9 +517,9 @@ macro_rules! scenes {
         mod $name {
             use super::*;
             #[tokio::test]
-            async fn on_sqlite_and_on_the_store() {
-                let (_keep, sqlite) = on_sqlite().await;
-                super::$name(&sqlite).await;
+            async fn on_sqlite_and_on_the_store() { // AT-THE-CUT
+                let (_keep, sqlite) = on_sqlite().await; // AT-THE-CUT
+                super::$name(&sqlite).await; // AT-THE-CUT
                 #[cfg(feature = "ceg")]
                 super::$name(&on_ceg().await).await;
             }
@@ -674,7 +678,7 @@ mod on_both {
         f
     }
 
-    #[derive(Debug, PartialEq)]
+    #[derive(Debug, PartialEq, serde::Serialize)]
     enum Said {
         Stored(Task),
         Existing(Task),
@@ -718,6 +722,7 @@ mod on_both {
         }
     }
 
+    #[derive(serde::Serialize)]
     enum Step {
         Upsert(Task),
         Claim(Task),
@@ -782,15 +787,18 @@ mod on_both {
     async fn the_same_by_chance(seed: u64, steps: usize) {
         let clock = Arc::new(FixedClock::new(at(0)));
         install(clock.clone());
-        let (_keep, sqlite) = on_sqlite().await;
+        let (_keep, sqlite) = on_sqlite().await; // AT-THE-CUT
         let ceg = on_ceg().await;
+        // the steps, and the whole list after every seventh
+        let mut answers = answers::Answers::open("tasks", seed, steps + steps.div_ceil(7));
+        let mut asked = 0;
         let mut c = Chance(seed | 1);
         let mut cursor = None;
         let mut made = std::collections::BTreeMap::<String, usize>::new();
         for n in 0..steps {
             clock.set(a_time(&mut c));
             let what = a_step(&mut c, &cursor);
-            let (one, other) = (step(&sqlite, &what).await, step(&ceg, &what).await);
+            let (one, other) = (step(&sqlite, &what).await, step(&ceg, &what).await); // AT-THE-CUT: `one` is the file's
             let name = match &what {
                 Step::Upsert(_) => "upsert",
                 Step::Claim(_) => "claim",
@@ -799,7 +807,7 @@ mod on_both {
                 Step::Delete(_) => "delete",
                 Step::List(..) => "list",
             };
-            let how = match &one {
+            let how = match &other {
                 Said::Refused(k) => k.clone(),
                 Said::Existing(_) => "existing".into(),
                 Said::Lost(_) => "lost".into(),
@@ -807,19 +815,21 @@ mod on_both {
                 _ => "ok".into(),
             };
             *made.entry(format!("{name} {how}")).or_default() += 1;
-            if let Said::Page(_, Some((ts, id, _))) = &one {
+            if let Said::Page(_, Some((ts, id, _))) = &other {
                 cursor = Some(TaskCursor::from_trailing(*ts, id.clone()));
             }
-            assert_eq!(one, other, "seed {seed}, step {n}");
+            answers.check(asked, &what, &one, &other);
+            asked += 1;
+            assert_eq!(one, other, "seed {seed}, step {n}"); // AT-THE-CUT
             if n % 7 == 0 {
                 let whole = Step::List(all(), None, 10_000);
-                assert_eq!(
-                    step(&sqlite, &whole).await,
-                    step(&ceg, &whole).await,
-                    "seed {seed}, step {n}, all"
-                );
+                let (one, other) = (step(&sqlite, &whole).await, step(&ceg, &whole).await); // AT-THE-CUT
+                answers.check(asked, &whole, &one, &other);
+                asked += 1;
+                assert_eq!(one, other, "seed {seed}, step {n}, all"); // AT-THE-CUT
             }
         }
+        answers.finish();
         eprintln!("seed {seed}: {made:?}");
         // what was tried has met: refusals, existing, claims lost, children
         assert!(
@@ -1028,9 +1038,9 @@ mod below {
         }
         let clock = Arc::new(FixedClock::new(at(0)));
         install(clock.clone());
-        let (_keep, sqlite) = on_sqlite().await;
+        let (_keep, sqlite) = on_sqlite().await; // AT-THE-CUT
         assert_eq!(
-            shut(&sqlite, &clock).await,
+            shut(&sqlite, &clock).await, // AT-THE-CUT
             ("ok".to_owned(), "tasks_backend".to_owned())
         );
         let ceg = on_ceg().await;
@@ -1113,24 +1123,28 @@ mod below {
     /// A time that SQLite writes and then cannot read back is refused whole, and nothing of it is kept.
     #[tokio::test]
     async fn a_task_that_does_not_read_back_is_refused_as_on_sqlite() {
+        // AT-THE-CUT
         let late = Utc.with_ymd_and_hms(12_000, 1, 1, 0, 0, 0).unwrap();
-        let (_keep, sqlite) = on_sqlite().await;
+        let (_keep, sqlite) = on_sqlite().await; // AT-THE-CUT
         let ceg = on_ceg().await;
         let mut t = task("x", TaskStatus::Pending, "occ");
         t.created_at = late;
         let (one, other) = (
-            kind(&sqlite.upsert_task(t.clone()).await),
+            kind(&sqlite.upsert_task(t.clone()).await), // AT-THE-CUT
             kind(&ceg.upsert_task(t.clone()).await),
         );
-        assert_eq!(one, other);
+        // The contract: a record that cannot be read back is refused whole and nothing of it is kept. SQLite does it by
+        // reading back inside the write; here it is refused before anything is written. Not a habit: the same for all.
+        assert_eq!(one, other); // AT-THE-CUT
+        assert_eq!(one, "tasks_backend");
+        assert_eq!(other, "tasks_backend");
+        assert!(ceg.get_task("x").await.unwrap().is_none());
+        assert!(sqlite.get_task("x").await.unwrap().is_none()); // AT-THE-CUT
         assert_eq!(
-            sqlite.get_task("x").await.unwrap().is_some(),
-            ceg.get_task("x").await.unwrap().is_some()
+            kind(&sqlite.try_claim_shared_task(t.clone()).await), // AT-THE-CUT
+            "tasks_backend"
         );
-        assert_eq!(
-            kind(&sqlite.try_claim_shared_task(t.clone()).await),
-            kind(&ceg.try_claim_shared_task(t).await)
-        );
+        assert_eq!(kind(&ceg.try_claim_shared_task(t).await), "tasks_backend");
     }
 
     async fn arc_ceg() -> Arc<CegBackend> {
@@ -1296,15 +1310,15 @@ mod below {
     /// A list says how many records it left out, and whether the store lost facts it cannot count. SQLite errs instead, so it says 0.
     #[tokio::test]
     async fn a_list_says_how_many_it_left_out() {
-        let (_keep, sqlite) = on_sqlite().await;
+        let (_keep, sqlite) = on_sqlite().await; // AT-THE-CUT
         let svc = on_ceg().await;
         for i in 0..5 {
             let mut t = task(&format!("t-{i}"), TaskStatus::Pending, "occ");
             t.updated_at = at(i);
-            sqlite.upsert_task(t.clone()).await.unwrap();
+            sqlite.upsert_task(t.clone()).await.unwrap(); // AT-THE-CUT
             svc.upsert_task(t).await.unwrap();
         }
-        let page = sqlite.list_tasks(all(), None, 10).await.unwrap();
+        let page = sqlite.list_tasks(all(), None, 10).await.unwrap(); // AT-THE-CUT
         assert_eq!((page.left_out, page.may_lack), (0, false));
         let page = svc.list_tasks(all(), None, 10).await.unwrap();
         assert_eq!(

@@ -15,6 +15,8 @@
 //! | reads that give bytes: [`statement`](Store::statement), [`row`](Store::row), [`read`](Store::read), [`fact`](Store::fact), [`piece_len`](Store::piece_len), [`read_piece`](Store::read_piece) | the same, and in the log the writes that overwrite one record or the moment a tidied segment changes its file |
 //! | the same, where the first look is **in doubt** | the whole change under way, with its syncs |
 //! | [`usage`](Store::usage), [`usage_facts`](Store::usage_facts), [`segments`](Store::segments) | the whole change under way, and changes wait for them |
+//! | [`begin_copy`](Store::begin_copy) | a flush, and a tidying of a segment at its end. Only a tidying waits for it, from that end until `take_logs` is done |
+//! | [`Copying::take_logs`] | the whole change under way. **All changes wait for it**, for as long as copying what was written since `begin_copy` takes |
 //! | `check` (feature `check`) | the whole change under way. **All changes wait for it**, for as long as reading all of the log takes |
 //! | changes, a flush among them | each other, and reads that are under way: of the index before a commit is applied to it, of any piece's bytes before a piece is removed. A tidying of a segment only for its beginning and its end; a second tidying for the first |
 //! | [`PieceWriter`]'s own `write`, and the sync of its file at the beginning of [`finish_piece`](Store::finish_piece) | nobody: they work on a file of their own |
@@ -118,7 +120,10 @@
 //! sound. So [`Store::close`] writes down where it ended, in the file `closed`, and an index without that word
 //! for exactly this log is deleted before anything reads it, and made again.
 use crate::{
-    files::{Durability, File, Files},
+    files::{
+        noted::{Noted, Notes},
+        Durability, File, Files,
+    },
     index::{least_room, Commit, Fact, Index, Walk},
     log::{self, Aside, Damage, Log, Reader, Which, LOOSE, PIECES},
     turns::Turns,
@@ -138,6 +143,9 @@ mod again;
 mod change;
 #[cfg(feature = "check")]
 mod check;
+mod copied;
+#[cfg(feature = "check")]
+mod copy_check;
 mod found;
 mod losses;
 mod lost;
@@ -150,6 +158,14 @@ pub use again::{Broke, Halt, IndexNews, Trouble};
 pub use change::Kept;
 #[cfg(feature = "check")]
 pub use check::Checked;
+#[cfg(any(unix, windows))]
+pub use copied::place_for_a_copy;
+pub use copied::{Copied, Copying, FromACopy};
+pub(crate) use copied::{FROM as FROM_A_COPY, NOTES as COPY_NOTES};
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
+pub use copy_check::check_copy_in;
+#[cfg(feature = "check")]
+pub use copy_check::{check_copy, CopyChecked, NotRight};
 use found::Found;
 #[cfg(feature = "check")]
 pub use found::{is_one_loss, not_told, NotTold};
@@ -158,11 +174,11 @@ pub use lost::Counts;
 pub use pieces::PieceWriter;
 pub use read::{Text, Voice};
 
-/// The files as the log gets them: the same ones, but where a test plants a mistake.
+/// The files as the log gets them: the same ones, but that a copy hears what is written to them, and where a test plants a mistake.
 #[cfg(not(feature = "mistakes"))]
-type LogFiles<F> = F;
+type LogFiles<F> = Noted<F>;
 #[cfg(feature = "mistakes")]
-type LogFiles<F> = mistakes::MistakenFiles<F>;
+type LogFiles<F> = Noted<mistakes::MistakenFiles<F>>;
 
 /// What only a store writes that was used: that something was lost, or that names of facts are on their way. A first open that
 /// was cut short leaves none of these. It may leave the index and the notes of how far the logs go, so those say nothing by being
@@ -202,6 +218,9 @@ pub struct Settings {
     /// the 8 MB that are taken by itself, looking up a statement takes about 8 reads of the file instead of 2, and a put of one
     /// row writes about 280 KB instead of 57, five times as much; with 1 MB it is twice as much. More sizes are in the words of `RedbIndex::open_with_cache`.
     pub index_cache: Option<usize>,
+    /// The time by the caller's clock, for the store has none and reads it as a number only, as `first_held`. It counts in one case: where the folder is a
+    /// copy that is put back, it is written down as the time of that ([`FromACopy::put_back`]).
+    pub now: u64,
     /// The mistake a test plants.
     #[cfg(feature = "mistakes")]
     pub mistake: Option<mistakes::Mistake>,
@@ -213,6 +232,7 @@ impl Default for Settings {
             log: log::Settings::default(),
             flush_every: 64,
             index_cache: None,
+            now: 0,
             #[cfg(feature = "mistakes")]
             mistake: None,
         }
@@ -245,7 +265,7 @@ pub struct Opening {
     /// the whole log and writes nothing.
     ///
     /// A limit: damage in the last end record before the place that the index covers is told by no open that keeps its index, and the
-    /// first one does not tell it either. Whoever reads a damaged record gets "damaged", and [`Store::check`] names it. But not a wrong
+    /// first one does not tell it either. Whoever reads a damaged record gets "damaged", and `Store::check` (feature `check`) names it. But not a wrong
     /// byte in the 16 of that end record's mark, which say nothing there: nothing is lost by it.
     pub damage: Vec<Damage>,
     /// Files of pieces that were being written or removed, now gone.
@@ -329,6 +349,9 @@ pub struct Opening {
     /// The files of a log that was lost and begun anew ([`log::Settings::begin_lost_anew`]). They are told of at every
     /// open until [`Store::remove_aside`] removes them.
     pub aside: Vec<Aside>,
+    /// **This store was put back from a copy** ([`Store::begin_copy`]), and when. Every open says it from then on, for good; of several the last one counts. A
+    /// copy has an older state of everything: what was erased, deleted or replaced after it was made is there again.
+    pub from_a_copy: Option<FromACopy>,
 }
 
 /// What an open says of files of bytes whose record was lost. The store neither removes them nor reads them again,
@@ -373,8 +396,12 @@ pub struct Store<F: Files, I, R> {
     reserve: AtomicU64,
     /// The pieces that are being written or removed.
     writing: Arc<Mutex<HashSet<Id>>>,
+    /// A copy is being made.
+    copying: AtomicBool,
+    /// What the log writes while that is so.
+    notes: Notes,
     #[cfg(feature = "mistakes")]
-    mistaken: Arc<LogFiles<F>>,
+    mistaken: Arc<mistakes::MistakenFiles<F>>,
     /// Let go last.
     lock: Option<Box<dyn Any + Send + Sync>>,
 }
@@ -411,17 +438,20 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         settings: Settings,
     ) -> Result<(Self, Opening)> {
         #[cfg(not(feature = "mistakes"))]
-        let log_files = files.clone();
+        let log_files = Arc::new(Noted::new(files.clone()));
         #[cfg(feature = "mistakes")]
-        let log_files = Arc::new(LogFiles::new(files.clone(), settings.mistake));
+        let log_files = Arc::new(Noted::new(Arc::new(mistakes::MistakenFiles::new(files.clone(), settings.mistake))));
 
         // before the index or the word of a close is touched
         log::refuse_newer(&*log_files)?;
+        // and before anything is mended: a copy that is not whole is no store
+        let from_a_copy = copied::at_open(&*files, settings.now)?;
         // what an earlier open found and did not tell, for it gave an error or was killed
         let mut found = Found::read(&*files)?;
         let mut opened = Self::open_now(files.clone(), log_files, index, rule, settings, &mut found);
         match &mut opened {
-            Ok((store, _)) => {
+            Ok((store, opening)) => {
+                store.opened_as_a_copy(from_a_copy, opening);
                 let mut w = store.log.write().unwrap_or_else(std::sync::PoisonError::into_inner);
                 w.told = found.is_told(&*files).then(|| w.log.covers());
             }
@@ -608,8 +638,10 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             stopped: AtomicBool::new(false),
             reserve: AtomicU64::new(reserve),
             writing: Arc::default(),
+            copying: AtomicBool::new(false),
+            notes: log_files.notes.clone(),
             #[cfg(feature = "mistakes")]
-            mistaken: log_files,
+            mistaken: log_files.files.clone(),
             lock: None,
         };
         if waits {

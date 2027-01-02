@@ -19,7 +19,7 @@
 //! **An iPhone that refuses the lock.** Whether one does is not known: CIRISPersist#100 was put down to `flock`, but
 //! what helped there was about opening the file. An app that does not start would be worse than a store without this
 //! guard, for no other app gets at its files (an extension does, where the app shares the folder with one). So there,
-//! and nowhere else, the store goes on, and [`ALONE`] keeps a second open in the same process out;
+//! and nowhere else, the store goes on, and a list in this process keeps a second open in the same process out;
 //! [`Lock::keeps_others_out`] says so. The lock of `fcntl` would be no way out: Apple's system asks the same question
 //! of its sandbox for both, and that lock is lost when the process closes any copy of the file.
 use crate::{Error, Result};

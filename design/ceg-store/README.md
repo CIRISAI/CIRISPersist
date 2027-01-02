@@ -9,6 +9,7 @@ This page says what a host has to know. Each part names the page or the call tha
 |---|---|
 | know what happens to the store of an older release | [MOVE.md](MOVE.md) |
 | replace a place where your code names SQLite or Postgres | [HOSTS.md](HOSTS.md) |
+| copy a running store on a server, or start a node on a copy | [COPY.md](COPY.md) |
 | use the calls that were made for Edge | [EDGE_DOORS.md](EDGE_DOORS.md) |
 | look into a store's files without a node | [`ceg-store/TOOL.md`](../../ceg-store/TOOL.md) |
 | know how the store is built and what was proved of it | [STEP2.md](STEP2.md), [DESIGN.md](DESIGN.md) |
@@ -48,6 +49,21 @@ only then changes over. It returns when that is done, so **a node does not serve
 
 A loss is never silent and never told as "not there": what the store cannot read is an error that says so, and what it knows to be
 lost is in the news at every start until a host has judged it.
+
+## A copy of the store
+
+For servers. `Engine::copy_store(folder)` copies the store to a folder of the same machine while the node runs, and
+`Engine::check_store_copy(folder)` reads a copy through and names what is wrong with it. Do not copy the store's folder with
+another program while the node runs: its files would be of different moments.
+
+- A node that starts on a copy says so: `News::is_well()` is false and `Signal::PutBackFromACopy` comes at each open, until the
+  host has judged it with `Engine::copy_was_judged()`. Such a node has fallen back behind what it told others: let it fetch from
+  its peers before it signs.
+- No erasure reaches a copy, and a copy holds the node's private content with the key to it where that is a software key. Keep
+  it as you keep the store, and let it go in time.
+- It is not the way to hand a person their data on a phone: checking a copy takes some 500 MB of memory for 200,000 statements.
+
+[COPY.md](COPY.md) has the steps in their order, what a copy costs and what the host hears.
 
 ## Deleting a node's data
 

@@ -14,11 +14,18 @@ use super::{
 #[cfg(feature = "check")]
 use super::{Line, Table};
 use crate::{
-    files::{self, File as _, Files},
+    files::{
+        self,
+        noted::{Noted, NotedFile, Places},
+        File as _, Files,
+    },
     types::{At, Entry, Held, Id, Key, Number, Position, Space},
     Error, Result,
 };
-use redb::{Builder, Database, Durability, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{
+    Builder, Database, Durability, ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata,
+    TableDefinition,
+};
 use std::{
     cmp::Reverse,
     collections::{BTreeSet, BinaryHeap},
@@ -184,9 +191,12 @@ fn damaged() -> Error {
 
 type Done<T> = std::result::Result<T, Fault>;
 
+/// redb, and its file below it.
+type Opened<F> = (Database, Arc<Blocks<NotedFile<<F as Files>::File>>>);
+
 /// The index in redb over a [`Files`].
 pub struct RedbIndex<F: Files> {
-    files: F,
+    files: Noted<F>,
     cache: usize,
     /// `None` only when a `reset` or an `open_again` failed half way, or an open found no room to begin one.
     db: Option<Database>,
@@ -241,7 +251,7 @@ impl<F: Files> RedbIndex<F> {
     /// under rule 0, and is stopped. [`Index::thrown_away`] says why it was not used, though it is still there, and `reset` deletes it and
     /// begins a new one. So whoever has to remember the reason can write it down first.
     pub fn look(files: F, cache: usize) -> Result<Self> {
-        let leave = Leave::default();
+        let (files, leave) = (Noted::new(Arc::new(files)), Leave::default());
         let mut thrown_away = None;
         let (db, meta) = match Self::existing(&files, cache, &leave) {
             Ok(Some((db, meta))) => (Some(db), meta),
@@ -255,7 +265,7 @@ impl<F: Files> RedbIndex<F> {
         Ok(RedbIndex { files, cache, db, meta, unsafe_yet: AtomicBool::new(false), stopped, leave, thrown_away })
     }
 
-    fn database(files: &F, file: F::File, cache: usize, leave: &Leave) -> Done<(Database, Arc<Blocks<F::File>>)> {
+    fn database(files: &Noted<F>, file: NotedFile<F::File>, cache: usize, leave: &Leave) -> Done<Opened<F>> {
         // Compare all the sums before redb is given anything: see `Blocks::open`. In a program that a panic ends this is done on
         // every volume, for there nothing catches redb's panic on a mix of two times, and as the file stays as it is the
         // program would end at every start. The price: 4 KB read at each open for every 4 MB of the index, and of 13,548 cuts in
@@ -277,7 +287,7 @@ impl<F: Files> RedbIndex<F> {
     /// process nothing catches it.
     ///
     /// Unless it gives an index it has changed nothing in the file, and closing redb changes nothing any more: see [`Blocks::accept`].
-    fn existing(files: &F, cache: usize, leave: &Leave) -> Result<Option<(Database, Meta)>> {
+    fn existing(files: &Noted<F>, cache: usize, leave: &Leave) -> Result<Option<(Database, Meta)>> {
         let Some(file) = files.open(FILE, false)? else { return Ok(None) };
         // emptied, for it was damaged or a sync of it failed: redb would begin a new one in it
         if file.size()? == 0 {
@@ -298,7 +308,7 @@ impl<F: Files> RedbIndex<F> {
     }
 
     /// Throw away what is there and make an empty index.
-    fn fresh(files: &F, cache: usize, leave: &Leave, rule_version: u64) -> Result<(Database, Meta)> {
+    fn fresh(files: &Noted<F>, cache: usize, leave: &Leave, rule_version: u64) -> Result<(Database, Meta)> {
         files.delete(FILE)?;
         let file = files.open(FILE, true)?.ok_or(Error::Invalid("a file that was created is not there"))?;
         let meta = Meta { rule_version, ..Meta::default() };
@@ -522,6 +532,11 @@ impl<F: Files> Index for RedbIndex<F> {
         self.meta = self.with(|db| apply(db, commit, self.meta))?;
         self.unsafe_yet.store(true, Ordering::Release);
         Ok(())
+    }
+
+    fn written(&self, go_on: bool) -> Option<Places> {
+        // it has one file
+        self.files.notes.take(go_on).map(|notes| notes.into_values().flatten().collect())
     }
 
     #[cfg(feature = "check")]
@@ -793,6 +808,11 @@ impl<F: Files> Index for RedbIndex<F> {
             }
             Ok(())
         })
+    }
+
+    /// The engine keeps both numbers, so this reads next to nothing.
+    fn counts(&self) -> Result<(u64, u64)> {
+        self.read(|t| Ok((t.open_table(ROWS)?.len()?, t.open_table(FACTS)?.len()?)))
     }
 
     #[cfg(feature = "check")]

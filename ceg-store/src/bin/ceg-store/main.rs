@@ -18,8 +18,6 @@ mod export;
 #[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod list;
 #[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
-mod look;
-#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod raw;
 #[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod say;
@@ -27,6 +25,8 @@ mod say;
 mod show;
 #[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 mod view;
+#[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
+use ceg_store::files::look;
 
 #[cfg(not(all(feature = "redb", feature = "check", any(unix, windows))))]
 fn main() {
