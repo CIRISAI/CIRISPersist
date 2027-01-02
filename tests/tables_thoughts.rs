@@ -1472,4 +1472,46 @@ mod below {
             .unwrap();
         assert_eq!(ids(&svc, all()).await, ["th-4", "th-3", "th-1", "th-0"]);
     }
+
+    /// A list says how many records it left out, and whether the store lost facts it cannot count. SQLite errs instead, so it says 0.
+    #[tokio::test]
+    async fn a_list_says_how_many_it_left_out() {
+        let (_keep, sql_tasks, sqlite) = on_sqlite().await;
+        let svc = on_ceg().await;
+        with_tasks(&sql_tasks, &["t"]).await;
+        with_tasks(&svc, &["t"]).await;
+        for i in 0..5 {
+            let mut th = thought(&format!("th-{i}"), "t", ThoughtStatus::Pending, "occ");
+            th.updated_at = at(i);
+            sqlite.upsert_thought(th.clone()).await.unwrap();
+            svc.upsert_thought(th).await.unwrap();
+        }
+        let mut by_task = all();
+        by_task.source_task_id = Some("t".into());
+        let page = sqlite
+            .list_thoughts(by_task.clone(), None, 10)
+            .await
+            .unwrap();
+        assert_eq!((page.left_out, page.may_lack), (0, false));
+        let page = svc.list_thoughts(by_task.clone(), None, 10).await.unwrap();
+        assert_eq!(
+            (page.items.len(), page.left_out, page.may_lack),
+            (5, 0, false)
+        );
+        let key = keys_saying(&svc, "THOUGHTS", "\"thought_id\":\"th-2\"")
+            .await
+            .remove(0);
+        svc.for_tests()
+            .put_fact("THOUGHTS", &key, b"not a record")
+            .await
+            .unwrap();
+        let page = svc.list_thoughts(by_task.clone(), None, 10).await.unwrap();
+        assert_eq!((page.items.len(), page.left_out), (4, 1));
+        spoil(&svc, "th-3").await;
+        let page = svc.list_thoughts(by_task.clone(), None, 10).await.unwrap();
+        assert_eq!((page.items.len(), page.left_out), (3, 2));
+        svc.for_tests().count_one_more_loss();
+        let page = svc.list_thoughts(by_task, None, 10).await.unwrap();
+        assert!(page.may_lack);
+    }
 }

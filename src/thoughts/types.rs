@@ -237,6 +237,12 @@ pub struct ThoughtListPage {
     pub items: Vec<Thought>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<ThoughtCursor>,
+    /// How many records that could not be read this answer left out. 0 where nothing is missing, and always 0 on SQLite, which gives an error instead.
+    #[serde(default)]
+    pub left_out: u32,
+    /// The store lost facts and does not know which: the list may lack records that were never counted.
+    #[serde(default)]
+    pub may_lack: bool,
 }
 
 #[cfg(test)]

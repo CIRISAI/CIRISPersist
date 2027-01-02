@@ -1311,4 +1311,55 @@ mod below {
         f.deadline_before = Some(at(1_000));
         assert_eq!(ids(&svc, f).await, ["t-4", "t-3", "t-1", "t-0"]);
     }
+
+    /// A list says how many records it left out, and whether the store lost facts it cannot count. SQLite errs instead, so it says 0.
+    #[tokio::test]
+    async fn a_list_says_how_many_it_left_out() {
+        let (_keep, sqlite) = on_sqlite().await;
+        let svc = on_ceg().await;
+        for i in 0..5 {
+            let mut t = ticket(&format!("t-{i}"), TicketStatus::Pending);
+            t.last_updated = at(i);
+            t.deadline = Some(at(100 + i));
+            sqlite.upsert_ticket(t.clone()).await.unwrap();
+            svc.upsert_ticket(t).await.unwrap();
+        }
+        let mut due = all();
+        due.deadline_before = Some(at(1_000));
+        let page = sqlite.list_tickets(all(), None, 10).await.unwrap();
+        assert_eq!((page.left_out, page.may_lack), (0, false));
+        let page = svc.list_tickets(all(), None, 10).await.unwrap();
+        assert_eq!(
+            (page.items.len(), page.left_out, page.may_lack),
+            (5, 0, false)
+        );
+        let mut found = None;
+        for key in svc.for_tests().fact_keys("TICKETS").await.unwrap() {
+            let raw = svc
+                .for_tests()
+                .fact("TICKETS", &key)
+                .await
+                .unwrap()
+                .unwrap();
+            if String::from_utf8_lossy(&raw).contains("\"ticket_id\":\"t-2\"") {
+                found = Some(key);
+            }
+        }
+        svc.for_tests()
+            .put_fact("TICKETS", &found.unwrap(), b"not a record")
+            .await
+            .unwrap();
+        for f in [all(), due.clone()] {
+            let page = svc.list_tickets(f, None, 10).await.unwrap();
+            assert_eq!((page.items.len(), page.left_out), (4, 1));
+        }
+        spoil(&svc, "t-3").await;
+        for f in [all(), due.clone()] {
+            let page = svc.list_tickets(f, None, 10).await.unwrap();
+            assert_eq!((page.items.len(), page.left_out), (3, 2));
+        }
+        svc.for_tests().count_one_more_loss();
+        let page = svc.list_tickets(due, None, 10).await.unwrap();
+        assert!(page.may_lack);
+    }
 }
