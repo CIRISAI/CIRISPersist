@@ -74,6 +74,10 @@ impl fmt::Display for Error {
             Error::CopyNotWhole { file: None } => {
                 f.write_str("this folder is a copy of a store that was never finished, and no store")
             }
+            Error::CopyNotWhole { file: Some(file) } if file == crate::store::FROM_A_COPY => f.write_str(
+                "this folder came from a copy, and the word of a copy (`copied`) is in it again: either a copy was put over this store, or the disk \
+                 brought `copied` back after a power cut. Nothing was changed. COPY.md says what to do",
+            ),
             Error::CopyNotWhole { file: Some(file) } => {
                 write!(
                     f,

@@ -261,6 +261,9 @@ pub enum Signal {
     },
     /// **The store takes no writes any more until it is opened anew**, and goes on answering reads ([`StoppedForWrites`]).
     StoppedForWrites,
+    /// **This store was put back from a copy, and the host has not judged yet what that means** ([`super::FromACopy`]), so its state is an older one. At each
+    /// open until it calls [`crate::Engine::copy_was_judged`].
+    PutBackFromACopy,
     /// The store's index broke while it ran. The news says whether it was made again (`News::index`).
     IndexBroke,
     /// The move from the older store left out so many damaged rows, by the host's word ([`super::News::left_at_move`]). At each open, as long as nobody has
@@ -753,8 +756,12 @@ impl Absence {
                  left, and some of its answers may be wrong. Ask the engine for its store_news()"
             );
         }
-        let from = found.from_a_copy.filter(|from| !from.judged);
-        if let Some(from) = from.map(super::FromACopy::from) {
+        let from = found.from_a_copy.map(super::FromACopy::from);
+        if let Some(from) = from.filter(|from| from.judged) {
+            tracing::info!(made = %from.made, put_back = %from.put_back, "ceg: this store came from a copy, and the host has judged that");
+        }
+        let from = from.filter(|from| !from.judged);
+        if let Some(from) = from {
             tracing::warn!(
                 made = %from.made, put_back = %from.put_back,
                 "ceg: THIS STORE WAS PUT BACK FROM A COPY, so its state is an older one. Let the node fetch from its peers first: until then \
@@ -765,6 +772,9 @@ impl Absence {
             tracing::error!(damage = ?d, "ceg: a part of the log cannot be read");
         }
         let this = Self(Arc::new(state));
+        if from.is_some() {
+            this.met().send(Signal::PutBackFromACopy);
+        }
         if records_lost || !this.0.at_open.is_empty() {
             this.met().send(Signal::AtOpen { records_lost });
         }

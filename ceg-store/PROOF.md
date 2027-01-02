@@ -303,7 +303,9 @@ same.
 ### Box 6: what takes the room
 
 **The copy of a running store** (`src/store/copied.rs`, `src/files/noted.rs`) is 60 KB of it: 1,049,128 bytes before it, 1,110,248 with it. It has no feature of its own. There is one build for all hosts, for a second one without it
-would have to be tested as well, and a host with the wrong one has no copies. So the limit of the test is what was measured, rounded up to the next 16 KB: what comes in by mistake is still seen.
+would have to be tested as well, and a host with the wrong one has no copies. 
+**The limit is what the crate needs, rounded up to the next 16 KB**: `TARGET` in `tests/proof_size.rs`, 68 times 16 KB = 1,114,112 bytes. So what comes in by mistake is still seen. Who adds a part that needs more measures it (`cargo test --release --test proof_size -- --include-ignored --nocapture`),
+sets `TARGET` to the next 16 KB above, and writes here and in the table of the six boxes what the part costs.
 
 What follows is from before it.
 

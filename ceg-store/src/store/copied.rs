@@ -64,7 +64,7 @@ const MAKING: &str = "copying";
 /// It is whole.
 pub(super) const COPIED: &str = "copied";
 /// This store was a copy.
-const FROM: &str = "from-a-copy";
+pub(crate) const FROM: &str = "from-a-copy";
 /// What only this file writes.
 pub(crate) const NOTES: [&str; 3] = [MAKING, COPIED, FROM];
 /// The store's files that no copy has. The last is that of a move from an older store.
@@ -196,6 +196,8 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     /// `Error::Invalid`: there is something in that place, or another copy is being made, which goes on until its [`Copying`] has ended. Nothing was done. `Error::Full`: there is not room for all of it, with 16 MB to spare. All of that is
     /// asked for before the first byte is copied, and what is still missing before each file.
     ///
+    /// A copy into a folder is made with what [`place_for_a_copy`] gives. Other [`Files`] go round what it asks: whether that is the store's own folder, and who can read it.
+    ///
     /// **No erasure reaches a copy.**
     pub fn begin_copy<'a, T: Files>(&'a self, to: &'a T) -> Result<Copying<'a, F, I, R, T>> {
         let (there, others) = of_a_store(to)?;
@@ -222,7 +224,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         Ok(copying)
     }
 
-    /// All three steps.
+    /// All three steps. `to` is as for [`Store::begin_copy`]: into a folder with what [`place_for_a_copy`] gives.
     pub fn copy_into<T: Files>(&self, to: &T, now: u64) -> Result<Copied> {
         let mut copying = self.begin_copy(to)?;
         copying.take_logs(now)?;
@@ -335,7 +337,12 @@ impl<F: Files, I: Index, R: Rule, T: Files> Copying<'_, F, I, R, T> {
                     self.behind.insert(name);
                     continue;
                 }
-                let Some(n) = self.bring(&name, places)? else { continue };
+                let Some(n) = self.bring(&name, places)? else {
+                    // It went just now. What was noted of it is used up, so one that gets this name is copied whole. What the copy has of it
+                    // goes in the last step
+                    self.behind.insert(name);
+                    continue;
+                };
                 bytes += n;
                 self.have.insert(name.clone());
                 self.new.insert(name.clone());
@@ -406,7 +413,7 @@ impl<F: Files, I: Index, R: Rule, T: Files> Copying<'_, F, I, R, T> {
     }
 
     /// Copy what was written since, and the small notes of the store. **Every change waits for this**, reads do not. `now`: the time by the caller's clock, which
-    /// the copy says it was made at.
+    /// the copy says it was made at. After an error this copy can only be dropped.
     pub fn take_logs(&mut self, now: u64) -> Result<()> {
         if self.said.is_some() || self.tidying.is_none() {
             return Err(Error::Invalid("the logs of a copy a second time"));
@@ -423,7 +430,11 @@ impl<F: Files, I: Index, R: Rule, T: Files> Copying<'_, F, I, R, T> {
         let numbers = store.numbers().ok();
         let (statements, facts) = (numbers.map(|n| n.0), numbers.map(|n| n.1));
         self.said = Some(Copied { made: now, statements, facts, ..Copied::default() });
-        self.round(false)?;
+        if let Err(e) = self.round(false) {
+            // neither the last step nor this one again: what was noted is used up
+            (self.said, self.tidying) = (None, None);
+            return Err(e);
+        }
         drop(w);
         self.tidying = None;
         Ok(())

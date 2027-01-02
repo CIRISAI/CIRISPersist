@@ -160,8 +160,8 @@ pub use change::Kept;
 pub use check::Checked;
 #[cfg(any(unix, windows))]
 pub use copied::place_for_a_copy;
-pub(crate) use copied::NOTES as COPY_NOTES;
 pub use copied::{Copied, Copying, FromACopy};
+pub(crate) use copied::{FROM as FROM_A_COPY, NOTES as COPY_NOTES};
 #[cfg(all(feature = "redb", feature = "check", any(unix, windows)))]
 pub use copy_check::check_copy_in;
 #[cfg(feature = "check")]

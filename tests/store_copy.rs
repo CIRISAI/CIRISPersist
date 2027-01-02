@@ -19,7 +19,7 @@ use ciris_persist::ask::produce::{
     content_row, file_row, ContentFacts, FileAddress, FileBody, FoundedRoom, GroupKind, RoomVoice,
 };
 use ciris_persist::federation::edition2::names::RowId;
-use ciris_persist::store::ceg::{CegBackend, StoreCopy, WrongInCopy};
+use ciris_persist::store::ceg::{CegBackend, Signal, StoreCopy, WrongInCopy};
 use ciris_persist::{BackendDispatch, Engine};
 use ciris_verify_core::cde::Value;
 use erase_scene::*;
@@ -268,6 +268,14 @@ async fn a_copy_put_back_answers_as_the_first_did() {
             (news.is_well(), from.judged),
             (start == 2, start == 2),
             "{news:?}"
+        );
+        // the host that listens only to signals hears it too
+        let mut signals = node.store_signals().unwrap();
+        let sent: Vec<_> = std::iter::from_fn(|| signals.try_recv().ok()).collect();
+        assert_eq!(
+            sent.contains(&Signal::PutBackFromACopy),
+            start < 2,
+            "start {start}: {sent:?}"
         );
         if start == 1 {
             assert!(node.copy_was_judged().await.unwrap());

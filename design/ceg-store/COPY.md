@@ -44,6 +44,8 @@ It asks for as much room as the store takes and 16 MB more, **all of it before t
 
 **One copy at a time.** A second call is refused while one is made. **A call that was cancelled goes on to its end**, and holds its place until then.
 
+**Copy to a disk of this machine**, and take the copy elsewhere when it is done. A network folder that hangs holds the call for as long as it hangs: no other copy can be made, nothing is tidied, and if it is at the moment when writers are held, they wait too.
+
 **On Windows** the crate's own tests run on real files, and there a blob and segments of the logs are removed while they are copied. Not tried there: the node itself with a copy, and a copy while another program (a virus scanner, a backup) has files of the
 store open.
 
@@ -102,14 +104,18 @@ blob by its hash, a record by its kind. No text and no key of a record is in its
 The first start compares the files with the list, writes down that the store came from a copy, and takes `copied` away. Files of blobs that no record names are removed, unless records are lost. If it is killed in the middle the next start goes on with it.
 
 **The files are compared whenever `copied` is there.** A copy that was put over a store, or over the store that came from that same copy, is refused, and nothing in the folder is changed. Where the disk does not keep its word about syncs, a power cut can
-bring `copied` back after the store went on. Then the start refuses that store too, for nothing tells the two apart. Who knows that no copy was put there takes the file away by hand.
+bring `copied` back after the store went on. Then the start refuses that store too, for nothing tells the two apart, and the error says so: either a copy was put over this store, or the disk brought `copied` back after a power cut. What to do then:
+
+1. Keep a copy of the whole folder first, made with the tools of the system.
+2. Was a copy put over the store? Then the folder is a mixture of two. Put the store's folder back that was moved away, or another copy into an empty place.
+3. Only if nobody did that: take the file `copied` away, and no other, and start the node. **On a folder that is a mixture this opens the mixture**, and nothing says later that it is one.
 
 **A file is missing or has another length:** the start is refused, and the error has the file's name. Take another copy. Who has no other one and wants what there is takes the file `copied` away by hand: then the folder is a store that lost a file. It opens,
 the news name what is damaged, and nothing says that it came from a copy.
 
 ### What the host hears
 
-`News::from_a_copy: Option<FromACopy>` with `made`, `put_back` and `judged`, at every start from then on, for good. Until it is judged each start also writes one warning with both times into the log. After a second copy it is the later one, and not judged. **`News::is_well()` is false until the host
+`News::from_a_copy: Option<FromACopy>` with `made`, `put_back` and `judged`, at every start from then on, for good. Until it is judged each start also sends `Signal::PutBackFromACopy` and writes one warning with both times into the log; once it is judged the log has an information in its place, and no signal comes. After a second copy it is the later one, and not judged. **`News::is_well()` is false until the host
 has called `Engine::copy_was_judged()`**, once. Persist never calls it: only the host can know.
 
 The state is an older one. What a host has to judge:

@@ -313,9 +313,11 @@ mod tests {
         }
     }
 
-    /// Each open of a store that came from a copy says so in the log, once and with both times, until it is judged. Another store says nothing of it.
+    /// Each open of a store that came from a copy warns of it in the log, once and with both times, and sends a signal, until it is judged. Then the log has an information,
+    /// which asks for nothing. Another store says nothing of it.
     #[test]
     fn the_log_says_it_until_it_is_judged() {
+        use crate::store::ceg::Signal;
         #[derive(Clone, Default)]
         struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
         impl std::io::Write for Sink {
@@ -338,18 +340,21 @@ mod tests {
                 from_a_copy,
                 ..Default::default()
             };
-            tracing::subscriber::with_default(log, || {
-                drop(crate::store::ceg::lost::Absence::new(&opening, None));
+            let absence = tracing::subscriber::with_default(log, || {
+                crate::store::ceg::lost::Absence::new(&opening, None)
             });
+            let mut signals = absence.signals();
+            let sent: Vec<_> = std::iter::from_fn(|| signals.try_recv().ok()).collect();
             let said = sink.0.lock().unwrap().clone();
-            String::from_utf8(said).unwrap()
+            (String::from_utf8(said).unwrap(), sent)
         };
         let from = |judged| ceg_store::store::FromACopy {
             made: 86_400_000,
             put_back: 2 * 86_400_000,
             judged,
         };
-        let said = says(Some(from(false)));
+        let (said, sent) = says(Some(from(false)));
+        assert_eq!(sent, [Signal::PutBackFromACopy]);
         assert_eq!(said.matches("PUT BACK FROM A COPY").count(), 1, "{said}");
         assert!(
             said.contains("WARN") && said.contains("copy_was_judged"),
@@ -359,8 +364,14 @@ mod tests {
             said.contains("1970-01-02") && said.contains("1970-01-03"),
             "{said}"
         );
-        assert_eq!(says(Some(from(true))), "");
-        assert_eq!(says(None), "");
+        let (said, sent) = says(Some(from(true)));
+        assert_eq!(sent, []);
+        assert!(said.contains("INFO") && !said.contains("WARN"), "{said}");
+        assert!(
+            said.contains("1970-01-03") && !said.contains("copy_was_judged"),
+            "{said}"
+        );
+        assert_eq!(says(None), (String::new(), vec![]));
     }
 
     /// The key of a record can be secret, and is in no words.
