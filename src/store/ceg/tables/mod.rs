@@ -717,6 +717,12 @@ fn walk(
 
 /// Every table. What moves a store over goes through it, and a table that is not here is not moved.
 pub(crate) const ALL: &[&Table] = &[
+    #[cfg(feature = "cirislens_tasks")]
+    &tasks::TASKS,
+    #[cfg(feature = "cirislens_thoughts")]
+    &thoughts::THOUGHTS,
+    #[cfg(feature = "cirislens_tickets")]
+    &tickets::TICKETS,
     #[cfg(feature = "secrets")]
     &secrets::SECRETS,
     #[cfg(feature = "secrets")]
