@@ -238,6 +238,7 @@ pub struct ThoughtListPage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<ThoughtCursor>,
     /// How many records that could not be read this answer left out. 0 where nothing is missing, and always 0 on SQLite, which gives an error instead.
+    /// Of this page alone. A record at the edge of a page can be counted on both, so a sum over pages can be too high, never too low.
     #[serde(default)]
     pub left_out: u32,
     /// The store lost facts and does not know which: the list may lack records that were never counted.

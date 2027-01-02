@@ -105,3 +105,16 @@ that is just being started can keep it a moment longer, and one made by `fork` t
   lock as long as it is open.
 - If an iPhone refuses the lock, the store opens all the same, keeps a second open in the same process out by itself, and says in the log that other programs
   are not kept out. In the app's own folder there are none. Everywhere else a store without a lock does not open.
+
+## Resetting a node
+
+The store of `x.db` is the folder `x.db.ceg`. The old file keeps its name, and it holds the old content until the start after the move has
+emptied it. So a host that deletes a node's data goes in this order:
+
+1. Close the engine, and wait until it is closed.
+2. Delete the old file, with its `-wal` and `-shm`.
+3. Delete the folder, whole.
+
+In another order a reset that is cut off half way can leave the old file without the folder, and the next start finds an old store to move:
+what the person deleted would be back. In this order the worst is a reset that is not finished. A call that does all of it is to come
+(CIRISPersist#1447).
