@@ -56,7 +56,7 @@ impl Place {
         }
     }
 
-    #[cfg(feature = "postgres")]
+    #[cfg(all(feature = "postgres", not(feature = "ceg-under-test")))]
     async fn postgres() -> Option<Self> {
         let (dsn, base, name) = fresh_pg::fresh_pg().await?;
         let dir = tempfile::tempdir().expect("a folder");

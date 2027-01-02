@@ -56,7 +56,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest as _, Sha256};
 
 use super::blobs::facts::{decode, encode, is_there, number, under, Batch};
-use super::CegStore;
+use super::{disk_takes_none, CegStore};
 
 type Kept<T> = Result<T, StoreError>;
 
@@ -632,7 +632,8 @@ impl Serving {
 
 /// **Put the lists of these tables right**, for a store that lost facts, before anybody else has it. A place without its record goes, or its parent could never be deleted
 /// and the record written anew would stand in the list twice; a record that is missing in a list comes back into it. The places of a record that cannot be read stay,
-/// and so does a fact of the table as a whole that is kept among its lists: its key is no longer than a record's.
+/// also where only the disk gives an error for it, and so does a fact of the table as a whole that is kept among its lists: its key is no longer than a record's.
+/// A disk that takes no write keeps no node from its start: the lists stay as they are, and the next open puts them right.
 /// How many facts were written for it.
 pub(super) fn put_right(store: &CegStore, tables: &[&Table]) -> Kept<usize> {
     let mut all = 0;
@@ -641,7 +642,7 @@ pub(super) fn put_right(store: &CegStore, tables: &[&Table]) -> Kept<usize> {
         walk(store, table.rows, &[], &[], &mut |key| {
             match table.get(store, key) {
                 Ok(Some(row)) => wanted.extend(table.places_of(&row, key)),
-                Err(StoreError::Damaged { .. } | StoreError::Invalid(_)) => {
+                Err(StoreError::Damaged { .. } | StoreError::Invalid(_) | StoreError::Io(_)) => {
                     unread.insert(key.to_vec());
                 }
                 read => drop(read?),
@@ -663,14 +664,25 @@ pub(super) fn put_right(store: &CegStore, tables: &[&Table]) -> Kept<usize> {
             }
             Ok(true)
         })?;
-        all += wanted.len() + gone.len();
+        let changes = wanted.len() + gone.len();
         let mut batch = Batch::default();
         gone.into_iter()
             .for_each(|place| batch.delete(table.lists, place));
         wanted
             .into_iter()
             .for_each(|place| batch.put(table.lists, place, vec![]));
-        batch.write(store)?;
+        match batch.write(store) {
+            Err(e) if disk_takes_none(&e) => {
+                tracing::warn!(
+                    table = table.name,
+                    error = %e,
+                    "ceg: the disk takes no write, so lists of this device's own records wait for the next start to be put right"
+                );
+                break;
+            }
+            done => drop(done?),
+        }
+        all += changes;
     }
     Ok(all)
 }

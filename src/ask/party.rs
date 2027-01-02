@@ -404,7 +404,8 @@ where
         let head = heads.get(id).or_else(|| behind.get(id))?;
         Some((head.family.as_str(), &head.names))
     };
-    let mut tips: Vec<RowId> = uncovered(&mine, row);
+    // the type is named: on Apple's systems the compiler doesn't come to an end looking for it (#1426)
+    let mut tips: Vec<RowId> = uncovered::<BTreeSet<RowId>>(&mine, row);
     if tips.len() > MAX {
         // The key's own record first (its signatures stay checkable), then its
         // leaf vouches, then the bindings of agents and nodes, then the rest,
@@ -654,7 +655,7 @@ where
             .get(id)
             .map(|(family, before)| (family.as_str(), before))
     };
-    let tips: BTreeSet<RowId> = uncovered(&all, row).into_iter().collect();
+    let tips: BTreeSet<RowId> = uncovered::<Vec<RowId>>(&all, row).into_iter().collect();
     mine.retain(|(_, id)| tips.contains(id));
     mine.sort_unstable_by(|a, b| b.cmp(a));
     Ok(RoomTips {

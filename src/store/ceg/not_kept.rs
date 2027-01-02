@@ -46,7 +46,7 @@ const SAYS_WITHOUT_LOOKING: &[(&str, &[&str])] = &[
         ],
     ),
     ("no store does it yet, and it says so", &["decapsulate_secrets_in_parameters"]),
-    ("it opens the store", &["open", "open_in_memory"]),
+    ("it opens the store", &["open_in_memory", "open_with"]),
 ];
 
 /// The functions that refuse by name, each with a word of what is not kept.

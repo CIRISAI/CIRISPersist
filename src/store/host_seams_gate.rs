@@ -147,6 +147,12 @@ const VETTED: &[(&str, &str, usize, &str)] = &[
         "tokio-postgres' `Host::Unix` socket DSN exists only on unix; postgres is host-only",
     ),
     (
+        "store/moving/look.rs",
+        "cfg(windows)",
+        1,
+        "how SQLite reads the drive in a `file:` address; the move reads a file of SQLite, which a guest has not",
+    ),
+    (
         "store/sqlite_conn_model.rs",
         "cfg(target_os",
         1,
