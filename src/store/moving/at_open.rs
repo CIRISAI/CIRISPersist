@@ -2,7 +2,6 @@
 //! ([`under_way`]), from another thread, for its open waits for it.
 use std::ops::ControlFlow;
 use std::path::Path;
-use std::time::Instant;
 
 use parking_lot::Mutex;
 
@@ -54,7 +53,7 @@ pub(crate) fn before(folder: &Path) -> Result<Older, Refused> {
     let Some(old) = older_of(folder) else {
         return Ok(nothing);
     };
-    let (_runs, began) = (Runs, Instant::now());
+    let (_runs, began) = (Runs, crate::host::clock::monotonic_now());
     let mut told = false;
     let mut tell = |at| {
         *UNDER_WAY.lock() = Some(at);

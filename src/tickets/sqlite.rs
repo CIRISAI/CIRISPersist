@@ -388,7 +388,12 @@ impl TicketService for SqliteTicketBackend {
             } else {
                 None
             };
-            Ok(TicketListPage { items, next_cursor })
+            Ok(TicketListPage {
+                items,
+                next_cursor,
+                left_out: 0,
+                may_lack: false,
+            })
         })()
     }
 

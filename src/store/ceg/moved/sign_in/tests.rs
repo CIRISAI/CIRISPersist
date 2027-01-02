@@ -42,7 +42,7 @@ fn cert(n: i64) -> WaCert {
         parent_wa_id: full.then(|| "wa 1".into()),
         parent_signature: text("signature"),
         scopes: json!(["read", n]),
-        custom_permissions: full.then(|| json!(null)),
+        custom_permissions: full.then_some(json!(null)),
         adapter_id: text("adapter"),
         adapter_name: text("adapter's name"),
         adapter_metadata: full.then(|| json!({"deep": [[n]]})),

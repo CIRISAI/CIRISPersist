@@ -260,3 +260,191 @@ fn a_column_that_is_something_else_is_an_error_that_names_it() {
     row.set("x", f64::NAN).set("id", None::<String>);
     assert_eq!((row.cell("x"), row.cell("id")), (None, None));
 }
+
+type Done<T> = Result<T, super::super::Failed<crate::store::Error>>;
+
+/// The list of 600 notes, as a read has it.
+fn all(store: &CegStore, each: &dyn Fn(usize)) -> Done<Vec<(i64, String)>> {
+    let (list, mut all) = (of("x"), vec![]);
+    NOTES.each_in(store, &list, &list, &mut |row| {
+        all.push((row.int("at").unwrap(), row.text("id").unwrap().to_owned()));
+        each(all.len());
+        Ok(true)
+    })?;
+    Ok(all)
+}
+
+/// All of them once, the newest first.
+fn is_whole(all: &[(i64, String)]) -> bool {
+    let ids: std::collections::BTreeSet<_> = all.iter().map(|(_, id)| id).collect();
+    ids.len() == 600 && all.len() == 600 && all.windows(2).all(|two| two[0].0 > two[1].0)
+}
+
+async fn with_600() -> CegBackend {
+    let backend = CegBackend::open_in_memory().await.unwrap();
+    let begun = backend.store("a test", |store| {
+        let notes: Vec<_> = (0..600)
+            .map(|n| note(&n.to_string(), Some("x"), n))
+            .collect();
+        write(store, &notes);
+        Done::Ok(())
+    });
+    begun.await.unwrap();
+    backend
+}
+
+/// While a list is read its last record moves to its first place. The read by itself lacks it; a listing is done once more.
+#[tokio::test]
+async fn a_listing_lacks_no_record_that_moves_meanwhile() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    for listing in [false, true] {
+        let backend = with_600().await;
+        let passes = std::sync::Arc::new(AtomicUsize::new(0));
+        let seen = passes.clone();
+        let work = move |store: &CegStore| {
+            let pass = seen.fetch_add(1, SeqCst);
+            all(store, &|n| {
+                if (pass, n) == (0, 10) {
+                    write(store, &[note("0", Some("x"), 1_000)]);
+                }
+            })
+        };
+        let all = match listing {
+            false => backend.store("a test", work).await,
+            true => backend.listing("a test", work).await,
+        };
+        let all = all.unwrap();
+        assert_eq!(
+            (is_whole(&all), all.len()),
+            (listing, 599 + usize::from(listing))
+        );
+        assert_eq!(passes.load(SeqCst), 1 + usize::from(listing));
+    }
+}
+
+/// The same with a writer that never stops: a change can be under way when the read begins.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listing_beside_a_writer_is_whole() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let backend = std::sync::Arc::new(with_600().await);
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let writer = tokio::spawn({
+        let (backend, stop) = (backend.clone(), stop.clone());
+        async move {
+            let mut at = 1_000;
+            while !stop.load(SeqCst) {
+                let moved = backend.statements("a test", move |s| {
+                    let _alone = s.lock();
+                    write(s.store, &[note(&(at % 600).to_string(), Some("x"), at)]);
+                    Done::Ok(())
+                });
+                moved.await.unwrap();
+                at += 1;
+            }
+            at - 1_000
+        }
+    });
+    for _ in 0..150 {
+        let all = backend.listing("a test", |store| all(store, &|_| ())).await;
+        assert!(is_whole(&all.unwrap()));
+    }
+    stop.store(true, SeqCst);
+    assert!(writer.await.unwrap() > 20, "nobody wrote beside the lists");
+}
+
+/// A record that cannot be read is the error of a list, also where it is asked whether there is one. A list that serves the rest says so, and each answer is counted.
+#[tokio::test]
+async fn a_list_passes_over_nothing_unless_it_says_so() {
+    on_a_store(|store| {
+        write(store, &[note("a", Some("x"), 1), note("b", Some("x"), 2)]);
+        let mut batch = Batch::default();
+        batch.put(ROWS, NOTES.at(&["b"]), b"no record".to_vec());
+        batch.write(store).unwrap();
+        let list = of("x");
+        let invalid =
+            |said: Kept<()>| assert!(matches!(said, Err(StoreError::Invalid(_))), "{said:?}");
+        invalid(NOTES.each_in(store, &list, &list, &mut |_| Ok(true)));
+        invalid(NOTES.each_group_in(store, &list, &list, &mut |_| Ok(true)));
+        invalid(NOTES.each(store, &[], &mut |_| Ok(true)));
+        invalid(NOTES.first_in(store, &list).map(drop));
+        assert!(!store.absence().is_damaged(ROWS, &NOTES.at(&["b"])));
+        let (mut one, mut groups) = (vec![], vec![]);
+        let serving = NOTES.serving("list_by_role");
+        let each = serving.each_in(store, &list, &list, &mut |row| {
+            one.push(row.text("id").unwrap().to_owned());
+            Ok(true)
+        });
+        each.unwrap();
+        let each = serving.each_group_in(store, &list, &list, &mut |group| {
+            groups.push(group.len());
+            Ok(true)
+        });
+        each.unwrap();
+        assert_eq!((one, groups), (vec!["a".to_owned()], vec![1]));
+        assert!(store.absence().is_damaged(ROWS, &NOTES.at(&["b"])));
+        assert_eq!(store.absence().given("list_by_role"), 2);
+    })
+    .await;
+}
+
+/// Facts that are gone leave no place without a record and no record without its place, and a record that cannot be read keeps its places.
+#[tokio::test]
+async fn lists_are_put_right_after_a_loss() {
+    on_a_store(|store| {
+        let notes = ["a", "b", "c", "d"].map(|id| note(id, Some("x"), 1));
+        write(store, &notes);
+        assert_eq!(put_right(store, &[&NOTES]).unwrap(), 0, "nothing was lost");
+        let place = |id: &str, at: i64| [&of("x")[..], &down(at), &NOTES.at(&[id])].concat();
+        let mut batch = Batch::default();
+        // the record of a, the place of b, the record of c that cannot be read, and for d a place that it had before
+        batch.delete(ROWS, NOTES.at(&["a"]));
+        batch.delete(LISTS, place("b", 1));
+        batch.put(ROWS, NOTES.at(&["c"]), b"no record".to_vec());
+        batch.put(LISTS, place("d", 9), vec![]);
+        // and the table's own number, which is no place
+        batch.put(LISTS, vec![4], b"a number".to_vec());
+        batch.write(store).unwrap();
+        assert_eq!(put_right(store, &[&NOTES]).unwrap(), 3);
+        let mut left = store.facts(LISTS, &[], 100).unwrap();
+        left.sort();
+        let mut wanted = vec![vec![4], place("b", 1), place("c", 1), place("d", 1)];
+        wanted.sort();
+        assert_eq!(left, wanted);
+        assert_eq!(put_right(store, &[&NOTES]).unwrap(), 0);
+    })
+    .await;
+}
+
+/// After a loss a node starts also where the disk gives an error for a record, or takes no write. Nothing of that record goes, and the next start does the rest.
+#[tokio::test]
+async fn a_bad_disk_keeps_no_store_from_being_put_right_later() {
+    let folder = tempfile::tempdir().unwrap();
+    let at = folder.path().to_owned();
+    let backend = CegBackend::open(&at).await.unwrap();
+    let done = backend.store("a test", move |store| {
+        write(store, &["a", "b"].map(|id| note(id, Some("x"), 1)));
+        let place = |id: &str| [&of("x")[..], &down(1), &NOTES.at(&[id])].concat();
+        let left = || store.facts(LISTS, &[], 100).unwrap();
+        let both = left();
+        let mut batch = Batch::default();
+        batch.delete(LISTS, place("b"));
+        batch.write(store).unwrap();
+        // the disk takes nothing
+        store.is_full(true);
+        assert_eq!(put_right(store, &[&NOTES]).unwrap(), 0);
+        assert_eq!(left(), [place("a")]);
+        store.is_full(false);
+        // it does not give a, the first that is read: b comes back, and the place of a stays
+        crate::store::ceg::watched::cannot_read(&at, ROWS, 1);
+        assert_eq!(put_right(store, &[&NOTES]).unwrap(), 1);
+        assert_eq!(left(), both);
+        assert_eq!(
+            crate::store::ceg::watched::cannot_read(&at, ROWS, 0),
+            0,
+            "the error was met"
+        );
+        assert_eq!(put_right(store, &[&NOTES]).unwrap(), 0);
+        Ok::<_, super::super::Failed<crate::store::Error>>(())
+    });
+    done.await.unwrap();
+}

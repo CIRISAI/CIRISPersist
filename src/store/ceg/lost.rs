@@ -90,6 +90,14 @@ const MENDED_BY: &[(&str, &str)] = &[
 /// test compares it with the calls of [`Absence::may_lack`]. A read that is not here counts as `LetsThrough` and `No`.
 #[rustfmt::skip]
 const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
+    ("get_task", LetsThrough, No, "a task that is lost is not found, and a host makes it again or works on without it; its thoughts stay", None),
+    ("list_tasks", LetsThrough, No, "a task that is lost or damaged is not in the list, and a host can make it or do it a second time", None),
+    ("try_claim_shared_task", LetsThrough, No, "a claim that was held and is lost is won by a second caller", None),
+    ("get_thought", LetsThrough, No, "a thought that is lost is not found, and a host thinks it again", None),
+    ("list_thoughts", LetsThrough, No, "a thought that is lost or damaged is not in the list, and a host can think it a second time", None),
+    ("get_descendants", LetsThrough, No, "a thought that is lost or below a lost one is not in the chain", None),
+    ("get_ticket", LetsThrough, No, "a ticket that is lost is not found, and a host opens it again", None),
+    ("list_tickets", LetsThrough, No, "a ticket that is lost or damaged is not in the list, also not in the due ones, and its work can be missed or done twice", None),
     ("accord_skips", LetsThrough, No, "a feed that skipped a halt while this node held no root is not pulled again from there, and the halt can be missed", None),
     ("agent_record_feed", Hint, Yes, "the agent's statements are looked at from the beginning", Some("Engine::agent_graph_sync(true)")),
     ("agent_record_noted", Hint, Yes, "a version is opened and noted again", Some("Engine::agent_graph_sync(true)")),
@@ -224,12 +232,14 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "record_revocation", "set_active", "update_last_login", "upsert_wa_cert",
         "store_planned_blob", "store_planned_dag", "store_planned_destination", "store_planned_hard_case",
         "store_purge_execution", "store_stream_sth", "store_trace_blob", "tree_cache_delete_blob", "tree_cache_forget",
+        "upsert_task", "update_task_status", "delete_task", "upsert_thought", "update_thought_status", "delete_thought",
+        "upsert_ticket", "assign_ticket", "update_ticket_status",
         "tree_cache_note", "tree_cache_touch", "upsert_edge", "upsert_edition2_key_projection", "upsert_node", "write_back",
     ]),
     ("it copies files, or looks at a copy of them", &["check_store_copy", "copy_store"]),
     ("it is the way to the store, or a help for tests", &[
         "content_master_kind_if_there", "keyed", "open", "open_in_memory", "open_whatever_is_beside", "open_with", "pause_after_tombstone_precheck", "seed_content_master",
-        "statements", "store",
+        "listing", "statements", "store",
     ]),
 ];
 
@@ -1141,6 +1151,12 @@ impl Absence {
         }
     }
 
+    /// Whether this fact was met, and could not be read.
+    #[cfg(test)]
+    pub(super) fn is_damaged(&self, space: Space, key: &[u8]) -> bool {
+        self.met().facts.contains(&(space, key.to_vec()))
+    }
+
     /// The damaged statements that are known: those that were met, and those that the open found.
     pub(super) fn damaged_statements(&self) -> Vec<[u8; 32]> {
         let mut known = self.met().statements.clone();
@@ -1415,7 +1431,13 @@ pub(super) mod tests {
     fn no_read_is_forgotten() {
         let mut quiet = BTreeSet::new();
         for (name, body) in functions() {
-            let says = [".may_lack(", ".left_out(", "not_yet(", "not_kept("];
+            let says = [
+                ".may_lack(",
+                ".left_out(",
+                ".serving(",
+                "not_yet(",
+                "not_kept(",
+            ];
             if !says.iter().any(|s| body.contains(s)) {
                 quiet.insert(name);
             }
@@ -1437,7 +1459,10 @@ pub(super) mod tests {
         let mut says = BTreeSet::new();
         for text in sources() {
             let code: String = text.lines().flat_map(|l| [l.trim(), " "]).collect();
+            // a list of a table that serves the rest says it under the name that its caller gives
+            let code = code.replace(".absence().left_out(self.read)", "");
             let code = code.replace(".left_out(", ".may_lack(");
+            let code = code.replace(".serving(", ".may_lack(");
             for call in code.split(".may_lack").skip(1) {
                 let read = call.split('"').nth(1);
                 says.insert(read.expect("the name of the read, as text").to_owned());

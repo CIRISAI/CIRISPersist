@@ -260,6 +260,10 @@ fn inject_walk(
 /// component twice (the dedup key holds it), and a `grant_id` such as
 /// `defer_<uuid>_1796371421.07844` carries a year-like window every time, so
 /// the scrubbed copy failed the 4.0.0 pattern and the share was refused.
+///
+/// v63.12.0 — and the two members that tie an action to the agent's audit log
+/// (#1314): about a quarter of the `detailed` traces had a year in the digest of
+/// `audit_signature` and were refused for it.
 fn is_identifier_member(key: &str) -> bool {
     key.ends_with("_sha256")
         || matches!(
@@ -281,6 +285,8 @@ fn is_identifier_member(key: &str) -> bool {
                 | "authorizer_id"
                 | "attestation_ids"
                 | "audit_entry_id"
+                | "audit_entry_hash"
+                | "audit_signature"
                 | "discharge_ids"
                 | "veto_id"
         )

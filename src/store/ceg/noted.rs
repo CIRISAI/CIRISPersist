@@ -29,6 +29,8 @@ pub(crate) struct Noted {
     /// How many erasures and changes of facts there were since the open, for who looks whether anything is to be tidied.
     erasures: AtomicU64,
     changes: AtomicU64,
+    /// How many of these have ended.
+    changed: AtomicU64,
     /// The file that this store was moved from.
     older: Older,
 }
@@ -53,6 +55,7 @@ impl Noted {
             looked: std::sync::Mutex::default(),
             erasures: AtomicU64::default(),
             changes: AtomicU64::default(),
+            changed: AtomicU64::default(),
             older: Older::default(),
         };
         Ok((this, found))
@@ -79,6 +82,13 @@ impl Noted {
 
     pub(super) fn changes(&self) -> u64 {
         self.changes.load(SeqCst)
+    }
+
+    /// How many changes of facts there were, if none is under way. Where it is the same before and after some reads, they saw one moment.
+    pub(super) fn still(&self) -> Option<u64> {
+        // in this order: one that begins between the two is seen
+        let done = self.changed.load(SeqCst);
+        Some(self.changes()).filter(|begun| *begun == done)
     }
 
     /// If a write failed and the store has stopped by it, that is told with the store's own word for it.
@@ -129,8 +139,17 @@ impl Noted {
 
     /// The store's own. What it writes or deletes is not named as damaged any more.
     pub(crate) fn change(&self, changes: &[Change]) -> Result<()> {
+        /// Also where the store panics in it.
+        struct Ends<'a>(&'a AtomicU64);
+        impl Drop for Ends<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, SeqCst);
+            }
+        }
         self.changes.fetch_add(1, SeqCst);
+        let ends = Ends(&self.changed);
         let done = self.later.with(&self.store, changes);
+        drop(ends);
         self.quiet.wrote();
         self.heard(done)?;
         self.absence.written(changes);
@@ -200,5 +219,28 @@ impl Deref for Noted {
 
     fn deref(&self) -> &Inner {
         &self.store
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::ceg::{CegBackend, Failed};
+
+    /// A list that begins while a change is under way cannot tell by the count alone that it saw one moment: the change was counted before, and is done after.
+    #[tokio::test]
+    async fn a_change_under_way_is_no_stillness() {
+        let backend = CegBackend::open_in_memory().await.unwrap();
+        let done = backend.store("a test", |store| {
+            let before = store.still();
+            assert!(before.is_some());
+            // as `change` does it, stopped in its middle
+            store.changes.fetch_add(1, SeqCst);
+            assert_eq!(store.still(), None);
+            store.changed.fetch_add(1, SeqCst);
+            assert_eq!(store.still(), before.map(|n| n + 1));
+            Ok::<_, Failed<crate::store::Error>>(())
+        });
+        done.await.unwrap();
     }
 }

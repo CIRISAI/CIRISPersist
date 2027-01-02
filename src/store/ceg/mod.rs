@@ -385,6 +385,9 @@ impl OpenStore {
         as_a_copy: bool,
     ) -> Result<Self, ceg_store::Error> {
         let lock = files()?.lock()?;
+        if lock.as_ref().is_some_and(|lock| !lock.keeps_others_out()) {
+            tracing::warn!("ceg: this system gives no lock on a file, so another program that opens this store is not kept out");
+        }
         // before anybody has the store, and before its open changes anything in it: a copy that is not finished is none
         if !as_a_copy {
             copy::refuse_a_copy(&files()?)?;
@@ -435,6 +438,15 @@ impl OpenStore {
         let waits = blobs::at_open(&store, store.absence())?;
         let words = erase::at_open(&store)?;
         halt_record::at_open(&store)?;
+        if !store.absence().sure() {
+            let put_right = tables::put_right(&store, tables::ALL)?;
+            if put_right > 0 {
+                tracing::warn!(
+                    put_right,
+                    "ceg: facts were lost, and lists of this device's own records were put right"
+                );
+            }
+        }
         let held = held::HeldState::open(&store)?;
         let newest_at_open = store.newest()?.map_or(0, |held| held.number);
         Ok(Self {
@@ -830,6 +842,27 @@ impl CegBackend {
             let done = work(&open.store);
             open.index_met();
             done.map_err(|failed| failed.said(function))
+        })
+        .await
+    }
+
+    /// **For a read that walks a list**, or that reads several facts which belong together. Between two of its reads somebody may write, and a record that moved to another
+    /// place of the list would be missing, or come twice. So where a fact was written meanwhile the work is done once more, and nobody writes then. It may not take the lock itself.
+    pub(crate) async fn listing<T, E, W>(&self, function: &'static str, work: W) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: BackendError + Send + 'static,
+        W: Fn(&CegStore) -> Result<T, Failed<E>> + Send + 'static,
+    {
+        self.statements(function, move |s| {
+            if let Some(begun) = s.store.still() {
+                let done = work(s.store);
+                if s.store.changes() == begun {
+                    return done;
+                }
+            }
+            let _alone = s.lock();
+            work(s.store)
         })
         .await
     }

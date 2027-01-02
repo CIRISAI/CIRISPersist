@@ -378,7 +378,12 @@ impl TaskService for PostgresBackend {
         } else {
             None
         };
-        Ok(TaskListPage { items, next_cursor })
+        Ok(TaskListPage {
+            items,
+            next_cursor,
+            left_out: 0,
+            may_lack: false,
+        })
     }
 
     async fn update_task_status(

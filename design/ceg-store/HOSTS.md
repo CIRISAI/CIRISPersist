@@ -93,3 +93,28 @@ take one kid.
 
   `Engine::content_encryption_pubkeys()` gives the first of them where the key pair is lost and not made again.
   What they carry and what a host does is in `STEP2.md`, "What a host is told".
+
+## Two programs on one store
+
+A store belongs to one process at a time; the next one is told `Locked`. The lock is the system's, so it goes when its process ends, in any way. (A child
+that is just being started can keep it a moment longer, and one made by `fork` that starts no program of its own can keep it until it ends.)
+
+- **Leave the file `lock` in the store's folder alone.** If it is deleted or replaced while the store is open, a second program can open the store too.
+- **On an iPhone keep the store in the app's own folder**, not in one that the app shares with its extensions. The extension could open the store
+  at the same time. And iOS can end an app that is suspended with a file lock (`0xdead10cc`): developers report that for shared folders, and the store holds its
+  lock as long as it is open.
+- If an iPhone refuses the lock, the store opens all the same, keeps a second open in the same process out by itself, and says in the log that other programs
+  are not kept out. In the app's own folder there are none. Everywhere else a store without a lock does not open.
+
+## Resetting a node
+
+The store of `x.db` is the folder `x.db.ceg`. The old file keeps its name, and it holds the old content until the start after the move has
+emptied it. So a host that deletes a node's data goes in this order:
+
+1. Close the engine, and wait until it is closed.
+2. Delete the old file, with its `-wal` and `-shm`.
+3. Delete the folder, whole.
+
+In another order a reset that is cut off half way can leave the old file without the folder, and the next start finds an old store to move:
+what the person deleted would be back. In this order the worst is a reset that is not finished. A call that does all of it is to come
+(CIRISPersist#1447).
