@@ -128,3 +128,31 @@ fn trace_id_members_pass_the_detailed_scrub_untouched() {
         .unwrap()
         .contains("[IDENTIFIER]"));
 }
+
+/// #1314 — what ties an action to the agent's audit log passes untouched: a digest with its kind
+/// before it that holds `2010`, and one in base64 that holds `1844`. A digest of that form passes
+/// under any name, and another text with a year in it does not.
+#[test]
+fn the_digests_of_the_audit_log_pass_the_scrub() {
+    let signature = "sha256:f5c6803a08b32202508d5e8776a3b74c6bee85e32010747c4d612ef0c4a6e2c9";
+    let hash = "bXeGQMQSHpo81844iAkgvJSKSLLC8NPo/nOGRcO7Acc=";
+    let trace = serde_json::json!({
+        "trace_level": "detailed",
+        "components": [{"event_type": "ACTION_RESULT", "data": {
+            "audit_signature": signature,
+            "audit_entry_hash": hash,
+            "another": signature,
+            "a_text": "born1984x",
+        }}],
+    });
+    let out = ciris_persist::pipeline::scrub::scrub_trace(
+        trace,
+        ciris_persist::schema::TraceLevel::Detailed,
+    );
+    let out = out.expect("scrub").value;
+    let data = &out["components"][0]["data"];
+    assert_eq!(data["audit_signature"], signature);
+    assert_eq!(data["audit_entry_hash"], hash);
+    assert_eq!(data["another"], signature);
+    assert_ne!(data["a_text"], "born1984x", "the scrub runs at all");
+}
