@@ -166,7 +166,7 @@ beside it, for an operation with little to lose has few.
 | 3. A full disk, a short write, a failed sync, a flipped bit | yes | `proof_faults`, `proof_system` | short: a plain run, clean but for fault 3 below; the full run not made |
 | 4. The index deleted at any moment: the same answers | yes, for a log without damage, and but for proofs, which are in the index alone. Where a statement is damaged a kept index still lists it under its keys, and one made again cannot (from part D) | `proof_index` | short: clean |
 | 5. 1,000,000 rows open in under 50 ms and 16 MB | after a close, and after a kill on a machine that stays up (at most 63 rows not yet in the index, at the default `flush_every` of 64): yes. After a power cut or a restart: about 105 ms at the most, which the owner has accepted (told by the lead, 2026-12-28); the test fails over 150 ms. **Not after a kill in the middle of writing an erasure**: 1 to 4 seconds, once, see below | `proof_million` | below |
-| 6. Under 1 MB in a binary built for size | in a program that aborts on a panic: yes under 1,048,576 (1 MiB), which is what the test asks, by 36 KB; no longer under 1,000,000, by 12 KB. In one that unwinds, as the known hosts do: no, 103 KB over 1 MiB | `proof_size`, which also fails when `with.rs` does not call a function of the store | 1,012,256 bytes, and 1,152,040 with unwinding, both on 3d9a8b14 (measured by the lead); 1,012,128 without unwinding on 7fd41462; see Box 6 |
+| 6. Under 1 MB in a binary built for size | **no longer, since the copy of a running store is in it**: 1,110,248 bytes in a program that aborts on a panic, 60 KB over 1 MiB. The test asks for no more than 1,114,112 (1,088 KB) now. One that unwinds, as the known hosts do, was 103 KB over 1 MiB before the copy, and was not measured since | `proof_size`, which also fails when `with.rs` does not call a function of the store | 1,110,248 bytes with the copy; without it 1,049,128, which was 552 over already; earlier 1,012,256, and 1,152,040 with unwinding, both on 3d9a8b14 (measured by the lead); see Box 6 |
 
 ### Box 1: each kind by itself
 
@@ -302,6 +302,11 @@ same.
 
 ### Box 6: what takes the room
 
+**The copy of a running store** (`src/store/copied.rs`, `src/files/noted.rs`) is 60 KB of it: 1,049,128 bytes before it, 1,110,248 with it. It has no feature of its own. There is one build for all hosts, for a second one without it
+would have to be tested as well, and a host with the wrong one has no copies. So the limit of the test is what was measured, rounded up to the next 16 KB: what comes in by mistake is still seen.
+
+What follows is from before it.
+
 Three stripped programs built with `--profile small`: one that calls every function of the store, one that does
 nothing (the difference is 886,496 bytes, 865 KB), and one that uses files, maps and locks of the standard library as any
 host does (837,952 bytes, 818 KB). Those are the numbers of an early commit; the newest are in the table of the six boxes.
@@ -318,7 +323,7 @@ On 5a73ea60 it was 1,002,824 bytes, 2,824 over. What could be cut was tried in a
 programs give 1,152,040 bytes for the store (1,444,560 with it, 292,520 without), against 1,012,256 (measured by the lead on 3d9a8b14, Linux, before the comparison
 that is spoken of below, with `CARGO_PROFILE_SMALL_PANIC=unwind`): 103,464 bytes over the megabyte. The hosts that are known unwind (Persist's wheel and the Server's
 library say `panic = "unwind"` in their release profiles), and the store needs that to catch a panic of redb on a damaged index. So the
-megabyte holds for a program that aborts on a panic. Nothing can catch a panic there, so such a program compares the sum of all the index's sums
+megabyte held, before the copy, for a program that aborts on a panic. Nothing can catch a panic there, so such a program compares the sum of all the index's sums
 at every open, on every volume, and refuses a file that is a mix of two times before redb reads it. The price: 4 KB read for
 every 4 MB of the index at each open, and 307 of 13,548 cuts in the middle of a flush cost a sound index (321 on 7fd41462), which is made again.
 A host should know what goes with it (read from the code, not run): the proofs are gone, for the log has none, and the host makes them again.

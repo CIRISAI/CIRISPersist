@@ -4,12 +4,14 @@
 //!
 //! Three steps, and only the second one keeps anybody waiting:
 //!
-//! 1. [`Store::begin_copy`]: the files of large pieces, while the store goes on. Each is written once and never changed, so nothing is held for them but
-//!    the piece itself. What came meanwhile is taken in some more rounds. All of it is made safe.
-//! 2. [`Copying::take_logs`]: every change and every tidying waits. The index is flushed, and the logs, the notes, the index and the last pieces are copied.
-//!    So they are all of one moment: **the copy has what was confirmed when this step had the store, and nothing else.** What was erased before is in none of its
-//!    files. Nothing is synced here.
-//! 3. [`Copying::finish`]: the pieces that were removed meanwhile go out of the copy again, all is made safe, and then the word is written that it is whole.
+//! 1. [`Store::begin_copy`]: the files of large pieces, the segments of both logs and the index, while the store goes on. The log's files and the index note where they are written to
+//!    meanwhile, and those places are copied again, round after round, until little is left. All of it is made safe.
+//! 2. [`Copying::take_logs`]: every change and every tidying waits. The index is flushed, and what was written since the last round is copied, with the small notes of the store.
+//!    So all files are of one moment: **the copy has what was confirmed when this step had the store, and nothing else.** What was erased before is in none of its
+//!    files: it was written over in the copy too. Nothing is synced here.
+//! 3. [`Copying::finish`]: what went out of the store meanwhile goes out of the copy, all is made safe, each file is read back for its checksum, and then the word is written that the copy is whole.
+//!
+//! **One copy at a time**, from the first step to the end of the last one: a second one would hear only a part of what is written.
 //!
 //! Not in a copy: `lock`; `reserve`, which an open makes; `closed`, which says something of the other folder; and the files of pieces that are not finished.
 //! What lies in the store's folder and is none of its files is left out and told of ([`Copied::left_out`]).
@@ -20,33 +22,41 @@
 //! # What says that it is whole
 //!
 //! - `copying` is the first file in the folder, and goes last. While it is there and `copied` is not, this is no copy.
-//! - `copied` is written once all else is safe: when it was made, how much is in it, and each file with its length, with a checksum. All of that is there twice. It is text, so a person can read it.
+//! - `copied` is written once all else is safe: when it was made, how much is in it, and each file with its length and its checksum, with a checksum over all of that. All of it is there twice. It is text, so a person can read it.
 //!
-//! The lengths are compared when a copy is put back, and not the bytes: those have their own checksums, in the logs and in the index, and `check_copy` reads them all.
+//! The lengths are compared when a copy is put back, and not the checksums, for that reads all of it: `check_copy` does.
 //!
 //! # Putting it back
 //!
 //! The folder takes the place of the store's. [`Store::open`] finds `copied`, compares the list with the folder, writes `from-a-copy` (when it was made, and when it was put back), and only then
-//! takes `copied` away. Nothing else in the folder is touched before that. So an open that is killed leaves it to the next one, which does the same again. From then on every open says it: [`Opening::from_a_copy`](super::Opening).
+//! takes `copied` away. Nothing else in the folder is touched before that. So an open that is killed leaves it to the next one, which does the same again. Then the store is opened, files of pieces that no record
+//! names are removed, and `from-a-copy` says that the first open is done. From then on every open says it: [`Opening::from_a_copy`](super::Opening).
 //! `Error::CopyNotWhole`: a file is missing, has another length, or is none of the copy's, as when a copy was put into a folder that had an older store in it.
+//!
+//! **The list is compared whenever `copied` is there**, for it goes before anything else changes. And a copy has no `from-a-copy`: one beside a whole `copied` is that of a first open that
+//! was cut just there, with the same time in it and without the word that the open was done, or the copy was put over a store that had been one, and that is refused. Where syncs are not kept `copied` can come back whole after
+//! the store went on. Then that one is refused too.
 //!
 //! **Who wants a copy all the same of which a file is lost for good** takes the file `copied` away by hand. Then the folder is a store like any other, its open tells of the damage, and nothing says that it came from a copy.
 //!
 //! # What a copy is not
 //!
 //! **No erasure reaches it.** What is erased, deleted or replaced in the store after a copy was made stays in the copy, whoever promised that it is gone. Who keeps copies has to let them go in time.
-use super::{lost, Store};
+use super::{lost, Opening, Store, Unrecorded, INDEX};
 use crate::{
-    files::{of_a_store, File, Files},
+    files::{
+        noted::{Places, ALL},
+        of_a_store, File, Files,
+    },
     index::{Index, Walk},
     log::{self, LOOSE},
     types::{Id, Rule},
     Error, Result,
 };
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::BTreeSet,
     fmt::Write,
-    sync::{MutexGuard, PoisonError},
+    sync::{atomic::Ordering::SeqCst, MutexGuard, PoisonError},
 };
 
 /// It is being made.
@@ -62,30 +72,39 @@ const NOT_TAKEN: [&str; 6] = ["reserve", "closed", MAKING, COPIED, FROM, "copy"]
 
 /// So `copied` begins. The last byte is the format's number.
 const MAGIC: &str = "cegcopy1\n";
-/// And so its last line.
-const CRC: &str = "\ncrc ";
 const FROM_MAGIC: [u8; 8] = *b"cegfromc";
-const FROM_LEN: usize = 28;
+const FROM_LEN: usize = 32;
 /// The second place of what is there twice.
 const SECOND: u64 = 512;
 
-/// So much is copied at once, where the system does not do it.
-const CHUNK: usize = 1 << 20;
-/// So many pieces are asked for at once.
-const PAGE: usize = 1024;
-/// So often it looks for pieces that came meanwhile, as long as there are more than so many.
+/// So much is copied at once.
+const CHUNK: u64 = 1 << 20;
+/// So many rounds there are before the changes are held, as long as one of them copied more than so many bytes.
 const ROUNDS: usize = 8;
-const FEW: usize = 8;
+const LITTLE: u64 = 1 << 20;
+/// So much is written before the changes are held, and then synced: a sync of the store may have to wait until all is written that was not synced before.
+const AT_ONCE: u64 = 8 << 20;
 /// So much stays free on the volume of the copy. It may be the store's own, which goes on.
 const SPARE: u64 = 16 << 20;
 
-/// Where a store came from that was put back from a copy. Both are the caller's numbers ([`Copying::take_logs`], [`super::Settings::now`]). If the file that has them is damaged, both are 0.
+/// Where a store came from that was put back from a copy. Both times are the caller's numbers ([`Copying::take_logs`], [`super::Settings::now`]). If the file that has them is damaged, both are 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FromACopy {
     /// When the copy was made.
     pub made: u64,
     /// When it was put back: the first open.
     pub put_back: u64,
+    /// Somebody has said that it is judged what the older state means ([`Store::copy_was_judged`]).
+    pub judged: bool,
+}
+
+/// How far a store that was a copy is, as `from-a-copy` says it.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Stage {
+    /// The first open has compared the files. Whether it was done nobody knows.
+    Begun,
+    /// It was. Whether it is judged is in the word itself.
+    Opened,
 }
 
 /// What a copy says of itself.
@@ -103,96 +122,43 @@ pub struct Copied {
     pub bytes: u64,
     /// What lay in the store's folder and was not copied, for it is none of the store's files. `copied` does not have it.
     pub left_out: Vec<String>,
-    /// Each file and its length, in order.
-    pub(super) list: Vec<(String, u64)>,
+    /// Each file, its length and its checksum, in order.
+    pub(super) list: Vec<(String, u64, u32)>,
 }
 
-/// Where a copy goes, and how a file gets there.
-pub trait Target {
-    /// Its files.
-    type Files: Files;
-    /// The files of the copy.
-    fn files(&self) -> &Self::Files;
-    /// Copy this file of the store as it is now, also over one that is there. It need not be safe. False: the store has none.
-    fn take(&self, name: &str) -> Result<bool>;
-    /// Make what was taken under these names safe, and the names too.
-    fn settle(&self, names: &BTreeSet<String>) -> Result<()>;
-}
-
-/// From any files to any others, by reading and writing.
-pub struct Through<'a, F, T> {
-    /// The store's.
-    pub from: &'a F,
-    /// The copy's.
-    pub to: &'a T,
-}
-
-impl<F: Files, T: Files> Target for Through<'_, F, T> {
-    type Files = T;
-
-    fn files(&self) -> &T {
-        self.to
-    }
-
-    fn take(&self, name: &str) -> Result<bool> {
-        let Some(from) = self.from.open(name, false)? else { return Ok(false) };
-        let to = make(self.to, name)?;
-        to.truncate(0)?;
-        let (mut at, mut buf) = (0, vec![0; CHUNK]);
-        loop {
-            let n = from.read_at(&mut buf, at)?;
-            to.write_at(buf.get(..n).unwrap_or_default(), at)?;
-            at += n as u64;
-            if n < buf.len() {
-                return Ok(true);
-            }
-        }
-    }
-
-    fn settle(&self, names: &BTreeSet<String>) -> Result<()> {
-        names.iter().try_for_each(|name| self.to.open(name, false)?.map_or(Ok(()), |f| f.sync()))
-    }
-}
-
-/// From a folder of this system to another one, with the system's own copy of a file. Where the file system can, that shares the blocks and takes no time.
+/// The folder `to` of this system, for a copy of the store in the folder `from`. It must not be there, or have no file in it, and not lie in the store's folder:
+/// `Error::Invalid`, and nothing was done. One that is made can be read by whom the store's can. From here on nobody else can make a copy there.
 #[cfg(any(unix, windows))]
-pub struct ToFolder {
-    from: std::path::PathBuf,
-    to: crate::files::SystemFiles,
-}
-
-#[cfg(any(unix, windows))]
-impl ToFolder {
-    /// A copy of the store in the folder `from` is to be made in `to`. That must not be there, or have no file in it, and not lie in the store's folder:
-    /// `Error::Invalid`, and nothing was done. One that is made can be read by whom the store's can. From here on nobody else can make a copy there.
-    pub fn new(from: &std::path::Path, to: &std::path::Path) -> Result<Self> {
-        use std::{fs, io::ErrorKind};
-        let (from, to) = (from.canonicalize()?, std::path::absolute(to)?);
-        // what is not there has no name by the system yet, but some folder above it has
-        let above = to.ancestors().find_map(|a| a.canonicalize().ok());
-        if above.is_some_and(|a| a.starts_with(&from)) {
-            return Err(Error::Invalid("a copy of a store into its own folder"));
-        }
-        let is_new = match fs::metadata(&to) {
-            Ok(m) if !m.is_dir() => return Err(Error::Invalid("a copy into a file")),
-            Ok(_) if has_a_file(&to)? => return Err(NOT_EMPTY),
-            Ok(_) => false,
-            Err(e) if e.kind() == ErrorKind::NotFound => true,
-            Err(e) => return Err(e.into()),
-        };
-        let files = crate::files::SystemFiles::new(&to)?;
-        if is_new && cfg!(unix) {
-            fs::set_permissions(&to, fs::metadata(&from)?.permissions())?;
-        }
-        // of two that come at once one is told so
-        match fs::OpenOptions::new().write(true).create_new(true).open(to.join(MAKING)) {
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(NOT_EMPTY),
-            made => made.map(|_| ToFolder { from, to: files }).map_err(crate::files::as_ours),
-        }
+pub fn place_for_a_copy(from: &std::path::Path, to: &std::path::Path) -> Result<crate::files::SystemFiles> {
+    use std::{fs, io::ErrorKind};
+    let (from, to) = (from.canonicalize()?, std::path::absolute(to)?);
+    // what is not there has no name by the system yet, but some folder above it has
+    let above = to.ancestors().find_map(|a| a.canonicalize().ok());
+    if above.is_some_and(|a| a.starts_with(&from)) {
+        return Err(Error::Invalid("a copy of a store into its own folder"));
+    }
+    let is_new = match fs::metadata(&to) {
+        Ok(m) if !m.is_dir() => return Err(Error::Invalid("a copy into a file")),
+        Ok(_) if has_a_file(&to)? => return Err(NOT_EMPTY),
+        Ok(_) => false,
+        Err(e) if e.kind() == ErrorKind::NotFound => true,
+        Err(e) => return Err(e.into()),
+    };
+    let files = crate::files::SystemFiles::new(&to)?;
+    if is_new && cfg!(unix) {
+        fs::set_permissions(&to, fs::metadata(&from)?.permissions())?;
+    }
+    // of two that come at once one is told so
+    match fs::OpenOptions::new().write(true).create_new(true).open(to.join(MAKING)) {
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(NOT_EMPTY),
+        made => made.map(|_| files).map_err(crate::files::as_ours),
     }
 }
 
 const NOT_EMPTY: Error = Error::Invalid("a copy into a folder that has something in it");
+const ONE_AT_A_TIME: Error = Error::Invalid(
+    "a copy while another one of this store is made. One that was cancelled goes on until what it is doing is done",
+);
 
 #[cfg(any(unix, windows))]
 fn has_a_file(folder: &std::path::Path) -> Result<bool> {
@@ -205,75 +171,49 @@ fn has_a_file(folder: &std::path::Path) -> Result<bool> {
     Ok(false)
 }
 
-#[cfg(any(unix, windows))]
-impl Target for ToFolder {
-    type Files = crate::files::SystemFiles;
-
-    fn files(&self) -> &Self::Files {
-        &self.to
-    }
-
-    fn take(&self, name: &str) -> Result<bool> {
-        self.to.take_from(&self.from, name)
-    }
-
-    fn settle(&self, names: &BTreeSet<String>) -> Result<()> {
-        self.to.settle(names)
-    }
-}
-
 /// A copy that is being made. If this is dropped before [`Copying::finish`], what there is of it is removed again, as far as the disk lets it.
-pub struct Copying<'a, F: Files, I, R, T: Target> {
+pub struct Copying<'a, F: Files, I: Index, R: Rule, T: Files> {
     store: &'a Store<F, I, R>,
     to: &'a T,
-    /// The pieces it has, and those of them that went since.
-    have: HashSet<Id>,
-    gone: Vec<Id>,
-    all: BTreeSet<String>,
-    /// What is not safe yet.
+    /// The files it has.
+    have: BTreeSet<String>,
+    /// Those of them that are not safe yet.
     new: BTreeSet<String>,
+    /// Those of which a round passed over what was written. The next one copies all of them.
+    behind: BTreeSet<String>,
+    /// Those that the store has no more.
+    gone: Vec<String>,
     /// Nobody tidies while this is there.
     tidying: Option<MutexGuard<'a, ()>>,
     said: Option<Copied>,
     done: bool,
 }
 
-impl<F: Files, I, R> Store<F, I, R> {
-    pub(super) fn gone(&self) -> MutexGuard<'_, Option<HashSet<Id>>> {
-        self.gone.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
 impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
-    /// Begin a copy of this store: the module's own words (`store/copied.rs`) say what it is. This copies the pieces, and the store goes on meanwhile. When it returns
+    /// Begin a copy of this store into files of which there is none: the module's own words (`store/copied.rs`) say what it is. This copies nearly all, and the store goes on meanwhile. When it returns
     /// nobody begins to tidy until [`Copying::take_logs`] is done, so call that next.
     ///
-    /// `Error::Invalid`: there is something in that place, or another copy is being made. Nothing was done. `Error::Full`: there is not room for all of it, with 16 MB to spare. That is asked before
-    /// each file is copied, as if the system could share no blocks.
+    /// `Error::Invalid`: there is something in that place, or another copy is being made, which goes on until its [`Copying`] has ended. Nothing was done. `Error::Full`: there is not room for all of it, with 16 MB to spare. All of that is
+    /// asked for before the first byte is copied, and what is still missing before each file.
     ///
     /// **No erasure reaches a copy.**
-    pub fn begin_copy<'a, T: Target>(&'a self, to: &'a T) -> Result<Copying<'a, F, I, R, T>> {
-        let (there, others) = of_a_store(to.files())?;
-        let begun = there.iter().all(|n| n == MAKING) && size(to.files(), MAKING)?.unwrap_or(0) == 0;
+    pub fn begin_copy<'a, T: Files>(&'a self, to: &'a T) -> Result<Copying<'a, F, I, R, T>> {
+        let (there, others) = of_a_store(to)?;
+        let begun = there.iter().all(|n| n == MAKING) && size(to, MAKING)?.unwrap_or(0) == 0;
         if !(begun && others.is_empty()) {
             return Err(NOT_EMPTY);
         }
-        {
-            let mut gone = self.gone();
-            if gone.is_some() {
-                drop(gone);
-                _ = lost::take_away(to.files(), MAKING);
-                return Err(Error::Invalid("a copy while another one is made"));
-            }
-            *gone = Some(HashSet::new());
+        if self.copying.swap(true, SeqCst) {
+            _ = lost::take_away(to, MAKING);
+            return Err(ONE_AT_A_TIME);
         }
         let mut copying = Copying {
             store: self,
             to,
-            have: HashSet::new(),
-            gone: vec![],
-            all: BTreeSet::new(),
+            have: BTreeSet::new(),
             new: BTreeSet::new(),
+            behind: BTreeSet::new(),
+            gone: vec![],
             tidying: None,
             said: None,
             done: false,
@@ -283,7 +223,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
     }
 
     /// All three steps.
-    pub fn copy_into<T: Target>(&self, to: &T, now: u64) -> Result<Copied> {
+    pub fn copy_into<T: Files>(&self, to: &T, now: u64) -> Result<Copied> {
         let mut copying = self.begin_copy(to)?;
         copying.take_logs(now)?;
         copying.finish()
@@ -300,94 +240,172 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
             Ok((statements, facts))
         })
     }
+
+    /// An open is done. Of a copy the first one has one thing left: a file of a piece that no record names goes. None is there unless the copy was not made as it should be, and nobody would hear of it later.
+    /// Where facts are lost it may be the only copy, and stays.
+    pub(super) fn opened_as_a_copy(&self, from: Option<(FromACopy, Stage)>, opening: &mut Opening) {
+        let Some((from, stage)) = from else { return };
+        opening.from_a_copy = Some(from);
+        if stage == Stage::Begun {
+            let gone = match self.unrecorded() {
+                _ if opening.facts_lost => Ok(()),
+                Unrecorded::Files(files) => files.iter().try_for_each(|(hash, _)| self.remove_piece(hash).map(drop)),
+                _ => Ok(()),
+            };
+            // the next open does what this one could not
+            _ = gone.and_then(|()| write_from(&*self.files, from, Stage::Opened));
+        }
+    }
+
+    /// **Somebody has judged what it means that this store was put back from a copy**: every open says so from now on ([`FromACopy::judged`]), and goes on saying where it came from. Safe when this returns.
+    /// False: it was no copy, or that was said before. The store itself never calls this.
+    pub fn copy_was_judged(&self) -> Result<bool> {
+        let _one = self.writer()?;
+        match from(&*self.files)? {
+            Some((from, stage)) if !from.judged => {
+                write_from(&*self.files, FromACopy { judged: true, ..from }, stage)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
 }
 
-impl<F: Files, I: Index, R: Rule, T: Target> Copying<'_, F, I, R, T> {
+/// Is this a file that can be large, and of which the log or the index notes what is written to it? All others are copied while the changes are held.
+fn is_noted(name: &str) -> bool {
+    // a segment has its number there, and nothing else has a digit
+    name == INDEX || name.starts_with("bytes/") || name.as_bytes().get(4).is_some_and(u8::is_ascii_digit)
+}
+
+impl<F: Files, I: Index, R: Rule, T: Files> Copying<'_, F, I, R, T> {
     fn begin(&mut self) -> Result<()> {
-        let mark = make(self.to.files(), MAKING)?;
+        let store = self.store;
+        let mut all = SPARE;
+        for name in of_a_store(&*store.files)?.0 {
+            if !NOT_TAKEN.contains(&&name[..]) {
+                all += size(&*store.files, &name)?.unwrap_or(0);
+            }
+        }
+        self.has_room_for(all)?;
+        let mark = make(self.to, MAKING)?;
         mark.write_at(b"a copy that is not finished\n", 0)?;
         mark.sync()?;
-        // most of what is to be flushed, before anybody waits for it. If it fails the copy is behind by that, and its open reads it from the log
-        _ = self.store.flush();
-        self.has_room_for(self.logs()?.iter())?;
+        // from here on it is noted what is written
+        store.notes.take(true);
+        store.index().written(true);
         for _ in 0..ROUNDS {
-            if self.take_new_pieces()? <= FEW {
+            if self.round(true)? <= LITTLE {
                 break;
             }
         }
         self.settle()?;
-        self.tidying = Some(self.store.tidying.lock().unwrap_or_else(PoisonError::into_inner));
-        Ok(())
+        // who tidies does so for long and keeps nobody waiting, so that is waited for before anybody waits for this
+        self.tidying = Some(store.tidying.lock().unwrap_or_else(PoisonError::into_inner));
+        // most of what is to be flushed. If it fails the copy is behind by that, and its open reads it from the log
+        _ = store.flush();
+        self.round(true)?;
+        self.settle()
     }
 
-    /// The store's files that are no pieces.
-    fn logs(&self) -> Result<Vec<String>> {
-        let (mut names, _) = of_a_store(&*self.store.files)?;
-        names.retain(|n| !n.starts_with("bytes/") && !NOT_TAKEN.contains(&&n[..]));
-        Ok(names)
-    }
-
-    fn has_room_for<'n>(&self, names: impl Iterator<Item = &'n String>) -> Result<()> {
-        let Some(free) = self.to.files().free_space()? else { return Ok(()) };
-        let mut needs = SPARE;
+    /// Copy what is not there yet, and what was written since the last round. How many bytes that was. `goes_on`: the store does; else the changes are held, and what is there after this is the store.
+    fn round(&mut self, goes_on: bool) -> Result<u64> {
+        let store = self.store;
+        // asked before the files are looked at, so that nothing is missed
+        let mut written = store.notes.take(goes_on).unwrap_or_default();
+        let of_index = store.index().written(goes_on);
+        let (names, left_out) = of_a_store(&*store.files)?;
+        if let Some(said) = &mut self.said {
+            said.left_out = left_out;
+        }
+        let (mut there, mut bytes) = (BTreeSet::new(), 0);
         for name in names {
-            needs += size(&*self.store.files, name)?.unwrap_or(0);
+            if NOT_TAKEN.contains(&&name[..]) || goes_on && !is_noted(&name) {
+                continue;
+            }
+            let places = match self.have.contains(&name) && !self.behind.remove(&name) {
+                true if name == INDEX => of_index.clone(),
+                true => Some(written.remove(&name).unwrap_or_default()),
+                false => None,
+            };
+            let places = places.unwrap_or(vec![ALL]);
+            if !places.is_empty() {
+                // One that is not finished is none yet, or none any more. One of which the facts were lost is taken: it may be the only copy
+                let is_none = |hash: Id| matches!(store.at(LOOSE, &hash), Ok(Some(_)));
+                if log::piece_of(&name).is_some_and(is_none) {
+                    self.behind.insert(name);
+                    continue;
+                }
+                let Some(n) = self.bring(&name, places)? else { continue };
+                bytes += n;
+                self.have.insert(name.clone());
+                self.new.insert(name.clone());
+            }
+            there.insert(name);
         }
-        match needs > free {
-            true => Err(Error::Full),
-            false => Ok(()),
+        if !goes_on {
+            self.gone = self.have.difference(&there).cloned().collect();
+        }
+        Ok(bytes)
+    }
+
+    /// Copy these places of a file, over what is there. How many bytes that was. `None`: the store has no such file any more.
+    fn bring(&self, name: &str, mut places: Places) -> Result<Option<u64>> {
+        let Some(from) = self.store.files.open(name, false)? else { return Ok(None) };
+        let (to, len) = (make(self.to, name)?, from.size()?);
+        let had = to.size()?;
+        if len > had {
+            self.has_room_for(SPARE + len - had)?;
+        }
+        if len < had {
+            to.truncate(len)?;
+        }
+        places.sort_unstable();
+        let (mut behind, mut bytes) = (0, 0);
+        let mut b = vec![];
+        for (at, end) in places {
+            // some lie over others
+            let (mut at, end) = (at.max(behind), end.min(len));
+            while at < end {
+                b.resize((end - at).min(CHUNK) as usize, 0);
+                let n = from.read_at(&mut b, at)?;
+                if n == 0 {
+                    // it became shorter meanwhile, and that is noted
+                    break;
+                }
+                to.write_at(b.get(..n).unwrap_or_default(), at)?;
+                at += n as u64;
+                bytes += n as u64;
+                if self.said.is_none() && bytes % AT_ONCE < n as u64 {
+                    to.sync()?;
+                }
+            }
+            behind = behind.max(end);
+        }
+        if to.size()? < len {
+            to.truncate(len)?;
+        }
+        Ok(Some(bytes))
+    }
+
+    fn has_room_for(&self, bytes: u64) -> Result<()> {
+        match self.to.free_space()? {
+            Some(free) if bytes > free => Err(Error::Full),
+            _ => Ok(()),
         }
     }
 
+    /// Make what was copied safe, and its names: an open of a file does that, whoever made it.
     fn settle(&mut self) -> Result<()> {
-        self.to.settle(&self.new)?;
+        for name in &self.new {
+            if let Some(f) = self.to.open(name, false)? {
+                f.sync()?;
+            }
+        }
         self.new.clear();
         Ok(())
     }
 
-    /// How many there were.
-    fn take_new_pieces(&mut self) -> Result<usize> {
-        let (mut from, mut n) = ([0; 32], 0);
-        loop {
-            let page = match self.store.pieces(&from, PAGE) {
-                // without an index the next step takes them, by their files
-                Err(Error::IndexBroken | Error::Full | Error::Stopped) => return Ok(0),
-                page => page?,
-            };
-            for hash in &page {
-                if !self.have.contains(hash) && self.take_piece(hash)? {
-                    n += 1;
-                }
-            }
-            match page.last().and_then(behind) {
-                Some(next) => from = next,
-                None => return Ok(n),
-            }
-        }
-    }
-
-    /// False: it has gone meanwhile, or its file is lost.
-    fn take_piece(&mut self, hash: &Id) -> Result<bool> {
-        let name = log::piece_file(hash);
-        let Some(_kept) = self.store.reader.keep_piece(hash) else { return Ok(false) };
-        if size(&*self.store.files, &name)?.is_none() {
-            return Ok(false);
-        }
-        self.has_room_for([&name].into_iter())?;
-        if !self.to.take(&name)? {
-            return Ok(false);
-        }
-        self.have.insert(*hash);
-        self.taken(name);
-        Ok(true)
-    }
-
-    fn taken(&mut self, name: String) {
-        self.all.insert(name.clone());
-        self.new.insert(name);
-    }
-
-    /// Copy the logs, the notes, the index and the pieces that are new. **Every change waits for this**, reads do not. `now`: the time by the caller's clock, which
+    /// Copy what was written since, and the small notes of the store. **Every change waits for this**, reads do not. `now`: the time by the caller's clock, which
     /// the copy says it was made at.
     pub fn take_logs(&mut self, now: u64) -> Result<()> {
         if self.said.is_some() || self.tidying.is_none() {
@@ -403,55 +421,39 @@ impl<F: Files, I: Index, R: Rule, T: Target> Copying<'_, F, I, R, T> {
             store.after_a_change(&mut w);
         }
         let numbers = store.numbers().ok();
-        let (names, left_out) = of_a_store(&*store.files)?;
-        let gone = store.gone().take().unwrap_or_default();
-        self.gone = gone.into_iter().filter(|hash| self.have.remove(hash)).collect();
-        let logs = self.logs()?;
-        self.has_room_for(logs.iter())?;
-        for name in logs {
-            if self.to.take(&name)? {
-                self.taken(name);
-            }
-        }
-        for hash in names.iter().filter_map(|n| log::piece_of(n)) {
-            // one of which the facts were lost is taken too: it may be the only copy
-            let is_none = |hash| matches!(store.at(LOOSE, hash), Ok(Some(_)));
-            if !self.have.contains(&hash) && !is_none(&hash) && self.take_piece(&hash)? {
-                self.gone.retain(|g| *g != hash);
-            }
-        }
+        let (statements, facts) = (numbers.map(|n| n.0), numbers.map(|n| n.1));
+        self.said = Some(Copied { made: now, statements, facts, ..Copied::default() });
+        self.round(false)?;
         drop(w);
         self.tidying = None;
-        let (statements, facts) = (numbers.map(|n| n.0), numbers.map(|n| n.1));
-        self.said = Some(Copied { made: now, statements, facts, left_out, ..Copied::default() });
         Ok(())
     }
 
     /// Make it safe, and say that it is whole. The store goes on meanwhile.
     pub fn finish(mut self) -> Result<Copied> {
         let Some(mut said) = self.said.take() else { return Err(Error::Invalid("a copy without the logs")) };
-        let to = self.to.files();
-        for hash in std::mem::take(&mut self.gone) {
-            let name = log::piece_file(&hash);
+        let to = self.to;
+        for name in std::mem::take(&mut self.gone) {
             // as where it was removed: its bytes are in no file
             if let Some(f) = to.open(&name, false)? {
-                let (mut at, len, zeros) = (0, f.size()?, vec![0; CHUNK]);
+                let (mut at, len) = (0, f.size()?);
+                let zeros = vec![0; len.min(CHUNK) as usize];
                 while at < len {
-                    let n = (len - at).min(CHUNK as u64);
+                    let n = (len - at).min(CHUNK);
                     f.write_at(zeros.get(..n as usize).unwrap_or_default(), at)?;
                     at += n;
                 }
                 f.sync()?;
             }
             lost::take_away(to, &name)?;
-            self.all.remove(&name);
+            self.have.remove(&name);
             self.new.remove(&name);
         }
         self.settle()?;
-        for name in &self.all {
-            let len = size(to, name)?.ok_or(Error::Invalid("a file of a copy that went while it was made"))?;
+        for name in &self.have {
+            let (len, sum) = sum_of(to, name)?.ok_or(Error::Invalid("a file of a copy that went while it was made"))?;
             said.bytes += len;
-            said.list.push((name.clone(), len));
+            said.list.push((name.clone(), len, sum));
         }
         said.files = said.list.len() as u64;
         let word = make(to, COPIED)?;
@@ -463,12 +465,15 @@ impl<F: Files, I: Index, R: Rule, T: Target> Copying<'_, F, I, R, T> {
     }
 }
 
-impl<F: Files, I, R, T: Target> Drop for Copying<'_, F, I, R, T> {
+impl<F: Files, I: Index, R: Rule, T: Files> Drop for Copying<'_, F, I, R, T> {
     fn drop(&mut self) {
-        *self.store.gone() = None;
         if !self.done {
-            _ = clear(self.to.files());
+            _ = clear(self.to);
         }
+        self.store.notes.take(false);
+        self.store.index().written(false);
+        // last: who comes now begins anew
+        self.store.copying.store(false, SeqCst);
     }
 }
 
@@ -493,7 +498,32 @@ fn size<F: Files>(files: &F, name: &str) -> Result<Option<u64>> {
     files.open(name, false)?.map(|f| f.size()).transpose()
 }
 
+/// The length of a file and the checksum of all its bytes, each chunk of them from its end to its beginning.
+///
+/// For the checksum of bytes that end with their own is the same whatever they are, and records and notes end so: a file of another copy with the same length would have the same one.
+pub(super) fn sum_of<F: Files>(files: &F, name: &str) -> Result<Option<(u64, u32)>> {
+    let Some(f) = files.open(name, false)? else { return Ok(None) };
+    let (mut at, mut sum) = (0, crc32fast::Hasher::new());
+    let len = f.size()?;
+    let mut b = vec![];
+    while at < len {
+        b.resize((len - at).min(CHUNK) as usize, 0);
+        let mut n = 0;
+        while let Some(rest) = b.get_mut(n..).filter(|rest| !rest.is_empty()) {
+            match f.read_at(rest, at + n as u64)? {
+                0 => return Err(Error::Invalid("a file that becomes shorter while it is read")),
+                more => n += more,
+            }
+        }
+        b.reverse();
+        sum.update(&b);
+        at += n as u64;
+    }
+    Ok(Some((len, sum.finalize())))
+}
+
 /// The next hash.
+#[cfg(feature = "check")]
 pub(super) fn behind(hash: &Id) -> Option<Id> {
     let mut next = *hash;
     for b in next.iter_mut().rev() {
@@ -511,27 +541,29 @@ fn text(c: &Copied) -> String {
     let (statements, facts) = (number(c.statements), number(c.facts));
     // a `String` takes all
     _ = writeln!(s, "made {}\nstatements {statements}\nfacts {facts}\nfiles {}\nbytes {}", c.made, c.files, c.bytes);
-    for (name, len) in &c.list {
-        _ = writeln!(s, "{len} {name}");
+    for (name, len, sum) in &c.list {
+        _ = writeln!(s, "{len} {sum:08x} {name}");
     }
     let crc = crc32fast::hash(s.as_bytes());
     _ = writeln!(s, "crc {crc:08x}");
     s
 }
 
-/// One of the two texts. `Error::Newer`: it is sound, and its format has a higher number.
-fn parse(text: &str) -> Result<Option<Copied>> {
-    let Some((body, crc)) = text.trim_end_matches('\n').rsplit_once(CRC) else { return Ok(None) };
-    let sum = crc32fast::hash(body.as_bytes());
-    let mut h = crc32fast::Hasher::new_with_initial_len(sum, body.len() as u64);
-    h.update(b"\n");
-    if crc != format!("{:08x}", h.finalize()) {
-        return Ok(None);
+/// The text that these bytes begin with. `Error::Newer`: it is sound, and its format has a higher number.
+fn parse(b: &[u8]) -> Result<Option<Copied>> {
+    let (mut at, mut sum) = (0, crc32fast::Hasher::new());
+    for line in b.split(|c| *c == b'\n') {
+        if let Some(crc) = line.strip_prefix(b"crc ") {
+            let crc = std::str::from_utf8(crc).ok().and_then(|c| u32::from_str_radix(c, 16).ok());
+            let body = b.get(..at).and_then(|b| std::str::from_utf8(b).ok());
+            let (Some(body), true) = (body, crc == Some(sum.finalize())) else { return Ok(None) };
+            return if body.starts_with(MAGIC) { Ok(fields(body)) } else { Err(Error::Newer) };
+        }
+        sum.update(line);
+        sum.update(b"\n");
+        at += line.len() + 1;
     }
-    if !body.starts_with(MAGIC) {
-        return Err(Error::Newer);
-    }
-    Ok(fields(body))
+    Ok(None)
 }
 
 fn fields(body: &str) -> Option<Copied> {
@@ -547,8 +579,9 @@ fn fields(body: &str) -> Option<Copied> {
         ..Copied::default()
     };
     for line in lines {
-        let (len, name) = line.split_once(' ')?;
-        c.list.push((name.to_owned(), len.parse().ok()?));
+        let mut parts = line.splitn(3, ' ');
+        let (len, sum, name) = (parts.next()?, parts.next()?, parts.next()?);
+        c.list.push((name.to_owned(), len.parse().ok()?, u32::from_str_radix(sum, 16).ok()?));
     }
     Some(c)
 }
@@ -571,13 +604,8 @@ pub(super) fn said<F: Files>(files: &F) -> Result<Said> {
     if b.is_empty() {
         return Ok(Said::Nothing);
     }
-    let text = String::from_utf8_lossy(&b);
-    // the first ends with its checksum, the second begins where such a text last begins, and neither needs the other for that. No file has such a name
-    let first = text.find(CRC).map_or(text.len(), |i| text.len().min(i + CRC.len() + 9));
-    let begins = MAGIC.get(..7).unwrap_or_default();
-    let second = text.rmatch_indices(begins).map(|m| m.0).find(|i| *i > 0);
-    let (a, b) = (text.get(..first).unwrap_or_default(), text.get(second.unwrap_or(text.len())..).unwrap_or_default());
-    let (a, b) = (parse(a)?, parse(b)?);
+    // the second is as long as the first
+    let (a, b) = (parse(&b)?, parse(b.get(b.len() / 2..).unwrap_or_default())?);
     let both = a.is_some() && a == b;
     Ok(a.or(b).map_or(Said::Unsound, |c| Said::Whole(c, both)))
 }
@@ -585,21 +613,22 @@ pub(super) fn said<F: Files>(files: &F) -> Result<Said> {
 /// The files that are not as the list says: missing, of another length, or not in it.
 pub(super) fn not_as_listed<F: Files>(files: &F, c: &Copied) -> Result<Vec<String>> {
     let mut wrong = vec![];
-    for (name, len) in &c.list {
+    for (name, len, _) in &c.list {
         if size(files, name)? != Some(*len) {
             wrong.push(name.clone());
         }
     }
     if let Ok((there, _)) = of_a_store(files) {
-        let listed: HashSet<&str> = c.list.iter().map(|l| &l.0[..]).collect();
-        let known = |n: &str| ["reserve", MAKING, COPIED, FROM].contains(&n) || listed.contains(n);
+        // the list is in order, as it was written
+        let listed = |n: &str| c.list.binary_search_by(|l| l.0[..].cmp(n)).is_ok();
+        let known = |n: &str| ["reserve", MAKING, COPIED, FROM].contains(&n) || listed(n);
         wrong.extend(there.into_iter().filter(|n| !known(n)));
     }
     Ok(wrong)
 }
 
 /// Before anything else of an open: refuse a copy that is not whole, and make a store of one that is. Where this store came from, if it was a copy.
-pub(super) fn at_open<F: Files>(files: &F, now: u64) -> Result<Option<FromACopy>> {
+pub(super) fn at_open<F: Files>(files: &F, now: u64) -> Result<Option<(FromACopy, Stage)>> {
     match said(files)? {
         Said::Nothing => {
             match size(files, MAKING)? {
@@ -619,26 +648,34 @@ pub(super) fn at_open<F: Files>(files: &F, now: u64) -> Result<Option<FromACopy>
         }
         Said::Unsound => return Err(Error::CopyNotWhole { file: Some(COPIED.into()) }),
         Said::Whole(c, _) => {
-            let known = from(files)?.filter(|f| f.made == c.made);
-            // An open before this one may have got through. Where syncs are not kept the file is back then, and the store has gone on since
-            if known.is_none() {
-                if let Some(file) = not_as_listed(files, &c)?.into_iter().next() {
-                    return Err(Error::CopyNotWhole { file: Some(file) });
-                }
+            let not_whole = |file| Err(Error::CopyNotWhole { file: Some(file) });
+            let known = match from(files)? {
+                None => None,
+                // one that was cut while it was written says nothing yet
+                Some((FromACopy { made: 0, put_back: 0, .. }, _)) => None,
+                // a first open that was cut before `copied` had gone: nothing else has changed
+                Some((known, Stage::Begun)) if known.made == c.made => Some(known),
+                // no copy has this file, so this one lies over a store that had been one
+                Some(_) => return not_whole(FROM.into()),
+            };
+            if let Some(file) = not_as_listed(files, &c)?.into_iter().next() {
+                return not_whole(file);
             }
             lost::take_away(files, MAKING)?;
             // also if it is there already: that one may not have been synced
-            write_from(files, known.unwrap_or(FromACopy { made: c.made, put_back: now }))?;
+            let from = known.unwrap_or(FromACopy { made: c.made, put_back: now, judged: false });
+            write_from(files, from, Stage::Begun)?;
             lost::take_away(files, COPIED)?;
         }
     }
     from(files)
 }
 
-fn write_from<F: Files>(files: &F, from: FromACopy) -> Result<()> {
+fn write_from<F: Files>(files: &F, from: FromACopy, stage: Stage) -> Result<()> {
     let mut b = FROM_MAGIC.to_vec();
     b.extend(from.made.to_le_bytes());
     b.extend(from.put_back.to_le_bytes());
+    b.extend([u8::from(stage == Stage::Opened), u8::from(from.judged), 0, 0]);
     b.extend(crc32fast::hash(&b).to_le_bytes());
     let f = make(files, FROM)?;
     // one after the other, so that one is whole at any time
@@ -649,7 +686,8 @@ fn write_from<F: Files>(files: &F, from: FromACopy) -> Result<()> {
     Ok(())
 }
 
-fn from<F: Files>(files: &F) -> Result<Option<FromACopy>> {
+/// Both times are 0 if none of the two places is sound.
+fn from<F: Files>(files: &F) -> Result<Option<(FromACopy, Stage)>> {
     let Some(f) = files.open(FROM, false)? else { return Ok(None) };
     if f.size()? == 0 {
         return Ok(None);
@@ -661,8 +699,9 @@ fn from<F: Files>(files: &F) -> Result<Option<FromACopy>> {
         let (said, crc) = b.split_at(FROM_LEN - 4);
         let number = |i: usize| said.iter().skip(i).take(8).rev().fold(0, |n, b| n << 8 | u64::from(*b));
         if n == FROM_LEN && said.starts_with(&FROM_MAGIC) && crc == crc32fast::hash(said).to_le_bytes() {
-            return Ok(Some(FromACopy { made: number(8), put_back: number(16) }));
+            let stage = if b[24] == 0 { Stage::Begun } else { Stage::Opened };
+            return Ok(Some((FromACopy { made: number(8), put_back: number(16), judged: b[25] != 0 }, stage)));
         }
     }
-    Ok(Some(FromACopy::default()))
+    Ok(Some((FromACopy::default(), Stage::Begun)))
 }

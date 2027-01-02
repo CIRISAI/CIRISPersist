@@ -1,7 +1,7 @@
 //! Is a copy of a store whole, and does all of it read? Behind the feature `check`.
 use super::{
-    copied::{behind, not_as_listed, said, Copied, Said, COPIED, NOTES},
-    log, Broke, Settings, Store,
+    copied::{behind, not_as_listed, said, sum_of, Copied, Said, COPIED, NOTES},
+    log, Broke, Settings, Store, Unrecorded,
 };
 use crate::{
     check::Difference,
@@ -11,7 +11,7 @@ use crate::{
     types::{Id, Rule, Space},
     Error, Result,
 };
-use std::sync::Arc;
+use std::{fmt, sync::Arc};
 
 /// So much of a piece is read at once.
 const PART: usize = 1 << 20;
@@ -32,11 +32,13 @@ pub struct CopyChecked {
     pub wrong: Vec<NotRight>,
 }
 
-/// Something that is wrong in a copy. The store it was made from may have had it already.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Something that is wrong in a copy. The store it was made from may have had it already. Its `Debug` has no key of a fact.
+#[derive(Clone, PartialEq, Eq)]
 pub enum NotRight {
     /// This file is missing, has another length, or is none of the copy's. While there is one [`Store::open`] refuses the copy.
     File(String),
+    /// This file has its length, and other bytes than when the copy was made: some of them went wrong, or it is that of another copy. An open does not see it.
+    Bytes(String),
     /// One of the two places of the copy's own word is damaged. The other is enough.
     OwnWord,
     /// Damage in the logs or their notes.
@@ -47,6 +49,8 @@ pub enum NotRight {
     Fact(Space, Vec<u8>),
     /// These bytes are there by their name, and some of them do not read, or the file is lost.
     Piece(Id),
+    /// There is a file of a piece with this hash, and no record names it. Where no facts are lost it is a fault of the copy, and its first open removes the file.
+    NoRecord(Id),
     /// Statements are lost, here or before the copy was made, and nobody knows which.
     StatementsLost,
     /// The same of facts.
@@ -61,7 +65,29 @@ pub enum NotRight {
     Numbers,
 }
 
-/// **Look at a copy before it is needed.** Every file has to be there as the copy says, every statement, fact and piece is read and has to match its checksum, and the index has to say what
+impl fmt::Debug for NotRight {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let hex = |id: &Id| id.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        match self {
+            Self::File(name) => write!(f, "File({name})"),
+            Self::Bytes(name) => write!(f, "Bytes({name})"),
+            Self::OwnWord => f.write_str("OwnWord"),
+            Self::Damage(d) => write!(f, "Damage({:?}, {} at {})", d.kind, d.file, d.at),
+            Self::Statement(id) => write!(f, "Statement({})", hex(id)),
+            Self::Fact(space, _) => write!(f, "Fact(of the space {space})"),
+            Self::Piece(hash) => write!(f, "Piece({})", hex(hash)),
+            Self::NoRecord(hash) => write!(f, "NoRecord({})", hex(hash)),
+            Self::StatementsLost => f.write_str("StatementsLost"),
+            Self::FactsLost => f.write_str("FactsLost"),
+            Self::NoIndex(why) => write!(f, "NoIndex({why:?})"),
+            Self::Index(what) => write!(f, "Index({what})"),
+            Self::IndexNotCompared => f.write_str("IndexNotCompared"),
+            Self::Numbers => f.write_str("Numbers"),
+        }
+    }
+}
+
+/// **Look at a copy before it is needed.** Every file has to be there as the copy says, by its length and its checksum, every statement, fact and piece is read and has to match its checksum, and the index has to say what
 /// the logs say. It opens the store that the copy would be, and **an open writes to its files**: give it files that keep that to themselves, as `files::look::Look` does, or a copy of the copy.
 /// Nobody else may have the folder open.
 ///
@@ -80,6 +106,11 @@ pub fn check_copy<F: Files, I: Index, R: Rule>(
         Said::Nothing => return Err(Error::CopyNotWhole { file: None }),
     };
     let mut wrong: Vec<NotRight> = not_as_listed(&**files, &said)?.into_iter().map(NotRight::File).collect();
+    for (name, len, sum) in &said.list {
+        if sum_of(&**files, name)?.is_some_and(|there| there.0 == *len && there.1 != *sum) {
+            wrong.push(NotRight::Bytes(name.clone()));
+        }
+    }
     wrong.extend((!both).then_some(NotRight::OwnWord));
     // from here on it is a store like any other, so that one that is not whole is looked at too
     NOTES.iter().try_for_each(|name| files.delete(name))?;
@@ -126,6 +157,9 @@ pub fn check_copy<F: Files, I: Index, R: Rule>(
             Some(next) => from = next,
             None => break,
         }
+    }
+    if let Unrecorded::Files(files) = store.unrecorded() {
+        wrong.extend(files.into_iter().map(|(hash, _)| NotRight::NoRecord(hash)));
     }
     let (statements, facts) = store.numbers()?;
     if said.statements.is_some_and(|n| n != statements) || said.facts.is_some_and(|n| n != facts) {

@@ -172,10 +172,6 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
 
     /// Remove a piece, or a file that is none.
     pub(super) fn remove_file(&self, w: &mut Writer<F>, hash: &Id) -> Result<()> {
-        // whoever makes a copy may have it already
-        if let Some(gone) = &mut *self.gone() {
-            gone.insert(*hash);
-        }
         let removed = w.log.remove_piece(hash, &|space, key| self.at(space, key));
         let commit = self.done(w, removed)?;
         self.tell(w, &commit)

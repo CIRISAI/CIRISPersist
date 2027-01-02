@@ -236,7 +236,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         &self,
         w: &mut Writer<F>,
         hold: Hold,
-        change: impl FnOnce(&mut crate::log::Log<MistakenFiles<F>>, &R) -> Result<Commit>,
+        change: impl FnOnce(&mut crate::log::Log<super::LogFiles<F>>, &R) -> Result<Commit>,
     ) -> Result<()> {
         self.mistaken.hold(hold);
         let told = change(&mut w.log, &self.rule).and_then(|commit| {

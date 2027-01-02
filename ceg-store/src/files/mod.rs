@@ -13,6 +13,7 @@ use crate::{Error, Result};
 pub mod look;
 #[cfg(feature = "mover")]
 pub mod mover;
+pub(crate) mod noted;
 #[cfg(any(unix, windows))]
 mod system;
 #[cfg(any(unix, windows))]

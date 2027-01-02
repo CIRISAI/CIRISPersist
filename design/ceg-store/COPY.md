@@ -6,8 +6,10 @@ For whoever runs a node. The task is CIRISPersist#1389. The code is `ceg-store/s
 ## In short
 
 - `Engine::copy_store(folder)` copies the store while the node runs. The copy has the state of one moment.
-- `Engine::check_store_copy(folder)` reads all of a copy and names what is wrong. It changes nothing there.
-- To put it back: stop the node, move its store away, put the copy in its place, start the node. The news say from then on that the store came from a copy.
+- `Engine::check_store_copy(folder)` reads all of a copy and names what is wrong. It changes nothing there. **Run it where the copy lies before it is used**: a start does not see bytes that went wrong.
+- To put it back: stop the node, move its store away, put the copy in its place, look at it there, start the node. The news say from then on that the store came from a copy, **and are not well until the host says that it has judged that**
+  (`Engine::copy_was_judged()`).
+- **A store that was put back has fallen back behind what it said to others.** Fetch from the peers first, and sign nothing before.
 - **No erasure reaches a copy.** What was erased in the store afterwards is in the copy still. So let copies go in time.
 - **Keep a copy as you keep the store.** Where the node has a software key, the key to its private content lies in it in plain.
 
@@ -32,38 +34,38 @@ struct StoreCopy { made, statements: Option<u64>, records: Option<u64>, files, b
 
 | Step | Who waits |
 |---|---|
-| the files of blobs, each written once and never changed | nobody. Only the removal of the one blob that is being copied |
-| the logs, the notes, the index, and the blobs that are new since | **everybody who writes.** Who reads goes on |
-| all of it is made safe on the disk, and the word is written that it is whole | nobody |
+| the blobs, the logs and the index, while the node goes on; then again what was written to them meanwhile, until little is left; all of that is made safe | nobody. Tidying of the logs waits for the end of it |
+| the index is flushed, and what was written since is copied, with the small notes of the store | **everybody who writes.** Who reads goes on |
+| what went out of the store meanwhile goes out of the copy; the rest is made safe, each file is read back for its checksum, and the word is written that the copy is whole | nobody |
 
-So the copy has everything that was confirmed when the second step began. Where the file system can share the blocks of two files (Btrfs, XFS, APFS) the second step should take no time worth a word; that was not measured.
+So the copy has everything that was confirmed when the second step had the store. How long writers wait does not depend on how large the store is, but on how much is written while it is copied.
 
-It asks for as much room as the store takes and 16 MB more, and gives an error before it begins where that is not there. After an error nothing of the copy is left, as far as its disk lets it go. The store itself goes on.
+It asks for as much room as the store takes and 16 MB more, **all of it before the first byte**, and gives an error where that is not there. After an error nothing of the copy is left, as far as its disk lets it go. The store itself goes on.
+
+**One copy at a time.** A second call is refused while one is made. **A call that was cancelled goes on to its end**, and holds its place until then.
+
+**After a kill or a power cut the folder stays there, and nobody tells of it.** It is no copy, and no node starts on it. But the software key can lie in it in plain, and so can what was erased since. So look for it and delete it.
+
+**Into a folder that was there** the files get the rights that new files get for the user of the node, and the folder keeps its own. So close it to others first.
 
 **What is not in it:** the file of the lock; the room that the store holds back for itself; blobs that were not finished; and files in the store's folder that are none of the store's. Those are named in `left_out`.
 
-**How long it takes**, on a store of 477 MB with 200,200 statements and 100 blobs of 1 MB (110 files), while one thread wrote and one read the whole time. A desktop with an NVMe disk, ext4 and encryption, other jobs beside it:
+**How long it takes**, on a store of 478 MB with 200,000 statements and 100 blobs of 1 MB (110 files), while one thread wrote all the time and one read. Machines of GitHub's, ext4, the copy on the same volume, three rounds each:
 
-| | all | writers waited at the most | a read at the most | memory of the process |
-|---|---|---|---|---|
-| right after the store was written | 8.1 s | 3.2 s | 352 ms | 22 MB |
-| the second and third time | 0.5 s | 173 ms and 151 ms | 2 ms and 16 ms | 22 MB |
-
-On machines of GitHub's (NVMe, ext4), three rounds each:
-
-| | all | writers were held | a writer waited at the most | a read at the most | memory |
+| | all | writers were held | a write waited at the most | a read at the most | memory of the process |
 |---|---|---|---|---|---|
-| the same volume, one machine (six rounds) | 1.0 to 1.8 s | 114 to 117 ms | 114 to 118 ms | 0.4 to 5 ms | 18 MB |
-| the same volume, another machine | 2.4 to 2.5 s | 109 to 121 ms | 252 to 297 ms | 4 to 147 ms | 19 MB |
-| another volume of the same disk, that machine | 2.0 to 2.6 s | 107 to 113 ms | 196 to 250 ms | 0.4 to 106 ms | 18 MB |
+| the store's files in the system's memory | 1.1 s | 2 to 3 ms | 53 to 59 ms | 4 to 34 ms | 18 MB |
+| the files dropped from memory first | 2.2 to 2.4 s | 2 to 3 ms | 57 to 60 ms | 52 to 53 ms | 18 MB |
+| the same, and the disk held to 100 MB/s for reading and for writing | 6.3 to 6.6 s | 3 to 75 ms | 165 to 167 ms | 98 to 102 ms | 19 MB |
 
-The look at it took 3.2 to 3.7 s and 490 to 540 MB, the first start 2 to 7 ms. **A copy onto another disk was not measured**: no machine at hand had two.
+**A write waits longer than writers are held**, for its own sync stands behind those of the copy. So the copy syncs after every 8 MB, and not all at its end.
 
-**So writers are held as long as it takes to copy the logs and the index (here 377 MB).** A write can wait longer than that, for its own sync stands behind those of the copy. The first row of the first table shows what it is when the system still has the store itself to write.
+The look at it took 4.3 to 4.5 s and 490 to 510 MB, the first start 6 to 7 ms. **A copy onto another disk was not measured**: no machine at hand had two.
 
 ## A folder is a copy only with the file `copied`
 
-It is written last, when everything else is safe. It is text: when the copy was made, how many statements and records, how many files and bytes, and each file with its length, with a checksum. All of that is in it twice.
+It is written last, when everything else is safe. It is text: when the copy was made, how many statements and records, how many files and bytes, and each file with its length and its checksum, with a checksum over all of it. All of that is in it twice.
+The checksum of a file is a CRC-32 over its bytes in the reverse order, MiB by MiB: records and notes end with their own CRC-32, and a plain one over them is the same whatever is in them.
 
 A copy that was cut off, by a kill, a power cut or a full disk, has no such file, or has the file `copying` alone. **No node starts on it**: the error says that the copy was never finished. Delete the folder and make another one.
 
@@ -74,10 +76,11 @@ async fn check_store_copy(folder: impl Into<PathBuf>) -> Result<StoreCopyChecked
 struct StoreCopyChecked { copy: StoreCopy, statements, records, blobs, wrong: Vec<WrongInCopy> }
 ```
 
-It looks whether every file is there as `copied` says, reads every statement, record and blob, and compares the index with the logs. `wrong` is empty if all is well. Otherwise it has each thing by its name: a file, a statement by its id, a
-blob by its hash, a record by its kind. No text is in it, and `to_string` gives words that can go into a log.
+It looks whether every file is there as `copied` says, by its length and its checksum, reads every statement, record and blob, and compares the index with the logs. `wrong` is empty if all is well. Otherwise it has each thing by its name: a file, a statement by its id, a
+blob by its hash, a record by its kind. No text and no key of a record is in its words, and `to_string` gives words that can go into a log.
 
-- **Do it for each copy, and best on the machine where the copy is kept**: bytes that go wrong on the way or on that disk are found here, and not by the start, which compares only the lengths.
+- **Do it for each copy when it has come to where it is kept, and again where it lies before a node starts on it**: bytes that went wrong on the way or on that disk, and a file of another copy, are found here. The start compares only the
+  lengths, for the checksums need all of it read.
 - It reads the whole copy and holds an index of it in memory: 5 to 8 seconds and some 500 MB for the store above. So not on a phone.
 - Nothing in the folder is changed. Nobody else may have it open.
 - Damage that the store had already is in the copy too, and is named. Such a copy can be put back, and is then as damaged as the store was.
@@ -89,21 +92,42 @@ blob by its hash, a record by its kind. No text is in it, and `to_string` gives 
 2. Move the store's folder away, and do not delete it yet. **Never copy into the old folder**: the files of two stores would be mixed. The start finds that and refuses.
 3. Put the copy in its place, with the store's name. Make a copy of the copy, if it is the only one: from its first start on it is a store and changes.
 4. Give it to the user that the node runs as.
-5. Start the node, and read `store_news()`.
+5. **Look at it once more where it lies now** (`check_store_copy`). If `wrong` is not empty take another copy, if there is one.
+6. Start the node without letting it sign: see below. Read `store_news()`.
+7. Fetch from the peers, judge what is missing, and say so: `Engine::copy_was_judged()`.
 
-The first start compares the files with the list, writes down that the store came from a copy, and takes `copied` away. If it is killed in the middle the next start goes on with it.
+The first start compares the files with the list, writes down that the store came from a copy, and takes `copied` away. Files of blobs that no record names are removed, unless records are lost. If it is killed in the middle the next start goes on with it.
+
+**The files are compared whenever `copied` is there.** A copy that was put over a store, or over the store that came from that same copy, is refused, and nothing in the folder is changed. Where the disk does not keep its word about syncs, a power cut can
+bring `copied` back after the store went on. Then the start refuses that store too, for nothing tells the two apart. Who knows that no copy was put there takes the file away by hand.
 
 **A file is missing or has another length:** the start is refused, and the error has the file's name. Take another copy. Who has no other one and wants what there is takes the file `copied` away by hand: then the folder is a store that lost a file. It opens,
 the news name what is damaged, and nothing says that it came from a copy.
 
 ### What the host hears
 
-`News::from_a_copy: Option<FromACopy>` with `made` and `put_back`, at every start from then on, for good. After a second copy it is the later one. `News::is_well()` does not go by it: nothing is broken. But the state is an older one, and a host has to judge what that means:
+`News::from_a_copy: Option<FromACopy>` with `made`, `put_back` and `judged`, at every start from then on, for good, and a warning in the log. After a second copy it is the later one, and not judged. **`News::is_well()` is false until the host
+has called `Engine::copy_was_judged()`**, once. Persist never calls it: only the host can know.
+
+The state is an older one. What a host has to judge:
 
 - Statements that were **erased** since are there again. So are those that were withdrawn or taken down, until the peers offer the withdrawals once more.
 - **Keys that this device had deleted** are there again.
 - What was written since is not there. What peers have comes back from them; this device's own records (tasks, an agent's notes that had gone nowhere, settings) do not.
 - **Never run two nodes from one store and its copy.** Both would be the same device, and both would sign.
+
+**What may be missing, and was already said to others:**
+
+| What | What goes wrong if this node goes on without it |
+|---|---|
+| a halt | it works on though it was halted |
+| seats that it took or gave up, and who sits in a group | it acts for a seat that is another's now, or leaves one out |
+| revocations, of keys and of grants | it trusts a key, or lets somebody in, whom it had shut out |
+| erasures, withdrawals and takedowns | it serves again what it had said was gone |
+| the numbers of room keys | it gives out a second key under a number that the others know already |
+| the heads of streams and of logs | it signs a second, other entry at a place where it had signed one: to everybody else that is a fork |
+
+**The rule: fetch from the peers first, and sign nothing before that. Then say that it is judged.** What no peer has nobody can give back: where a stream or a room had no other member that was reached, begin a new one.
 
 ## What an operator has to keep beside a copy
 

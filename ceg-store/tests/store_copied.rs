@@ -4,10 +4,11 @@
 #![cfg(feature = "redb")]
 mod store_common;
 use ceg_store::{
-    files::{File, Files},
+    files::{Durability, File, Files},
+    index::Index,
     log::{Change as Fact, Harm},
     sim::{Disk, Fault, Rng, SimFiles},
-    store::{check_copy, CopyChecked, FromACopy, NotRight, Opening, Settings, Store, Target, Through},
+    store::{check_copy, CopyChecked, FromACopy, NotRight, Opening, Settings, Store},
     types::Put,
     Error, Result,
 };
@@ -37,8 +38,68 @@ fn worked(seed: u64, steps: usize) -> Run<'static> {
     run
 }
 
-fn copy(store: &Sim, from: &SimFiles, to: &SimFiles, now: u64) -> Result<ceg_store::store::Copied> {
-    store.copy_into(&Through { from, to }, now)
+/// What a test does before a write to a file of the copy, by its name.
+type Hears = Arc<dyn Fn(&str, &[u8]) + Send + Sync>;
+
+/// The files of a copy, where a test does something before each write.
+#[derive(Clone)]
+struct Heard<F> {
+    files: F,
+    hears: Hears,
+}
+struct HeardFile<T>(T, String, Hears);
+
+impl<F: Files> Files for Heard<F> {
+    type File = HeardFile<F::File>;
+    fn open(&self, name: &str, create: bool) -> Result<Option<Self::File>> {
+        Ok(self.files.open(name, create)?.map(|f| HeardFile(f, name.into(), self.hears.clone())))
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.files.delete(name)
+    }
+    fn names(&self, folder: &str) -> Result<Option<Vec<String>>> {
+        self.files.names(folder)
+    }
+    fn free_space(&self) -> Result<Option<u64>> {
+        self.files.free_space()
+    }
+    fn durability(&self) -> Durability {
+        self.files.durability()
+    }
+}
+impl<T: File> File for HeardFile<T> {
+    fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
+        self.0.read_at(buf, at)
+    }
+    fn write_at(&self, buf: &[u8], at: u64) -> Result<()> {
+        (self.2)(&self.1, buf);
+        self.0.write_at(buf, at)
+    }
+    fn sync(&self) -> Result<()> {
+        self.0.sync()
+    }
+    fn truncate(&self, len: u64) -> Result<()> {
+        self.0.truncate(len)
+    }
+    fn size(&self) -> Result<u64> {
+        self.0.size()
+    }
+}
+
+/// The checksum of a file of less than 1 MB in the word of a copy.
+fn sum(bytes: &[u8]) -> u32 {
+    crc32(&bytes.iter().rev().copied().collect::<Vec<_>>())
+}
+
+/// A word of a copy with other lines, and sound all the same. The first five say how much there is, the others are the files.
+fn reworded(disk: &mut Disk, edit: impl Fn(&mut Vec<String>)) {
+    let text = String::from_utf8(disk.0["copied"].to_vec()).unwrap();
+    let mut lines: Vec<String> =
+        text.lines().skip(1).take_while(|l| !l.starts_with("crc ")).map(str::to_owned).collect();
+    edit(&mut lines);
+    let body = format!("cegcopy1\n{}\n", lines.join("\n"));
+    let one = format!("{body}crc {:08x}\n", crc32(body.as_bytes()));
+    disk.0.insert("copied".into(), Arc::new(one.repeat(2).into_bytes()));
 }
 
 fn checked(disk: &Disk) -> Result<CopyChecked> {
@@ -66,7 +127,7 @@ fn a_copy_has_what_the_store_has() {
                 continue;
             }
             let (to, before) = (any_disk(step as u64), lists(run.store()).unwrap());
-            let said = copy(run.store(), &run.files, &to, 7).unwrap();
+            let said = run.store().copy_into(&to, 7).unwrap();
             let disk = to.disk();
             for name in ["lock", "reserve", "closed", "copying", "copy"] {
                 assert!(!disk.0.contains_key(name), "{name} is in the copy");
@@ -79,7 +140,7 @@ fn a_copy_has_what_the_store_has() {
             assert_eq!(found.pieces, run.truth.pieces.len() as u64);
             assert_eq!(found.facts, run.truth.facts.len() as u64 + found.pieces);
             let (s, opening) = open_disk(disk, 9).unwrap();
-            assert_eq!(opening.from_a_copy, Some(FromACopy { made: 7, put_back: 9 }));
+            assert_eq!(opening.from_a_copy, Some(FromACopy { made: 7, put_back: 9, judged: false }));
             assert!(!opening.index_made_again && opening.damage.is_empty() && opening.cut == 0, "{opening:?}");
             assert_eq!(content(&s).unwrap(), run.truth.names(), "seed {seed}, step {step}");
             assert_eq!(lists(&s).unwrap(), before);
@@ -169,14 +230,17 @@ fn a_copy_beside_work_is_of_one_moment() {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             for round in 0..env("ROUNDS", 25) {
                 let to = any_disk(round);
-                let target = Through { from: &files, to: &to };
-                let mut copying = store.begin_copy(&target).unwrap();
+                let mut copying = store.begin_copy(&to).unwrap();
                 // while it lasts: some of what it has is removed or comes
                 std::thread::sleep(std::time::Duration::from_millis(round % 4));
                 let before: Vec<usize> = journals.iter().map(|j| j.done.load(SeqCst)).collect();
                 copying.take_logs(round).unwrap();
                 let begun: Vec<usize> = journals.iter().map(|j| j.states.lock().unwrap().len() - 1).collect();
                 copying.finish().unwrap();
+                let disk = to.disk().0;
+                // nobody tidies while the changes are held, so no segment is there half written anew
+                let twice = disk.keys().find(|n| disk.contains_key(&format!("{n}-b")));
+                assert_eq!(twice, None, "round {round}: a segment that is being tidied");
                 assert_eq!(checked(&to.disk()).unwrap().wrong, [], "round {round}");
                 let (s, _) = open_disk(to.disk(), 1).unwrap();
                 let there = content(&s).unwrap();
@@ -226,7 +290,7 @@ fn a_copy_that_was_cut_is_refused() {
     for seed in seeds() {
         let run = worked(seed, STEPS);
         let to = any_disk(seed);
-        copy(run.store(), &run.files, &to, 7).unwrap();
+        run.store().copy_into(&to, 7).unwrap();
         let (record, truth) = (to.record(), run.truth.names());
         let mut look = |disk: Disk, what: &str| match open_disk(disk.clone(), 9) {
             Err(Error::CopyNotWhole { .. }) => {
@@ -235,7 +299,7 @@ fn a_copy_that_was_cut_is_refused() {
             }
             Ok(_) if is_empty(&disk) => empty += 1,
             Ok((s, opening)) => {
-                assert_eq!(opening.from_a_copy, Some(FromACopy { made: 7, put_back: 9 }), "{what}");
+                assert_eq!(opening.from_a_copy, Some(FromACopy { made: 7, put_back: 9, judged: false }), "{what}");
                 assert_eq!(content(&s).unwrap(), truth, "{what}");
                 whole += 1;
             }
@@ -260,7 +324,7 @@ fn a_first_open_that_was_cut() {
     for seed in seeds() {
         let run = worked(seed, STEPS);
         let to = any_disk(seed);
-        copy(run.store(), &run.files, &to, 7).unwrap();
+        run.store().copy_into(&to, 7).unwrap();
         let truth = run.truth.names();
         let first = match seed % 3 {
             0 => SimFiles::from_disk(to.disk(), true).deletes_are_safe(),
@@ -274,10 +338,15 @@ fn a_first_open_that_was_cut() {
             let cut = (0..env("DISKS", 4)).map(|v| record.disk(after, v, &mut seeded(after as u64 * 7 + v)));
             for (n, disk) in cut.chain([record.killed(after).disk()]).enumerate() {
                 let what = format!("seed {seed}, after {after}, disk {n}");
+                // one of its two places is whole
+                let sound = |b: &[u8]| b.len() >= 32 && crc32(&b[..28]).to_le_bytes() == b[28..32];
+                let word = disk.0.get("from-a-copy");
+                let is_written = word.is_some_and(|b| sound(b) || b.get(512..).is_some_and(sound));
                 let files = SimFiles::from_disk(disk, true);
                 let (s, opening) = open_as(&files, 1, at(21)).unwrap_or_else(|e| panic!("{what}: {e}"));
                 let from = opening.from_a_copy.unwrap_or_else(|| panic!("{what}: it does not say that it was a copy"));
                 assert!(from.made == 7 && [20, 21].contains(&from.put_back), "{what}: {from:?}");
+                assert!(!is_written || from.put_back == 20, "{what}: the first open had written when it was");
                 assert_eq!(content(&s).unwrap(), truth, "{what}");
                 times.insert(from.put_back);
                 // and it goes on saying so, when the host has worked and the power goes once more
@@ -300,13 +369,13 @@ fn an_error_leaves_no_copy() {
     for seed in seeds() {
         let mut run = worked(seed, STEPS);
         let to = any_disk(seed);
-        copy(run.store(), &run.files, &to, 7).unwrap();
+        run.store().copy_into(&to, 7).unwrap();
         let operations = to.operations();
         for fault in [Fault::Full, Fault::ShortWrite, Fault::Sync] {
             for at in 0..operations {
                 let (to, what) = (any_disk(seed), format!("seed {seed}, {fault:?} at {at}"));
                 to.fail_at(at, fault);
-                let done = copy(run.store(), &run.files, &to, 7);
+                let done = run.store().copy_into(&to, 7);
                 if to.struck() == 0 {
                     done.unwrap();
                     continue;
@@ -332,7 +401,7 @@ fn an_error_leaves_no_copy() {
         run.step().unwrap();
         assert!(!run.store().is_stopped());
         let to = any_disk(seed);
-        copy(run.store(), &run.files, &to, 8).unwrap();
+        run.store().copy_into(&to, 8).unwrap();
         assert_eq!(content(&open_disk(to.disk(), 9).unwrap().0).unwrap(), run.truth.names());
     }
     println!("{failed} failed, {left} of them left something");
@@ -351,7 +420,7 @@ fn an_error_of_the_stores_own_disk() {
                 run.put_one().unwrap();
                 let (from, to) = (run.files.operations(), any_disk(seed));
                 run.files.fail_at(from + at, fault);
-                let done = copy(run.store(), &run.files, &to, 7);
+                let done = run.store().copy_into(&to, 7);
                 let struck = run.files.struck() > 0;
                 stopped += usize::from(struck);
                 if done.is_ok() {
@@ -377,7 +446,7 @@ fn a_stopped_store_is_copied() {
     while run.put_one().is_ok() {}
     assert!(run.store().is_stopped());
     let to = SimFiles::new();
-    copy(run.store(), &run.files, &to, 7).unwrap();
+    run.store().copy_into(&to, 7).unwrap();
     let (s, _) = open_disk(to.disk(), 9).unwrap();
     let (there, truth) = (content(&s).unwrap(), run.truth.names());
     // what the failed change wrote may be there too, as after a kill
@@ -418,10 +487,11 @@ fn what_is_erased_is_in_no_later_copy() {
         if !meanwhile {
             gone();
         }
-        let target = Through { from: &files, to: &to };
-        let mut copying = s.begin_copy(&target).unwrap();
+        let mut copying = s.begin_copy(&to).unwrap();
         if meanwhile {
-            assert_eq!(has(&to.disk(), &words[4]).len(), 1, "the piece was not copied first");
+            for (n, w) in words.iter().enumerate() {
+                assert_eq!(has(&to.disk(), &w[..30]).len(), 1, "words {n} were not copied first");
+            }
             gone();
         }
         copying.take_logs(7).unwrap();
@@ -450,8 +520,7 @@ fn a_piece_that_was_put_again_meanwhile() {
     s.put_piece(&id(7), 900, &mut &[5; 900][..]).unwrap();
     let name = files.names("bytes/00").unwrap().unwrap().remove(0);
     assert!(files.damage(&format!("bytes/00/{name}"), 400, 1));
-    let target = Through { from: &files, to: &to };
-    let mut copying = s.begin_copy(&target).unwrap();
+    let mut copying = s.begin_copy(&to).unwrap();
     s.remove_piece(&id(7)).unwrap();
     s.put_piece(&id(7), 900, &mut &[5; 900][..]).unwrap();
     copying.take_logs(7).unwrap();
@@ -463,7 +532,7 @@ fn a_piece_that_was_put_again_meanwhile() {
     assert_eq!(open_disk(to.disk(), 9).unwrap().0.read_piece(&id(7), 0, 999).unwrap(), Some(vec![5; 900]));
     // and one that is being written the whole time
     let to = SimFiles::new();
-    copy(&s, &files, &to, 8).unwrap();
+    s.copy_into(&to, 8).unwrap();
     assert_eq!(to.disk().0.keys().filter(|n| n.starts_with("bytes/")).count(), 1);
     assert_eq!(checked(&to.disk()).unwrap().wrong, []);
     unfinished.write(b"cd").unwrap();
@@ -476,35 +545,26 @@ fn a_piece_that_was_put_again_meanwhile() {
 /// Pieces that come while the copy is made are in it: in the rounds, or when the changes are held.
 #[test]
 fn pieces_that_come_meanwhile() {
-    /// Something is done before each file of a piece is copied.
-    struct Meanwhile<'a>(Through<'a, SimFiles, SimFiles>, &'a dyn Fn());
-    impl Target for Meanwhile<'_> {
-        type Files = SimFiles;
-        fn files(&self) -> &SimFiles {
-            self.0.files()
-        }
-        fn take(&self, name: &str) -> Result<bool> {
-            if name.starts_with("bytes/") {
-                self.1();
-            }
-            self.0.take(name)
-        }
-        fn settle(&self, names: &BTreeSet<String>) -> Result<()> {
-            self.0.settle(names)
-        }
-    }
     for most in [3, 40, 400] {
         let (files, to) = (SimFiles::new(), SimFiles::new());
-        let (s, _) = open(&files).unwrap();
-        let n = AtomicUsize::new(0);
-        let put = || {
-            let n = n.fetch_add(1, SeqCst) as u64;
-            if n < most {
-                s.put_piece(&id(n.wrapping_mul(0x9e37_79b9_7f4a_7c15)), 3, &mut &b"abc"[..]).unwrap();
+        let s = Arc::new(open(&files).unwrap().0);
+        let n = Arc::new(AtomicUsize::new(0));
+        let put = {
+            let (s, n) = (s.clone(), n.clone());
+            move || {
+                let n = n.fetch_add(1, SeqCst) as u64;
+                if n < most {
+                    s.put_piece(&id(n.wrapping_mul(0x9e37_79b9_7f4a_7c15)), 3, &mut &b"abc"[..]).unwrap();
+                }
             }
         };
         (0..20).for_each(|_| put());
-        let target = Meanwhile(Through { from: &files, to: &to }, &put);
+        let hears = Arc::new(move |name: &str, _: &[u8]| {
+            if name.starts_with("bytes/") {
+                put()
+            }
+        });
+        let target = Heard { files: to.clone(), hears };
         let mut copying = s.begin_copy(&target).unwrap();
         // from here on nothing comes, for the changes are held
         let there = n.swap(1 << 20, SeqCst).min(most as usize) as u64;
@@ -514,6 +574,427 @@ fn pieces_that_come_meanwhile() {
         assert_eq!((found.wrong, found.pieces), (vec![], there));
         assert!(most == 3 || there > 30, "{there}");
     }
+}
+
+/// A piece that was copied is removed, and begun again with other bytes. A round comes in the middle of that and passes it over. It is finished before the changes are held, and the copy has the new one.
+#[test]
+fn a_piece_that_is_written_across_a_round() {
+    let (files, to) = (SimFiles::new(), SimFiles::new());
+    let s = Arc::new(open(&files).unwrap().0);
+    s.put_piece(&id(1), 9, &mut &b"abcdefghi"[..]).unwrap();
+    let writer = Arc::new(Mutex::new(None));
+    let hears = {
+        let (s, writer) = (s.clone(), writer.clone());
+        // the index comes behind the pieces, and one more round behind the first
+        Arc::new(move |name: &str, _: &[u8]| {
+            let mut writer = writer.lock().unwrap();
+            if name == "index" && writer.is_none() {
+                s.remove_piece(&id(1)).unwrap();
+                let mut w = s.begin_piece(&id(1), 9).unwrap();
+                w.write(b"the other").unwrap();
+                *writer = Some(w);
+            }
+        })
+    };
+    let target = Heard { files: to.clone(), hears };
+    let mut copying = s.begin_copy(&target).unwrap();
+    s.finish_piece(writer.lock().unwrap().as_mut().unwrap()).unwrap();
+    copying.take_logs(1).unwrap();
+    copying.finish().unwrap();
+    assert_eq!(checked(&to.disk()).unwrap().wrong, []);
+    let (c, _) = open_disk(to.disk(), 9).unwrap();
+    assert_eq!(c.read_piece(&id(1), 0, 99).unwrap().unwrap(), b"the other");
+}
+
+/// The store's files that a copy has.
+fn of_the_store(disk: &Disk) -> BTreeMap<String, Arc<Vec<u8>>> {
+    let not = ["reserve", "closed", "copying"];
+    disk.0.iter().filter(|f| !not.contains(&&f.0[..])).map(|(n, b)| (n.clone(), b.clone())).collect()
+}
+
+/// Work of every kind goes on after the files were copied for the first time. When the changes are held the copy has each file of the store byte for byte, and no other one is left at its end. Its index
+/// has all that the logs have, though the last changes were not flushed, so the first open reads nothing anew.
+#[test]
+fn the_files_are_those_of_one_moment() {
+    for seed in 0..env("SEEDS", 3) * 4 {
+        let files = worked(seed, STEPS).files;
+        let s = Arc::new(open(&files).unwrap().0);
+        let to = any_disk(seed);
+        // all kinds of work at the first write to a log of the copy, and at the first to its index
+        let begun = Mutex::new(BTreeSet::new());
+        let hears = {
+            let s = s.clone();
+            Arc::new(move |name: &str, _: &[u8]| {
+                let first = |of: &'static str| name.starts_with(of) && begun.lock().unwrap().insert(of);
+                if first("log-0") || first("index") {
+                    work_on(&s, seed, 40, true);
+                }
+            })
+        };
+        let target = Heard { files: to.clone(), hears };
+        let mut copying = s.begin_copy(&target).unwrap();
+        // and after all rounds; who tidies would wait now
+        work_on(&s, 100 + seed, 22, false);
+        copying.take_logs(7).unwrap();
+        let (is, was) = (to.disk(), of_the_store(&files.disk()));
+        for (name, bytes) in &was {
+            assert!(is.0.get(name) == Some(bytes), "seed {seed}: {name} is another one");
+        }
+        copying.finish().unwrap();
+        let disk = to.disk();
+        let names = |files: &mut dyn Iterator<Item = &String>| files.cloned().collect::<Vec<_>>();
+        assert_eq!(names(&mut disk.0.keys().filter(|n| *n != "copied")), names(&mut was.keys()), "seed {seed}");
+        assert_eq!(checked(&disk).unwrap().wrong, [], "seed {seed}");
+        let index = settings().open_index(SimFiles::from_disk(disk.clone(), false)).unwrap();
+        let (a, b, _) = index.covers();
+        let end = |of: &str| {
+            let mut segments = disk.0.iter().filter(|f| f.0.starts_with(of) && f.0.as_bytes()[4].is_ascii_digit());
+            segments.next_back().map(|(n, b)| (n[4..12].parse().unwrap(), b.len() as u32)).unwrap()
+        };
+        assert_eq!([(a.segment, a.offset), (b.segment, b.offset)], [end("log-"), end("own-")], "seed {seed}");
+    }
+}
+
+/// Puts, erasures, changes, pieces and tidying.
+fn work_on(s: &Sim, seed: u64, steps: u64, tidies: bool) {
+    let mut rng = seeded(1000 + seed);
+    for n in 0..steps {
+        let (words, name) = (text(&mut rng, 400), id(7 << 50 | seed << 20 | n));
+        match n % 8 {
+            0 | 1 => {
+                s.put(&[Put { statement: name, row: name, first_held: 1, bytes: &statement_of(&words) }]).unwrap();
+            }
+            2 => {
+                let rows = s.rows_from(&id(rng.below(1 << 40)), 3).unwrap();
+                rows.iter().for_each(|row| _ = s.erase(row).unwrap());
+            }
+            3 => {
+                let all = s.facts(1, &[], 99).unwrap();
+                let key = all.get(rng.below(all.len().max(1) as u64) as usize).cloned().unwrap_or(vec![9]);
+                s.change(&[Fact { space: 1, key: &key, value: Some(&words) }]).unwrap();
+            }
+            4 => _ = s.put_piece(&name, words.len() as u64, &mut &words[..]).unwrap(),
+            5 => {
+                let all = s.pieces(&id(0), 9).unwrap();
+                all.first().iter().for_each(|hash| _ = s.remove_piece(hash).unwrap());
+            }
+            6 if tidies => _ = (s.segments() > 1).then(|| s.tidy(1 + rng.below(u64::from(s.segments()) - 1) as u32)),
+            7 if tidies => _ = s.tidy_facts(false).unwrap(),
+            _ => s.flush().unwrap(),
+        }
+    }
+}
+
+/// Of a store that stays as it is but for a little the changes are held only for that little, however large it is: the full segments, the end of the last one that was there and the index were copied before.
+#[test]
+fn little_is_copied_while_the_changes_are_held() {
+    let (files, to) = (SimFiles::from_disk(Disk::default(), false), SimFiles::from_disk(Disk::default(), false));
+    let settings = Settings::default();
+    let (s, _) = open_as(&files, 1, settings).unwrap();
+    let put = |from: u64, n: u64| {
+        let all: Vec<_> = (from..from + n).map(|n| (id(n), statement_of(&[n as u8; 900]))).collect();
+        let puts: Vec<_> =
+            all.iter().map(|(id, b)| Put { statement: *id, row: *id, first_held: 1, bytes: b }).collect();
+        s.put(&puts).unwrap();
+    };
+    (0..20).for_each(|n| put(n * 500, 500));
+    let bytes = Arc::new(AtomicUsize::new(0));
+    let hears = {
+        let bytes = bytes.clone();
+        Arc::new(move |_: &str, b: &[u8]| _ = bytes.fetch_add(b.len(), SeqCst))
+    };
+    let target = Heard { files: to.clone(), hears };
+    let mut copying = s.begin_copy(&target).unwrap();
+    let before = bytes.swap(0, SeqCst);
+    put(1 << 30, 3);
+    copying.take_logs(1).unwrap();
+    let held = bytes.load(SeqCst);
+    copying.finish().unwrap();
+    println!("{before} bytes before, {held} while the changes were held");
+    assert!(before > 9_000_000 && held < 400_000, "{before} and {held}");
+    assert_eq!(checked(&to.disk()).unwrap().wrong, []);
+}
+
+/// What a store has no more when the changes are held is written over in the copy with zeros before its file is cut and goes, as in the store.
+#[test]
+fn what_went_is_written_over_in_the_copy() {
+    let (files, to) = (SimFiles::new(), SimFiles::new());
+    let (s, _) = open(&files).unwrap();
+    s.put_piece(&id(7), 900, &mut &[5; 900][..]).unwrap();
+    let mut copying = s.begin_copy(&to).unwrap();
+    s.remove_piece(&id(7)).unwrap();
+    copying.take_logs(7).unwrap();
+    copying.finish().unwrap();
+    let record = to.record();
+    let of_it = |after| {
+        let disk = record.killed(after).disk().0;
+        disk.into_iter().find(|f| f.0.starts_with("bytes/")).map(|f| f.1)
+    };
+    let states: Vec<_> = (0..=record.len()).filter_map(of_it).collect();
+    // as long as the piece was
+    let most = states.iter().map(|b| b.len()).max().unwrap();
+    let full: Vec<_> = states.iter().filter(|b| b.len() == most).collect();
+    let zeros = |b: &Vec<u8>| b.iter().all(|b| *b == 0);
+    assert!(full.iter().any(|b| !zeros(b)) && zeros(full[full.len() - 1]), "it was cut and not written over");
+}
+
+/// While a piece is copied everybody else goes on: who removes another one, who removes this one and puts it again, who writes, who reads. The copy has all of it.
+#[test]
+fn nobody_waits_for_a_piece_that_is_copied() {
+    let (files, to) = (SimFiles::from_disk(Disk::default(), false), SimFiles::from_disk(Disk::default(), false));
+    let s = Arc::new(open(&files).unwrap().0);
+    (1..4).for_each(|n| _ = s.put_piece(&id(n), 9, &mut &b"abcdefghi"[..]).unwrap());
+    let target = Heard { files: to.clone(), hears: once_in_a_piece(s.clone()) };
+    let mut copying = s.begin_copy(&target).unwrap();
+    copying.take_logs(1).unwrap();
+    copying.finish().unwrap();
+    let found = checked(&to.disk()).unwrap();
+    assert_eq!((found.wrong, found.pieces, found.statements), (vec![], 2, 1));
+    let (c, _) = open_disk(to.disk(), 9).unwrap();
+    assert_eq!(c.read_piece(&id(1), 0, 99).unwrap().unwrap(), b"the other");
+    assert!(!c.has_piece(&id(2)).unwrap());
+}
+
+/// At the first write to a piece of the copy others do all of this, and this does not go on before they are done. The file of the store's piece is open then.
+fn once_in_a_piece<F: Files, I: Index + Sync + 'static>(s: Arc<Store<F, I, ByBytes>>) -> Hears {
+    let first = id(1).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let done = AtomicBool::new(false);
+    Arc::new(move |name: &str, _: &[u8]| {
+        if !name.ends_with(&first) || done.swap(true, SeqCst) {
+            return;
+        }
+        let (tell, told) = std::sync::mpsc::channel();
+        let s = s.clone();
+        std::thread::spawn(move || {
+            assert!(s.remove_piece(&id(2)).unwrap());
+            let bytes = statement_of(b"meanwhile");
+            s.put(&[Put { statement: id(50), row: id(50), first_held: 1, bytes: &bytes }]).unwrap();
+            assert!(s.read_piece(&id(3), 0, 9).unwrap().is_some());
+            assert!(s.remove_piece(&id(1)).unwrap());
+            assert!(s.put_piece(&id(1), 9, &mut &b"the other"[..]).unwrap());
+            tell.send(()).unwrap();
+        });
+        told.recv_timeout(std::time::Duration::from_secs(60)).expect("somebody waits for the copy of a piece");
+    })
+}
+
+/// One copy at a time, until the last step of the first one is done: what is written is noted for one alone. What is removed between two is not in the second.
+#[test]
+fn one_copy_at_a_time() {
+    let (files, one, two) = (SimFiles::new(), SimFiles::new(), SimFiles::new());
+    let s = Arc::new(open(&files).unwrap().0);
+    let words = b"these words are erased ".repeat(40);
+    s.put_piece(&id(7), words.len() as u64, &mut &words[..]).unwrap();
+    s.put_piece(&id(8), 3, &mut &b"abc"[..]).unwrap();
+    let refused = Arc::new(AtomicUsize::new(0));
+    let hears = {
+        let (s, refused) = (s.clone(), refused.clone());
+        // at every write of the first one, the last of them in its last step
+        Arc::new(move |_: &str, _: &[u8]| {
+            let to = SimFiles::new();
+            assert!(matches!(s.begin_copy(&to), Err(Error::Invalid(_))));
+            assert!(to.disk().0.is_empty());
+            refused.fetch_add(1, SeqCst);
+        })
+    };
+    let target = Heard { files: one.clone(), hears };
+    let mut first = s.begin_copy(&target).unwrap();
+    first.take_logs(1).unwrap();
+    assert!(s.begin_copy(&two).is_err());
+    let before = refused.load(SeqCst);
+    first.finish().unwrap();
+    assert!(refused.load(SeqCst) > before, "the last step was not asked");
+    let mut second = s.begin_copy(&two).unwrap();
+    s.remove_piece(&id(7)).unwrap();
+    second.take_logs(2).unwrap();
+    second.finish().unwrap();
+    assert_eq!(has(&two.disk(), &words[..40]), [""; 0]);
+    assert_eq!(checked(&two.disk()).unwrap().wrong, []);
+}
+
+/// A file of a piece that no record names, and that the word of the copy has: the check names it, and the first open removes it, also if it is cut. Where facts are lost it stays.
+#[test]
+fn a_piece_without_a_record_goes_with_the_first_open() {
+    let (files, to) = (SimFiles::new(), SimFiles::new());
+    let (s, _) = open(&files).unwrap();
+    s.put_piece(&id(7), 900, &mut &[5; 900][..]).unwrap();
+    s.copy_into(&to, 7).unwrap();
+    let mut disk = to.disk();
+    let hash = [0xab; 32];
+    let name = format!("bytes/ab/{}", "ab".repeat(32));
+    disk.0.insert(name.clone(), Arc::new(vec![3; 700]));
+    reworded(&mut disk, |lines| {
+        // the files begin after five lines, in order
+        let at = 5 + lines[5..].iter().position(|l| l.rsplit(' ').next().unwrap() > &name[..]).unwrap();
+        lines.insert(at, format!("700 {:08x} {name}", sum(&[3; 700])));
+    });
+    assert_eq!(checked(&disk).unwrap().wrong, [NotRight::NoRecord(hash)]);
+    let files = SimFiles::from_disk(disk, true);
+    drop(open_as(&files, 1, at(9)).unwrap());
+    let record = files.record();
+    for after in 0..=record.len() {
+        let mut found = vec![record.killed(after).disk()];
+        found.extend((0..4).map(|v| record.disk(after, v, &mut Rng(v))));
+        for disk in found {
+            let again = SimFiles::from_disk(disk, false);
+            let (s, opening) = open_as(&again, 1, at(10)).unwrap();
+            assert_eq!(opening.unrecorded, ceg_store::store::Unrecorded::Nothing);
+            assert!(again.disk().0.get(&name).is_none_or(|b| b.is_empty()), "after {after}");
+            assert_eq!(s.pieces(&id(0), 9).unwrap(), [id(7)]);
+        }
+    }
+}
+
+/// That it is judged is kept, also if that is cut: then it is judged or not yet, and the times are as they were. A copy of such a store is not judged.
+#[test]
+fn a_store_from_a_copy_is_judged_once() {
+    let run = worked(3, 20);
+    assert!(!run.store().copy_was_judged().unwrap(), "no copy");
+    let to = SimFiles::new();
+    run.store().copy_into(&to, 7).unwrap();
+    let files = SimFiles::from_disk(to.disk(), true);
+    let (s, opening) = open_as(&files, 1, at(9)).unwrap();
+    let from = opening.from_a_copy.unwrap();
+    assert!(!from.judged);
+    let begun = files.record().len();
+    assert!(s.copy_was_judged().unwrap());
+    assert!(!s.copy_was_judged().unwrap(), "a second time");
+    let record = files.record();
+    let mut seen = BTreeSet::new();
+    for after in begun..=record.len() {
+        for variant in 0..8 {
+            let disk = record.disk(after, variant, &mut Rng(variant));
+            let now = open_disk(disk, 20).unwrap().1.from_a_copy.unwrap();
+            assert_eq!((now.made, now.put_back), (7, 9), "after {after}");
+            assert!(after < record.len() || now.judged, "it was said and is not safe");
+            seen.insert(now.judged);
+        }
+    }
+    assert_eq!(seen.len(), 2);
+    let next = SimFiles::new();
+    s.copy_into(&next, 30).unwrap();
+    assert!(!open_disk(next.disk(), 40).unwrap().1.from_a_copy.unwrap().judged);
+}
+
+/// A copy that is put over the store that came from it, after that one went on, is refused, each time and whatever a tool left that goes by the length of a file. So is that of another moment.
+#[test]
+fn a_copy_over_the_store_that_came_from_it_is_refused() {
+    for seed in 0..6 {
+        let run = worked(seed, STEPS);
+        let (to, later) = (SimFiles::new(), SimFiles::new());
+        run.store().copy_into(&to, 7).unwrap();
+        run.store().copy_into(&later, 8).unwrap();
+        for steps in [0, 1, 40] {
+            let live = SimFiles::from_disk(to.disk(), false);
+            let mut again = Run::new(&live, 77 + seed, at(20), None).unwrap();
+            again.truth = run.truth.clone();
+            (0..steps).for_each(|_| again.step().unwrap());
+            drop(again);
+            for copy in [&to, &later] {
+                for by_length in [false, true] {
+                    let mut mixed = live.disk();
+                    for (name, bytes) in copy.disk().0 {
+                        let same = mixed.0.get(&name).is_some_and(|b| b.len() == bytes.len());
+                        if !(by_length && same) {
+                            mixed.0.insert(name, bytes);
+                        }
+                    }
+                    let files = SimFiles::from_disk(mixed.clone(), false);
+                    let opened = open_as(&files, 1, at(30));
+                    let what = format!("seed {seed}, {steps} steps, by length {by_length}");
+                    assert!(matches!(opened, Err(Error::CopyNotWhole { file: Some(_) })), "{what}");
+                    assert_eq!(files.disk().0, mixed.0, "{what}: it was changed");
+                }
+            }
+        }
+    }
+}
+
+/// A file of an earlier copy of the same store has the length of the later one's, and a text in it that was erased between the two. An open does not see it, and the check names it.
+#[test]
+fn a_file_of_another_copy_is_named() {
+    let words = b"words that were erased later ".repeat(20);
+    let (files, one, two) = (SimFiles::new(), SimFiles::new(), SimFiles::new());
+    let (s, _) = open(&files).unwrap();
+    for n in 0..40 {
+        s.put(&[Put { statement: id(n), row: id(n), first_held: 1, bytes: &statement_of(&words) }]).unwrap();
+    }
+    s.copy_into(&one, 1).unwrap();
+    s.erase(&id(0)).unwrap();
+    s.copy_into(&two, 2).unwrap();
+    let (one, two) = (one.disk(), two.disk());
+    let mut same_length = 0;
+    for (name, old) in one.0.iter().filter(|f| f.0 != "copied") {
+        let new = &two.0[name];
+        if old == new || old.len() != new.len() {
+            continue;
+        }
+        let mut mixed = two.clone();
+        mixed.0.insert(name.clone(), old.clone());
+        assert!(checked(&mixed).unwrap().wrong.contains(&NotRight::Bytes(name.clone())), "{name}");
+        same_length += usize::from(name.starts_with("log-"));
+    }
+    assert!(same_length > 0);
+}
+
+/// What the check says of a whole copy that lacks something: that statements were lost, that the numbers are others, that the index could not be read to its end. And no key is in its words.
+#[test]
+fn the_check_passes_over_nothing() {
+    // other numbers
+    let run = worked(2, 30);
+    let to = SimFiles::new();
+    run.store().copy_into(&to, 7).unwrap();
+    for line in [1, 2] {
+        let mut disk = to.disk();
+        reworded(&mut disk, |lines| {
+            let (name, n) = lines[line].split_once(' ').unwrap();
+            lines[line] = format!("{name} {}", n.parse::<u64>().unwrap() + 1);
+        });
+        assert_eq!(checked(&disk).unwrap().wrong, [NotRight::Numbers], "line {line}");
+    }
+    // statements that are lost without a name: a segment is gone, and the index that knew them too
+    let files = SimFiles::new();
+    let (s, _) = open(&files).unwrap();
+    for n in 0..40 {
+        let bytes = statement_of(&[n as u8; 600]);
+        s.put(&[Put { statement: id(n), row: id(n), first_held: 1, bytes: &bytes }]).unwrap();
+    }
+    s.change(&[Fact { space: 1, key: b"a secret key", value: Some(&[7; 300]) }]).unwrap();
+    drop(s);
+    let mut disk = files.disk();
+    assert!(disk.0.remove("log-00000002").is_some() && disk.0.remove("index").is_some());
+    let files = SimFiles::from_disk(disk, false);
+    let (s, opening) = open(&files).unwrap();
+    assert!(opening.statements_lost);
+    let to = SimFiles::new();
+    s.copy_into(&to, 7).unwrap();
+    assert!(checked(&to.disk()).unwrap().wrong.contains(&NotRight::StatementsLost));
+    // a fact that is damaged
+    let mut disk = to.disk();
+    let of_it = |f: &(&String, &Arc<Vec<u8>>)| f.0.starts_with("own-") && f.1.windows(300).any(|w| w == [7; 300]);
+    let (name, bytes) = disk.0.iter().find(of_it).unwrap();
+    let (name, mut bytes) = (name.clone(), bytes.to_vec());
+    let at = bytes.windows(300).position(|w| w == [7; 300]).unwrap();
+    bytes[at + 50] ^= 1;
+    disk.0.insert(name, Arc::new(bytes));
+    let wrong = checked(&disk).unwrap().wrong;
+    assert!(wrong.iter().any(|w| matches!(w, NotRight::Fact(1, key) if key == b"a secret key")), "{wrong:?}");
+    let words = format!("{wrong:?}");
+    assert!(!words.contains("secret") && !words.contains(&format!("{:?}", b"a secret key")), "{words}");
+    // an index with a block that cannot be read, which the open did not come to
+    let run = worked(2, STEPS);
+    let to = SimFiles::new();
+    run.store().copy_into(&to, 7).unwrap();
+    let whole = to.disk();
+    let mut met = 0;
+    for block in 2..whole.0["index"].len() as u64 / 4096 {
+        let files = SimFiles::from_disk(whole.clone(), false);
+        assert!(files.damage("index", block * 4096 + 100, 3));
+        let wrong = checked(&files.disk()).unwrap().wrong;
+        assert!(wrong.contains(&NotRight::Bytes("index".into())), "block {block}");
+        met += usize::from(wrong.contains(&NotRight::IndexNotCompared));
+    }
+    assert!(met > 0, "no block was met after the open");
 }
 
 /// A copy of a damaged store is made, and the check names what is damaged: in a statement, a fact, a piece, a header, a whole segment, the index. The same is asked of a whole copy that is hurt later.
@@ -560,7 +1041,7 @@ fn the_check_names_the_damage() {
                 hurt(&files);
             }
             let to = SimFiles::from_disk(Disk::default(), false);
-            copy(&s, &files, &to, 7).unwrap();
+            s.copy_into(&to, 7).unwrap();
             if !before {
                 hurt(&to);
             }
@@ -571,7 +1052,9 @@ fn the_check_names_the_damage() {
                 "{:?}",
                 found.wrong
             );
-            assert!(found.wrong.len() <= 2, "{:?}", found.wrong);
+            // and the file, if it is another one than was copied
+            assert!(found.wrong.len() <= if before { 2 } else { 3 }, "{:?}", found.wrong);
+            assert_eq!(named(&found.wrong, &|w| matches!(w, NotRight::Bytes(_))), !before);
             // it is a store all the same
             open_disk(to.disk(), 9).unwrap();
         }
@@ -582,7 +1065,7 @@ fn the_check_names_the_damage() {
         if before {
             gone(&files);
         }
-        copy(&s, &files, &to, 7).unwrap();
+        s.copy_into(&to, 7).unwrap();
         if !before {
             gone(&to);
         }
@@ -603,7 +1086,7 @@ fn the_check_names_the_damage() {
         if before {
             hurt(&files);
         }
-        copy(&s, &files, &to, 7).unwrap();
+        s.copy_into(&to, 7).unwrap();
         if !before {
             hurt(&to);
         }
@@ -621,13 +1104,13 @@ fn the_check_names_the_damage() {
 fn the_check_compares_the_index() {
     let mut run = worked(2, 30);
     let to = SimFiles::new();
-    copy(run.store(), &run.files, &to, 7).unwrap();
+    run.store().copy_into(&to, 7).unwrap();
     let mut disk = to.disk();
     run.step().unwrap();
     // the facts of another store: same place, other keys
     let other = worked(3, 30);
     let second = SimFiles::new();
-    copy(other.store(), &other.files, &second, 7).unwrap();
+    other.store().copy_into(&second, 7).unwrap();
     disk.0.insert("index".into(), second.disk().0["index"].clone());
     let found = checked(&disk).unwrap();
     let is = |w: &NotRight| matches!(w, NotRight::NoIndex(_) | NotRight::Index(_) | NotRight::Numbers);
@@ -639,7 +1122,7 @@ fn the_check_compares_the_index() {
 fn a_copy_with_other_files_is_refused() {
     let run = worked(4, STEPS);
     let to = SimFiles::new();
-    copy(run.store(), &run.files, &to, 7).unwrap();
+    run.store().copy_into(&to, 7).unwrap();
     let whole = to.disk();
     let refused = |disk: Disk, name: &str| {
         let files = SimFiles::from_disk(disk.clone(), false);
@@ -669,15 +1152,13 @@ fn a_copy_with_other_files_is_refused() {
         disk.0.insert(name.into(), Arc::new(vec![1; 2000]));
         refused(disk, name);
     }
-    // the same where that older store was a copy itself: its word about that is not about this one
+    // the same where that older store was a copy itself
     let older = SimFiles::new();
-    copy(run.store(), &run.files, &older, 5).unwrap();
+    run.store().copy_into(&older, 5).unwrap();
     drop(open_as(&older, 1, at(6)).unwrap());
     let mut disk = whole.clone();
     disk.0.insert("from-a-copy".into(), older.disk().0["from-a-copy"].clone());
-    assert_eq!(open_disk(disk.clone(), 9).unwrap().1.from_a_copy, Some(FromACopy { made: 7, put_back: 9 }));
-    disk.0.insert("log-00000099".into(), Arc::new(vec![1; 2000]));
-    refused(disk, "log-00000099");
+    refused(disk, "from-a-copy");
     // the word itself: one place is enough
     let len = whole.0["copied"].len();
     for at in 0..len {
@@ -713,7 +1194,7 @@ fn a_copy_with_other_files_is_refused() {
 fn a_newer_copy_is_refused() {
     let run = worked(1, 5);
     let to = SimFiles::new();
-    copy(run.store(), &run.files, &to, 7).unwrap();
+    run.store().copy_into(&to, 7).unwrap();
     let mut disk = to.disk();
     let text = String::from_utf8(disk.0["copied"].to_vec()).unwrap();
     let body = text[..text.find("crc ").unwrap()].replace("cegcopy1", "cegcopy2");
@@ -729,12 +1210,13 @@ fn crc32(b: &[u8]) -> u32 {
     })
 }
 
-/// What went comes back after a power cut, where syncs are not kept also whole. A store that was put back and worked since is not refused for that, and none that was never a copy.
+/// What went comes back after a power cut, and is empty then. A store that was put back and worked since is not refused for that. Where syncs are not kept `copied` can be back whole: then nobody can tell that from
+/// a copy that was put over this store, so it is refused, and nothing is changed. Who takes the file away by hand has the store again.
 #[test]
 fn a_word_that_is_back_does_no_harm() {
     let run = worked(5, STEPS);
     let to = SimFiles::new();
-    copy(run.store(), &run.files, &to, 7).unwrap();
+    run.store().copy_into(&to, 7).unwrap();
     let word = to.disk().0["copied"].clone();
     let mut again = Run::new(&to, 77, at(20), None).unwrap();
     again.truth = run.truth.clone();
@@ -743,15 +1225,22 @@ fn a_word_that_is_back_does_no_harm() {
     }
     let truth = content(again.store()).unwrap();
     drop(again);
-    for (name, bytes) in [("copied", word), ("copied", Arc::default()), ("copying", Arc::default())] {
+    for name in ["copied", "copying"] {
         let mut disk = to.disk();
-        disk.0.insert(name.into(), bytes);
+        disk.0.insert(name.into(), Arc::default());
         let files = SimFiles::from_disk(disk, false);
         let (s, opening) = open_as(&files, 1, at(30)).unwrap();
-        assert_eq!(opening.from_a_copy, Some(FromACopy { made: 7, put_back: 20 }), "{name}");
+        assert_eq!(opening.from_a_copy, Some(FromACopy { made: 7, put_back: 20, judged: false }), "{name}");
         assert_eq!(content(&s).unwrap(), truth, "{name}");
         assert!(!files.disk().0.contains_key(name), "{name} stays for good");
     }
+    let mut disk = to.disk();
+    disk.0.insert("copied".into(), word);
+    let files = SimFiles::from_disk(disk.clone(), false);
+    assert!(matches!(open_as(&files, 1, at(30)), Err(Error::CopyNotWhole { file: Some(_) })));
+    assert_eq!(files.disk().0, disk.0);
+    files.delete("copied").unwrap();
+    assert_eq!(content(&open_as(&files, 1, at(30)).unwrap().0).unwrap(), truth);
 }
 
 /// A store that was a copy is copied and put back: it says the later one. And the file that says it may be damaged in one place, or in both: then it says that it was one.
@@ -759,16 +1248,19 @@ fn a_word_that_is_back_does_no_harm() {
 fn a_copy_of_a_copy() {
     let run = worked(6, 20);
     let (one, two) = (SimFiles::new(), SimFiles::new());
-    copy(run.store(), &run.files, &one, 7).unwrap();
+    run.store().copy_into(&one, 7).unwrap();
     let (s, _) = open_as(&one, 1, at(8)).unwrap();
     s.put(&[Put { statement: id(1 << 60), row: id(1 << 60), first_held: 1, bytes: b"xyz" }]).unwrap();
-    copy(&s, &one, &two, 9).unwrap();
+    s.copy_into(&two, 9).unwrap();
     assert!(!two.disk().0.contains_key("from-a-copy"));
     let (c, opening) = open_as(&two, 1, at(10)).unwrap();
-    assert_eq!(opening.from_a_copy, Some(FromACopy { made: 9, put_back: 10 }));
+    assert_eq!(opening.from_a_copy, Some(FromACopy { made: 9, put_back: 10, judged: false }));
     assert_eq!(content(&c).unwrap(), content(&s).unwrap());
     drop((s, c));
-    assert_eq!(open_as(&one, 1, at(99)).unwrap().1.from_a_copy, Some(FromACopy { made: 7, put_back: 8 }));
+    assert_eq!(
+        open_as(&one, 1, at(99)).unwrap().1.from_a_copy,
+        Some(FromACopy { made: 7, put_back: 8, judged: false })
+    );
     for (places, says) in [(vec![3], (9, 10)), (vec![515], (9, 10)), (vec![3, 515], (0, 0))] {
         let files = SimFiles::from_disk(two.disk(), false);
         places.iter().for_each(|at| assert!(files.damage("from-a-copy", *at, 1)));
@@ -785,26 +1277,26 @@ fn where_a_copy_can_go() {
         let to = SimFiles::new();
         to.open(name, true).unwrap().unwrap().write_at(b"x", 0).unwrap();
         let before = to.disk();
-        assert!(matches!(copy(run.store(), &run.files, &to, 7), Err(Error::Invalid(_))), "{name}");
+        assert!(matches!(run.store().copy_into(&to, 7), Err(Error::Invalid(_))), "{name}");
         assert_eq!(to.disk().0, before.0);
     }
     let (one, two) = (SimFiles::new(), SimFiles::new());
-    let (a, b) = (Through { from: &run.files, to: &one }, Through { from: &run.files, to: &two });
-    let mut first = run.store().begin_copy(&a).unwrap();
-    assert!(matches!(run.store().begin_copy(&b), Err(Error::Invalid(_))));
+    let (a, b) = (&one, &two);
+    let mut first = run.store().begin_copy(a).unwrap();
+    assert!(matches!(run.store().begin_copy(b), Err(Error::Invalid(_))));
     first.take_logs(1).unwrap();
     assert!(first.take_logs(1).is_err());
     first.finish().unwrap();
     // one that is given up is gone, and keeps nobody
-    drop(run.store().begin_copy(&b).unwrap());
+    drop(run.store().begin_copy(b).unwrap());
     assert!(two.disk().0.is_empty());
-    assert!(run.store().begin_copy(&b).unwrap().finish().is_err(), "without the logs");
-    copy(run.store(), &run.files, &two, 2).unwrap();
+    assert!(run.store().begin_copy(b).unwrap().finish().is_err(), "without the logs");
+    run.store().copy_into(&two, 2).unwrap();
     // what is none of the store's is left out, and told of; the word of a close, which is back after a power cut, is the store's and is not told of
     run.files.open("notes-of-mine", true).unwrap();
     run.files.open("closed", true).unwrap().unwrap().write_at(&[1; 28], 0).unwrap();
     let to = SimFiles::new();
-    assert_eq!(copy(run.store(), &run.files, &to, 2).unwrap().left_out, ["notes-of-mine"]);
+    assert_eq!(run.store().copy_into(&to, 2).unwrap().left_out, ["notes-of-mine"]);
     assert!(!to.disk().0.contains_key("notes-of-mine") && !to.disk().0.contains_key("closed"));
 }
 
@@ -815,12 +1307,20 @@ fn a_copy_leaves_room() {
     for free in [0, 1 << 20, 16 << 20] {
         let to = SimFiles::new();
         to.set_free(Some(free));
-        assert!(matches!(copy(run.store(), &run.files, &to, 7), Err(Error::Full)));
+        assert!(matches!(run.store().copy_into(&to, 7), Err(Error::Full)));
         assert!(to.disk().0.is_empty());
     }
     let to = SimFiles::new();
     to.set_free(Some(17 << 20));
-    copy(run.store(), &run.files, &to, 7).unwrap();
+    run.store().copy_into(&to, 7).unwrap();
+    // there is room for the logs and not for the pieces: that is known before the first of them
+    let (files, to) = (SimFiles::from_disk(Disk::default(), false), SimFiles::new());
+    let (s, _) = open(&files).unwrap();
+    (0..8).for_each(|n| _ = s.put_piece(&id(n), 2 << 20, &mut &vec![1; 2 << 20][..]).unwrap());
+    to.set_free(Some(26 << 20));
+    let hears = Arc::new(|name: &str, _: &[u8]| panic!("{name} was begun"));
+    assert!(matches!(s.copy_into(&Heard { files: to.clone(), hears }, 7), Err(Error::Full)));
+    assert!(to.disk().0.is_empty());
 }
 
 /// A store that lost facts has files of bytes that nothing names, maybe the only copy. They are in the copy.
@@ -839,16 +1339,28 @@ fn bytes_without_a_record_are_copied() {
     let (s, opening) = open_as(&files, 1, settings).unwrap();
     assert!(opening.facts_lost);
     let to = SimFiles::new();
-    copy(&s, &files, &to, 7).unwrap();
+    s.copy_into(&to, 7).unwrap();
     assert!(to.disk().0.keys().any(|n| n.starts_with("bytes/")));
     assert!(checked(&to.disk()).unwrap().wrong.contains(&NotRight::FactsLost));
+    // and the first open of it lets them be, for it may have the only ones; so does the second
+    let files = SimFiles::from_disk(to.disk(), false);
+    for now in [9, 10] {
+        let (s, opening) = open_as(&files, 1, at(now)).unwrap();
+        assert!(opening.facts_lost && opening.from_a_copy.is_some());
+        assert!(
+            matches!(opening.unrecorded, ceg_store::store::Unrecorded::Files(f) if f.len() == 1 && f[0].0 == id(7))
+        );
+        drop(s);
+        let disk = files.disk();
+        assert_eq!(has(&disk, &[5; 400]).len(), 1);
+    }
 }
 
 /// On files of this system.
 #[cfg(any(unix, windows))]
 mod on_this_system {
     use super::*;
-    use ceg_store::store::{check_copy_in, ToFolder};
+    use ceg_store::store::{check_copy_in, place_for_a_copy};
     use std::{fs, path::Path};
 
     fn all(folder: &Path, of: &mut BTreeMap<String, (Vec<u8>, std::time::SystemTime)>) {
@@ -877,19 +1389,19 @@ mod on_this_system {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&a, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let target = ToFolder::new(&a, &b).unwrap();
-        assert!(ToFolder::new(&a, &b).is_err(), "a second one into the same folder");
+        let target = place_for_a_copy(&a, &b).unwrap();
+        assert!(place_for_a_copy(&a, &b).is_err(), "a second one into the same folder");
         let said = run.store().copy_into(&target, 7).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(fs::metadata(&b).unwrap().permissions().mode() & 0o777, 0o700);
         }
-        assert!(ToFolder::new(&a, &b).is_err(), "over a copy");
+        assert!(place_for_a_copy(&a, &b).is_err(), "over a copy");
         // an empty folder, so that only its place speaks against it
         fs::create_dir(a.join("mine")).unwrap();
         for inside in [a.clone(), a.join("bytes"), a.join("new/one"), a.join("mine")] {
-            assert!(ToFolder::new(&a, &inside).is_err(), "{inside:?}");
+            assert!(place_for_a_copy(&a, &inside).is_err(), "{inside:?}");
             assert!(!a.join("new").exists() && !a.join("copying").exists());
         }
         fs::remove_dir(a.join("mine")).unwrap();
@@ -906,14 +1418,54 @@ mod on_this_system {
         fs::rename(&b, &a).unwrap();
         for now in [20, 30] {
             let (s, opening) = Store::open_folder(&a, ByBytes(1), at(now)).unwrap();
-            assert_eq!(opening.from_a_copy, Some(FromACopy { made: 7, put_back: 20 }));
+            assert_eq!(opening.from_a_copy, Some(FromACopy { made: 7, put_back: 20, judged: false }));
             assert_eq!(content(&s).unwrap(), truth);
         }
         assert!(matches!(check_copy_in(&a, ByBytes(1), settings()), Err(Error::CopyNotWhole { .. })));
         // one that is given up leaves a folder that can be used
         let (s, _) = Store::open_folder(&a, ByBytes(1), at(40)).unwrap();
-        drop(s.begin_copy(&ToFolder::new(&a, &b).unwrap()).unwrap());
-        s.copy_into(&ToFolder::new(&a, &b).unwrap(), 41).unwrap();
+        drop(s.begin_copy(&place_for_a_copy(&a, &b).unwrap()).unwrap());
+        s.copy_into(&place_for_a_copy(&a, &b).unwrap(), 41).unwrap();
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// While a file of the store is read for the copy it is open, and not every system lets a file go then. Here a piece is removed and put again just then, and segments of both logs go, for they are tidied.
+    #[test]
+    fn a_file_goes_while_it_is_copied() {
+        let home = std::env::temp_dir().join(format!("ceg-copied-going-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let (a, b) = (home.join("store"), home.join("copy"));
+        let (s, _) = Store::open_folder(&a, ByBytes(1), settings()).unwrap();
+        let s = Arc::new(s);
+        (1..4).for_each(|n| _ = s.put_piece(&id(n), 9, &mut &b"abcdefghi"[..]).unwrap());
+        for n in 100..140 {
+            let bytes = statement_of(&[n as u8; 600]);
+            s.put(&[Put { statement: id(n), row: id(n), first_held: 1, bytes: &bytes }]).unwrap();
+            s.change(&[Fact { space: 1, key: &[n as u8 % 3], value: Some(&[n as u8; 600]) }]).unwrap();
+        }
+        (100..104).for_each(|n| _ = s.erase(&id(n)).unwrap());
+        let piece = once_in_a_piece(s.clone());
+        let tidied = Arc::new(Mutex::new(BTreeSet::new()));
+        let hears = {
+            let (s, tidied) = (s.clone(), tidied.clone());
+            Arc::new(move |name: &str, b: &[u8]| {
+                piece(name, b);
+                let first = |of: &str| name.starts_with(of) && tidied.lock().unwrap().insert(of.to_owned());
+                if first("log-00000001") {
+                    assert!(s.tidy(1).unwrap());
+                } else if first("own-0") {
+                    while s.tidy_facts(false).unwrap() && s.usage_facts().unwrap().whole > 9000 {}
+                }
+            })
+        };
+        let target = Heard { files: place_for_a_copy(&a, &b).unwrap(), hears };
+        s.copy_into(&target, 7).unwrap();
+        assert_eq!(tidied.lock().unwrap().len(), 2);
+        assert!(!b.join("log-00000001").exists() && !b.join("own-00000001").exists());
+        let found = check_copy_in(&b, ByBytes(1), settings()).unwrap();
+        assert_eq!((found.wrong, found.pieces, found.statements), (vec![], 2, 41));
+        drop(target);
+        drop(s);
         fs::remove_dir_all(&home).unwrap();
     }
 }
@@ -923,7 +1475,7 @@ mod on_this_system {
 #[test]
 #[ignore = "a measurement"]
 fn how_long_a_copy_takes() {
-    use ceg_store::store::{check_copy_in, ToFolder};
+    use ceg_store::store::{check_copy_in, place_for_a_copy};
     use std::time::{Duration, Instant};
     let memory = || {
         let status = std::fs::read_to_string("/proc/self/status").unwrap();
@@ -989,8 +1541,14 @@ fn how_long_a_copy_takes() {
             }
             std::thread::sleep(Duration::from_millis(300));
             let calm = std::mem::take(&mut *most.lock().unwrap());
+            if env("COLD", 0) == 1 {
+                // the store's files go out of the system's memory, as in a node that has run for long
+                let script = "sync; for f in $(find . -type f); do dd if=$f iflag=nocache count=0 2>/dev/null; done";
+                let mut sh = std::process::Command::new("sh");
+                assert!(sh.args(["-c", script]).current_dir(home.join("store")).status().unwrap().success());
+            }
             let t = Instant::now();
-            let target = ToFolder::new(&home.join("store"), &to).unwrap();
+            let target = place_for_a_copy(&home.join("store"), &to).unwrap();
             let mut copying = s.begin_copy(&target).unwrap();
             let pieces = t.elapsed();
             let u = Instant::now();

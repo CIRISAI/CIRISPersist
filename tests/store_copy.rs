@@ -211,6 +211,7 @@ async fn a_copy_put_back_answers_as_the_first_did() {
     println!("kinds of the scene {there:?}; by hand {by_hand:?}");
     let news = node.store_news().unwrap();
     assert!(news.from_a_copy.is_none() && news.is_well(), "{news:?}");
+    assert!(!node.copy_was_judged().await.unwrap(), "it is no copy");
     let (before, counted) = (records(ceg(node)).await, t.counts().await.unwrap());
 
     let first = [held(node, &row).await, held(node, &words).await];
@@ -262,7 +263,21 @@ async fn a_copy_put_back_answers_as_the_first_did() {
         let node = typed_person(0x16, &address(&folder), "agent").await.engine;
         let news = node.store_news().unwrap();
         let from = news.from_a_copy.expect("it says where it comes from");
-        assert!(news.is_well(), "{news:?}");
+        // not before the host has judged it, and then for good
+        assert_eq!(
+            (news.is_well(), from.judged),
+            (start == 2, start == 2),
+            "{news:?}"
+        );
+        if start == 1 {
+            assert!(node.copy_was_judged().await.unwrap());
+            assert!(!node.copy_was_judged().await.unwrap(), "a second time");
+            let news = node.store_news().unwrap();
+            assert!(
+                news.is_well() && news.from_a_copy.unwrap().judged,
+                "{news:?}"
+            );
+        }
         assert_eq!(from.made, said.made);
         assert!(from.put_back > from.made && from.put_back <= scene_clock::now());
         assert_eq!(
@@ -645,7 +660,10 @@ async fn a_process_killed_in_the_first_open() {
             let store = CegBackend::open(&one).await.unwrap();
             let news = store.news();
             let from = news.from_a_copy.expect("it says where it comes from");
-            assert!(news.is_well() && from.made == made, "{news:?}");
+            assert!(
+                !from.judged && !news.is_well() && from.made == made,
+                "{news:?}"
+            );
             assert_eq!(*put_back.get_or_insert(from.put_back), from.put_back);
             assert!(without_a_starts(records(&store).await) == all, "{n}");
             assert!(!one.join("copied").exists());

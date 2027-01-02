@@ -134,37 +134,6 @@ impl SystemFiles {
         Lock::take(&self.root)
     }
 
-    /// Copy a file of another folder here, with the system's own copy. It is not safe, and neither is its name: see [`SystemFiles::settle`]. False: there is none.
-    pub(crate) fn take_from(&self, folder: &Path, name: &str) -> Result<bool> {
-        check_name(name)?;
-        let (from, to) = (folder.join(name), self.root.join(name));
-        fs::create_dir_all(to.parent().unwrap_or(&self.root)).map_err(error)?;
-        // macOS shares blocks only with a file that is not there
-        match fs::remove_file(&to) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(error(e)),
-            _ => {}
-        }
-        step("file", &to);
-        match fs::copy(from, to) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-            done => done.map(|_| true).map_err(error),
-        }
-    }
-
-    /// Make files that [`SystemFiles::take_from`] made safe, each with its name.
-    pub(crate) fn settle<'n>(&self, names: impl IntoIterator<Item = &'n String>) -> Result<()> {
-        let mut folders = std::collections::BTreeSet::from([self.root.clone()]);
-        for name in names {
-            let path = self.root.join(name);
-            step("sync", &path);
-            // Windows syncs only what is open for writing
-            fs::OpenOptions::new().write(true).open(&path).and_then(|f| f.sync_all()).map_err(error)?;
-            folders.extend(path.ancestors().skip(1).take_while(|f| f.starts_with(&self.root)).map(Path::to_owned));
-        }
-        // those in others first
-        folders.iter().rev().try_for_each(|f| self.sync_folder(f))
-    }
-
     /// Known when it is built, so that no system has the other's code; the tests try both.
     fn by_file(&self) -> bool {
         #[cfg(test)]

@@ -162,7 +162,7 @@ pub struct News {
     /// same root offers them. `genesis::import_baked_genesis` puts the one that is built in, if that is the right one.
     pub opened_without_root: Option<WithoutRoot>,
     /// **This store was put back from a copy**, and when ([`crate::Engine::copy_store`]). Every start says it from then on, for good; of several the last one counts.
-    /// [`News::is_well`] does not go by it, for nothing is broken. What a host has to judge is what the older state means to it: [`FromACopy`].
+    /// Nothing is broken by it, but the state is an older one, and [`News::is_well`] is false until the host says that it has judged what that means: [`FromACopy`].
     pub from_a_copy: Option<FromACopy>,
     /// The halts that were held at the open without a latch and are in force since. **Their time counts from then**, and what had
     /// run before is not counted.
@@ -253,6 +253,7 @@ impl News {
     #[must_use]
     pub fn is_well(&self) -> bool {
         self.opened_without_root.is_none()
+            && self.from_a_copy.is_none_or(|from| from.judged)
             && self.halts_in_force_anew.is_empty()
             && self.logs_lost.is_empty()
             && self.index.is_empty()

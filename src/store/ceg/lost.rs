@@ -214,7 +214,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
     ("it writes, and answers only what it did", &[
         "asked_to_end", "agent_record_gone", "agent_record_granted", "agent_record_note", "blackhole_prune_expired", "blackhole_record_hit",
         "blackhole_remove", "blackhole_upsert", "clear_accord_skip", "clear_active_halt",
-        "cuts_are_done", "delete_blob", "delete_blob_unless_claimed", "delete_bytes_left", "discard_trace_blob",
+        "copy_was_judged", "cuts_are_done", "delete_blob", "delete_blob_unless_claimed", "delete_bytes_left", "discard_trace_blob",
         "drop_edge", "drop_erased_row", "drop_held_row", "note_accord_skip", "note_blob_received", "note_voice_proofs", "prune", "purge_mark_finalized", "purge_put_execution", "lost_statements_were_looked_at", "purge_was_looked_at",
         "put_at_rest_grant", "put_dial_hints", "put_disclosure_seal", "put_edition2_object", "put_edition2_statement",
         "put_erasure_execution", "put_fold_record", "put_transport_destination", "record_announced_peer",
@@ -605,7 +605,7 @@ struct State {
     /// This open itself found damage in the log of facts, or in a note of it. That the log was begun anew is not among it.
     facts_damaged: bool,
     aside: Mutex<Vec<LogLost>>,
-    from_a_copy: Option<super::FromACopy>,
+    from_a_copy: Mutex<Option<super::FromACopy>>,
     index_broke: Option<Broke>,
     since: Option<DateTime<Utc>>,
     at_open: Vec<Place>,
@@ -720,7 +720,7 @@ impl Absence {
                 hides && d.kind != Harm::BegunAnew
             }),
             aside: Mutex::new(logs_lost(found)),
-            from_a_copy: found.from_a_copy.map(Into::into),
+            from_a_copy: Mutex::new(found.from_a_copy.map(Into::into)),
             index_broke: found.index_broke.clone(),
             // the store writes this file when it first finds the loss
             since: folder
@@ -741,6 +741,13 @@ impl Absence {
             tracing::error!(
                 "ceg: RECORDS LOST: this store does not know any more what it does not hold. It goes on serving what is \
                  left, and some of its answers may be wrong. Ask the engine for its store_news()"
+            );
+        }
+        if let Some(from) = found.from_a_copy.map(super::FromACopy::from) {
+            tracing::warn!(
+                made = %from.made, put_back = %from.put_back, judged = from.judged,
+                "ceg: THIS STORE WAS PUT BACK FROM A COPY, so its state is an older one. Fetch from the peers before this node signs anything, \
+                 judge what is missing, then tell the engine: copy_was_judged()"
             );
         }
         for d in &state.at_open {
@@ -1191,6 +1198,18 @@ impl Absence {
         }
     }
 
+    fn was_a_copy(&self) -> MutexGuard<'_, Option<super::FromACopy>> {
+        let from = self.0.from_a_copy.lock();
+        from.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The host has judged what it means that this store is an older state.
+    pub(super) fn copy_is_judged(&self) {
+        if let Some(from) = &mut *self.was_a_copy() {
+            from.judged = true;
+        }
+    }
+
     /// From now on, and from the beginning: every message that was sent since the open is there at once.
     pub(super) fn signals(&self) -> UnboundedReceiver<Signal> {
         let (host, receiver) = unbounded_channel();
@@ -1229,7 +1248,7 @@ impl Absence {
         };
         super::News {
             opened_without_root: met.without_root.clone(),
-            from_a_copy: self.0.from_a_copy,
+            from_a_copy: *self.was_a_copy(),
             halts_in_force_anew: met.halts.clone(),
             halt_records_damaged: met.halt_records.clone(),
             halt_records_not_read: met.halts_not_read.clone(),

@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use ceg_store::store::{check_copy_in, Copied, NotRight, Settings, ToFolder};
+use ceg_store::store::{check_copy_in, place_for_a_copy, Copied, NotRight, Settings};
 use chrono::{DateTime, Utc};
 
 use super::lost::Place;
@@ -21,7 +21,10 @@ fn time(ms: u64) -> DateTime<Utc> {
 }
 
 /// **This store was put back from a copy** ([`super::News::from_a_copy`]). It has an older state of everything: statements that were erased since the copy was made are there
-/// again, and so are keys that this device had deleted and tasks that were done. What was written since is not there.
+/// again, and so are keys that this device had deleted and tasks that were done. What was written since is not there, **and others may have been told of it**: that this node halted, took or
+/// gave up a seat, revoked a key, erased something, which number the last key of a room had, and where its streams and logs ended.
+///
+/// So: **fetch from the peers first, sign nothing before that, and then say that it is judged** ([`crate::Engine::copy_was_judged`]). `design/ceg-store/COPY.md` has what to look at.
 ///
 /// Both times are 1970 if the file that has them is damaged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -30,6 +33,8 @@ pub struct FromACopy {
     pub made: DateTime<Utc>,
     /// When a node was started on it for the first time.
     pub put_back: DateTime<Utc>,
+    /// The host has said that it is judged. Until then [`super::News::is_well`] is false.
+    pub judged: bool,
 }
 
 impl From<ceg_store::store::FromACopy> for FromACopy {
@@ -37,6 +42,7 @@ impl From<ceg_store::store::FromACopy> for FromACopy {
         Self {
             made: time(f.made),
             put_back: time(f.put_back),
+            judged: f.judged,
         }
     }
 }
@@ -86,12 +92,14 @@ pub struct StoreCopyChecked {
     pub wrong: Vec<WrongInCopy>,
 }
 
-/// Something that is wrong in a copy. The store that it was made from may have had it then already, and says so in its news.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Something that is wrong in a copy. The store that it was made from may have had it then already, and says so in its news. Its `Debug` has no key of a record.
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WrongInCopy {
     /// This file is missing, has another length, or is none of the copy's. **A node does not start on such a copy.**
     File(String),
+    /// This file has its length, and not the bytes that were copied: some went wrong since, or it is a file of another copy. A node starts on such a copy and may not see it.
+    Bytes(String),
     /// What the copy says of itself is there twice, and one of the two is damaged. The other is enough.
     OwnWord,
     /// Damage in a log or a note.
@@ -102,6 +110,8 @@ pub enum WrongInCopy {
     Record(&'static str, Vec<u8>),
     /// These bytes are there by their hash, and not all of them can be read.
     Blob([u8; 32]),
+    /// There is a file of bytes with this hash, and no record names it. Where no records are lost the first start removes it.
+    BlobWithoutRecord([u8; 32]),
     /// Statements are lost, and nobody knows which.
     StatementsLost,
     /// Records of this device are lost, and nobody knows which.
@@ -116,15 +126,29 @@ pub enum WrongInCopy {
     Numbers,
 }
 
+impl fmt::Debug for WrongInCopy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // what it is, in words that have no key
+        write!(f, "WrongInCopy({self})")
+    }
+}
+
 impl fmt::Display for WrongInCopy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::File(name) => write!(f, "the file {name} is not as when the copy was made"),
+            Self::Bytes(name) => write!(
+                f,
+                "the file {name} has other bytes than when the copy was made"
+            ),
             Self::OwnWord => f.write_str("one of the two places of the file `copied` is damaged"),
             Self::Damage(place) => write!(f, "{:?} in {} at {}", place.kind, place.file, place.at),
             Self::Statement(id) => write!(f, "the statement {} cannot be read", hex::encode(id)),
             Self::Record(kind, _) => write!(f, "a record of the kind {kind} cannot be read"),
             Self::Blob(hash) => write!(f, "the bytes {} cannot be read", hex::encode(hash)),
+            Self::BlobWithoutRecord(hash) => {
+                write!(f, "no record names the bytes {}", hex::encode(hash))
+            }
             Self::StatementsLost => f.write_str("statements are lost, and nobody knows which"),
             Self::RecordsLost => f.write_str("records are lost, and nobody knows which"),
             Self::NoIndex(Some(why)) => write!(f, "the index is of no use ({why:?})"),
@@ -140,11 +164,13 @@ impl From<NotRight> for WrongInCopy {
     fn from(wrong: NotRight) -> Self {
         match wrong {
             NotRight::File(name) => Self::File(name),
+            NotRight::Bytes(name) => Self::Bytes(name),
             NotRight::OwnWord => Self::OwnWord,
             NotRight::Damage(d) => Self::Damage(Place::from(&d)),
             NotRight::Statement(id) => Self::Statement(id),
             NotRight::Fact(space, key) => Self::Record(spaces::name_of(space), key),
             NotRight::Piece(hash) => Self::Blob(hash),
+            NotRight::NoRecord(hash) => Self::BlobWithoutRecord(hash),
             NotRight::StatementsLost => Self::StatementsLost,
             NotRight::FactsLost => Self::RecordsLost,
             NotRight::NoIndex(why) => Self::NoIndex(why),
@@ -159,7 +185,7 @@ impl CegBackend {
     /// [`crate::Engine::copy_store`].
     ///
     /// # Errors
-    /// There is something in that place, it lies in the store's own folder, or another copy is being made; there is not room; or the disk's. Nothing is left of the copy then, as
+    /// There is something in that place, it lies in the store's own folder, or another copy is being made, as by a call that was cancelled: that one goes on to its end. Or there is not room, or the disk's. Nothing is left of the copy then, as
     /// far as its disk lets it go.
     pub async fn copy_store(
         &self,
@@ -175,7 +201,7 @@ impl CegBackend {
                 | ceg_store::Error::IndexBroken => Ok(()),
                 e => Err(e),
             })?;
-            let target = ToFolder::new(&from, &to)?;
+            let target = place_for_a_copy(&from, &to)?;
             let mut copying = s.store.begin_copy(&target)?;
             {
                 // so that no work of several commits is copied in its middle
@@ -183,6 +209,20 @@ impl CegBackend {
                 copying.take_logs(now())?;
             }
             Ok(copying.finish()?.into())
+        })
+        .await
+    }
+
+    /// [`crate::Engine::copy_was_judged`].
+    ///
+    /// # Errors
+    /// The store's. Then it is as before.
+    pub async fn copy_was_judged(&self) -> Result<bool, crate::store::Error> {
+        let absence = self.absence();
+        self.store("copy_was_judged", move |store| {
+            let said = store.copy_was_judged()?;
+            absence.copy_is_judged();
+            Ok(said)
         })
         .await
     }
@@ -224,6 +264,68 @@ mod tests {
     use super::*;
     use ceg_store::log::Change;
     use std::time::Duration;
+
+    /// A call that was cancelled holds its place until its thread has ended: a second one is told so and leaves nothing, and a later one makes a copy.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cancelled_copy_holds_its_place() {
+        let home = tempfile::tempdir().unwrap();
+        let store = CegBackend::open(home.path().join("store")).await.unwrap();
+        let (held, is_held) = std::sync::mpsc::channel();
+        let (go, goes) = std::sync::mpsc::channel::<()>();
+        let work = store.statements::<_, crate::store::Error, _>("a test", move |s| {
+            let _lock = s.lock();
+            held.send(()).unwrap();
+            goes.recv().unwrap();
+            Ok(())
+        });
+        let others = async {
+            tokio::task::spawn_blocking(move || is_held.recv().unwrap())
+                .await
+                .unwrap();
+            let first = store.copy_store(home.path().join("first"));
+            assert!(tokio::time::timeout(Duration::from_secs(2), first)
+                .await
+                .is_err());
+            let second = home.path().join("second");
+            let refused = tokio::time::timeout(Duration::from_secs(60), store.copy_store(&second));
+            let refused = refused.await.expect("it waits for the first one");
+            let refused = refused.unwrap_err().to_string();
+            assert!(refused.contains("cancelled"), "{refused}");
+            assert!(!second.join("copying").exists() && !second.join("copied").exists());
+            go.send(()).unwrap();
+        };
+        let (worked, ()) = tokio::join!(work, others);
+        worked.unwrap();
+        let later = home.path().join("later");
+        let mut made = store.copy_store(&later).await;
+        for _ in 0..200 {
+            if made.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            made = store.copy_store(&later).await;
+        }
+        made.unwrap();
+        for copy in ["first", "later"] {
+            let found = CegBackend::check_store_copy(home.path().join(copy)).await;
+            assert_eq!(found.unwrap().wrong, [], "{copy}");
+        }
+    }
+
+    /// The key of a record can be secret, and is in no words.
+    #[test]
+    fn no_words_have_the_key_of_a_record() {
+        let key = b"a secret key".to_vec();
+        let wrong = WrongInCopy::from(NotRight::Fact(spaces::TASKS, key.clone()));
+        let words = format!(
+            "{wrong:?} {wrong} {:?}",
+            NotRight::Fact(spaces::TASKS, key.clone())
+        );
+        assert!(
+            !words.contains("secret") && !words.contains(&format!("{key:?}")),
+            "{words}"
+        );
+    }
 
     /// Work of two commits under the backend's lock is in a copy whole, or not at all.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
