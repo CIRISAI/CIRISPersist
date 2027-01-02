@@ -61,3 +61,11 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo clippy --locked --all-targets --features mistakes -- -D warnings
           cargo clippy --locked --lib --no-default-features -- -D warnings
+      # a public text that links to something private, or to nothing, is a warning of rustdoc's and nobody saw it
+      - name: the docs build without a warning
+        if: ${{ !cancelled() && matrix.half == 'B' }}
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo doc --locked --no-deps
+          cargo doc --locked --no-deps --all-features
