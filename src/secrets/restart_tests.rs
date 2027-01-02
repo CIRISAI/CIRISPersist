@@ -169,7 +169,7 @@ where
 #[cfg(feature = "sqlite")]
 mod sqlite {
     use crate::federation::BlobStorage;
-    use crate::secrets::sqlite::SqliteSecretsBackend;
+    use crate::secrets::sqlite::SqliteSecretsBackend; // AT-THE-CUT: this module goes, and the one of the new store has the same scenes
     use crate::store::sqlite::SqliteBackend;
     use crate::store::Backend;
 

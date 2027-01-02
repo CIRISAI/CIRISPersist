@@ -1,11 +1,20 @@
 //! What needs the inside of the crate: the seal of the platform that is played here, the records as they are, the power that
 //! goes at every step. The scenes over the trait are in `tests/tables_secrets.rs`.
+//!
+//! What SQLite's service left and said is kept in `tests/answers/secrets/<name>.gz` ([`of_sqlite`]), so that it is compared with also when
+//! that service is gone. What goes with it has the word `AT-THE-CUT`.
+//!
+//! **Nothing in those files is real:** five of them have sealed texts, salts and HMACs, for the test is that these open, and every text in
+//! them is made up and every key and seed is a constant of these tests.
+#[path = "../../../../../tests/common/answers.rs"]
+mod answers;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
 use ceg_store::sim::{Rng, SimFiles};
 use ciris_keyring::SecureBlobStorage as _;
-use rusqlite::types::ValueRef;
+use rusqlite::types::ValueRef; // AT-THE-CUT
 
 use super::super::{Cell, ALL, MEANWHILE};
 use super::*;
@@ -13,7 +22,7 @@ use crate::secrets::hardware::test_doubles::{set_platform, FakeHardwareStorage};
 use crate::secrets::hardware::SECRETS_SEED_KEY_ID as SEED;
 use crate::secrets::key_cache::software_keys_remove;
 use crate::secrets::restart_tests::{Platform, ONE};
-use crate::secrets::sqlite::SqliteSecretsBackend;
+use crate::secrets::sqlite::SqliteSecretsBackend; // AT-THE-CUT
 use crate::store::sqlite::SqliteBackend;
 use crate::store::Backend as _;
 
@@ -21,6 +30,7 @@ fn me() -> String {
     "me".to_owned()
 }
 
+// AT-THE-CUT
 async fn sqlite() -> (SqliteBackend, SqliteSecretsBackend) {
     let store = SqliteBackend::open_in_memory().await.expect("a store");
     store.run_migrations().await.expect("migrated");
@@ -30,7 +40,7 @@ async fn sqlite() -> (SqliteBackend, SqliteSecretsBackend) {
 
 const TABLES: [&Table; 4] = [&SECRETS, &LOOKS, &KEYS, &FILTER];
 
-/// The rows of a table of SQLite, as they are.
+/// The rows of a table of SQLite, as they are. AT-THE-CUT
 fn rows_of(store: &SqliteBackend, table: &Table) -> Vec<Row> {
     let conn = store.conn_handle();
     let conn = conn.lock();
@@ -92,12 +102,109 @@ async fn held(ceg: &CegBackend, table: &'static Table) -> Vec<Row> {
     rows.expect("the records")
 }
 
-/// A store with the rows of this one.
+/// What SQLite's service said or left, from its file. `now` is what it says in this run, and only a run with
+/// `CIRIS_PERSIST_WRITE_ANSWERS=1` writes the file from it.
+fn of_sqlite<T: serde::Serialize + serde::de::DeserializeOwned>(name: &str, now: &T) -> T {
+    use std::io::{Read as _, Write as _};
+    let path = answers::folder("secrets").join(format!("{name}.gz"));
+    if answers::recording() {
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("the folder");
+        let mut to = flate2::write::GzEncoder::new(vec![], flate2::Compression::best());
+        let text = serde_json::to_vec(now).expect("JSON");
+        to.write_all(&text).expect("packed");
+        std::fs::write(&path, to.finish().expect("packed")).expect("written");
+    }
+    let file = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut text = String::new();
+    let mut from = flate2::read::GzDecoder::new(&file[..]);
+    from.read_to_string(&mut text).expect("unpacked");
+    serde_json::from_str(&text).expect("what was written")
+}
+
+/// **A store as SQLite's service left it.** Its rows have the sealed texts, the salts and the HMACs, for the test is that they open. They
+/// matter to nobody: the texts are made up, the n-th software key is 32 times the byte n, and a seed is [`SEEDS`].
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Left {
+    rows: BTreeMap<String, Vec<Row>>,
+    /// What the service said of it, each test its own.
+    said: serde_json::Value,
+}
+
+const SEEDS: [[u8; 32]; 2] = [[3; 32], [7; 32]];
+
+impl Left {
+    // AT-THE-CUT
+    fn new(store: &SqliteBackend) -> Self {
+        let rows = TABLES.map(|table| (table.name.to_owned(), rows_of(store, table)));
+        let (rows, said) = (rows.into(), serde_json::Value::Null);
+        Self { rows, said }
+    }
+
+    fn of(&self, table: &Table) -> Vec<Row> {
+        self.rows[table.name].clone()
+    }
+
+    /// The process has the software keys.
+    fn gives_its_keys(&self) {
+        for (n, key) in self.of(&KEYS).iter().enumerate() {
+            if text_of(key, "key_kind") != hardware::KIND {
+                let (key, bytes) = (text_of(key, "key_ref"), vec![n as u8 + 1; 32]);
+                software_keys_put(key.to_owned(), bytes).expect("put");
+            }
+        }
+    }
+}
+
+/// All that is read of a store, and what each secret says, as JSON. Without how often a pattern was met since yesterday: of the rows in a file that is
+/// another number on the day after.
+async fn told(s: &impl SecretsService) -> serde_json::Value {
+    let mut all = serde_json::json!([
+        s.list_stored_secrets(99, Default::default())
+            .await
+            .expect("a list"),
+        s.get_access_logs(None, 999).await.expect("the looks"),
+        s.get_service_stats().await.expect("the statistics"),
+        s.get_filter_config().await.expect("a filter"),
+        s.is_healthy().await.expect("an answer"),
+    ]);
+    all[2]["filter_matches_today"] = serde_json::Value::Null;
+    for uuid in uuids(s).await {
+        let recalled = s.recall_secret(&uuid, "why".into(), me(), true).await;
+        let recalled = serde_json::to_value(recalled.expect("recalled")).expect("JSON");
+        all.as_array_mut().expect("a list").push(recalled);
+    }
+    all
+}
+
+/// Four secrets, all under the second of two software keys.
+async fn left_under_software_keys() -> Left {
+    // AT-THE-CUT
+    let (store, secrets) = sqlite().await;
+    let key = |n: u8| secrets.rotate_master_key(Some(vec![n; 32]), me());
+    key(1).await.expect("a key");
+    some(&secrets).await;
+    let done = secrets
+        .reencrypt_all(key(2).await.expect("a key"), me())
+        .await;
+    assert!(done.expect("changed").success);
+    let mut left = Left::new(&store);
+    left.said = told(&secrets).await; // AT-THE-CUT, to here
+    let left = of_sqlite("under_software_keys", &left);
+    left.gives_its_keys();
+    left
+}
+
+/// A store with the rows of this one. AT-THE-CUT
 async fn moved(from: &SqliteBackend) -> CegBackend {
+    with_rows(&Left::new(from)).await
+}
+
+/// A store with these rows.
+async fn with_rows(left: &Left) -> CegBackend {
     let ceg = CegBackend::open_in_memory().await.expect("a store");
     for table in TABLES {
         assert!(ALL.iter().any(|t| t.name == table.name), "{}", table.name);
-        let rows = rows_of(from, table);
+        let rows = left.of(table);
         assert!(!rows.is_empty(), "{} has nothing to move", table.name);
         put(&ceg, table, rows.clone()).await;
         let now = held(&ceg, table).await;
@@ -188,6 +295,7 @@ fn forgotten_by_the_process(keys: &[Row]) {
     }
 }
 
+/// AT-THE-CUT: it goes, and the next one stays.
 #[tokio::test]
 async fn what_sqlite_sealed_under_a_software_key_opens_here() {
     let (store, secrets) = sqlite().await;
@@ -226,6 +334,27 @@ async fn what_sqlite_sealed_under_a_software_key_opens_here() {
     assert_eq!(texts(&ceg).await.len(), 5);
 }
 
+/// The same from the file.
+#[tokio::test]
+async fn what_sqlite_left_under_a_software_key_opens_here() {
+    let left = left_under_software_keys().await;
+    let ceg = with_rows(&left).await;
+    assert_eq!(told(&ceg).await, left.said);
+    assert_eq!(texts(&ceg).await, set_of(&["one", "two", "three", "four"]));
+    // there a change ended the knowing-again, so the text is a new one once
+    for is_there in [false, true] {
+        assert_eq!(claim(&ceg, "three").await, is_there);
+    }
+    // the next number is the next
+    let looks = left.of(&LOOKS);
+    let highest = looks.iter().map(|row| row.int("log_id").expect("a number"));
+    let ceg = with_rows(&left).await;
+    let none = ceg.forget_secret(&Uuid::new_v4().to_string(), me()).await;
+    assert!(!none.expect("none"));
+    let last = ceg.get_access_logs(None, 1).await.expect("the looks");
+    assert_eq!(Some(last[0].log_id - 1), highest.max());
+}
+
 /// Whether the claim found one.
 async fn claim(s: &impl SecretsService, text: &str) -> bool {
     let claim = s.try_claim_secret(text, "d", Sensitivity::Low, vec![], me());
@@ -235,6 +364,7 @@ async fn claim(s: &impl SecretsService, text: &str) -> bool {
     )
 }
 
+/// AT-THE-CUT: it goes, and the next one stays.
 #[tokio::test]
 async fn what_sqlite_sealed_under_a_seed_opens_here() {
     let _one = ONE.lock().await;
@@ -257,8 +387,40 @@ async fn what_sqlite_sealed_under_a_seed_opens_here() {
     assert!(!claim(&ceg, "a new one").await && claim(&ceg, "a new one").await);
 }
 
+/// The same from the file.
+#[tokio::test]
+async fn what_sqlite_left_under_a_seed_opens_here() {
+    let _one = ONE.lock().await;
+    let platform = Platform::new();
+    platform.0.store(SEED, &SEEDS[0]).expect("the seed");
+    // AT-THE-CUT
+    let (store, secrets) = sqlite().await;
+    let key = secrets.rotate_master_key(Some(vec![1; 32]), me()).await;
+    key.expect("a key");
+    some(&secrets).await;
+    let sealed = secrets.migrate_to_hardware_key(me()).await;
+    sealed.expect("sealed");
+    let five = secrets.store_secret("five".into(), "five".into(), me());
+    five.await.expect("stored");
+    let mut left = Left::new(&store);
+    left.said = told(&secrets).await; // AT-THE-CUT, to here
+    let left = of_sqlite("under_a_seed", &left);
+    let ceg = with_rows(&left).await;
+    // the seed alone opens them, for the process has no key of this store
+    forgotten_by_the_process(&left.of(&KEYS));
+    assert_eq!(told(&ceg).await, left.said);
+    assert_eq!(
+        texts(&ceg).await,
+        set_of(&["one", "two", "three", "four", "five"])
+    );
+    let stats = ceg.get_service_stats().await.expect("the statistics");
+    assert!(stats.hardware_key_active);
+    assert!(!claim(&ceg, "a new one").await && claim(&ceg, "a new one").await);
+}
+
 /// Until 63.12.0 a store got a second seed without a word where the folder of the first was gone. What is under which is not
 /// written down: each seed opens its own, and the store says the same as SQLite's of both, also when the key is changed.
+/// AT-THE-CUT: it goes, and the next one stays.
 #[tokio::test]
 async fn a_store_with_two_seeds_opens_with_each_what_is_under_it() {
     let _one = ONE.lock().await;
@@ -306,6 +468,43 @@ async fn a_store_with_two_seeds_opens_with_each_what_is_under_it() {
     assert_eq!(texts(&ceg).await.len(), 5);
 }
 
+/// The same from the file.
+#[tokio::test]
+async fn a_store_that_sqlite_left_with_two_seeds_opens_with_each_what_is_under_it() {
+    let _one = ONE.lock().await;
+    let platform = Platform::new();
+    platform.0.store(SEED, &SEEDS[0]).expect("the first seed");
+    // AT-THE-CUT
+    let (store, secrets) = sqlite().await;
+    let key = secrets.rotate_master_key(Some(vec![1; 32]), me()).await;
+    key.expect("a key");
+    some(&secrets).await;
+    let sealed = secrets.migrate_to_hardware_key(me()).await;
+    sealed.expect("sealed");
+    platform.0.store(SEED, &SEEDS[1]).expect("another seed");
+    forgotten_by_the_process(&rows_of(&store, &KEYS));
+    let later = secrets.store_secret("later".into(), "later".into(), me());
+    later.await.expect("stored");
+    let mut left = Left::new(&store);
+    left.said = serde_json::json!(change(&secrets).await); // AT-THE-CUT, to here
+    let left = of_sqlite("under_two_seeds", &left);
+    let ceg = with_rows(&left).await;
+    for (seed, opens) in [
+        (SEEDS[0], &["one", "two", "three", "four"][..]),
+        (SEEDS[1], &["later"][..]),
+    ] {
+        platform.0.store(SEED, &seed).expect("this seed");
+        forgotten_by_the_process(&left.of(&KEYS));
+        assert_eq!(texts(&ceg).await, set_of(opens));
+    }
+    let done = change(&ceg).await;
+    assert_eq!(serde_json::json!(done), left.said);
+    assert_eq!((done.0, done.1, done.2.len()), (false, 1, 4));
+    let stats = ceg.get_service_stats().await.expect("the statistics");
+    assert!(stats.hardware_key_active && stats.rotation_count == 1);
+    assert_eq!(texts(&ceg).await, set_of(&["later"]));
+}
+
 /// A new key, and all under it.
 async fn change(s: &impl SecretsService) -> (bool, u64, Vec<String>) {
     let key = s.rotate_master_key(None, me()).await.expect("a key");
@@ -317,7 +516,8 @@ async fn change(s: &impl SecretsService) -> (bool, u64, Vec<String>) {
 #[tokio::test]
 async fn a_record_is_written_as_sqlite_writes_it() {
     /// A text with other digits and letters where they are drawn or are the time.
-    fn shape(row: &Row) -> BTreeMap<String, String> {
+    type Shape = BTreeMap<String, String>;
+    fn shape(row: &Row) -> Shape {
         let drawn = regex::Regex::new(
             r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}|\d{4}-\d\d-\d\d[T ][\d:.]+",
         );
@@ -336,7 +536,7 @@ async fn a_record_is_written_as_sqlite_writes_it() {
         });
         cells.collect()
     }
-    let (store, secrets) = sqlite().await;
+    let (store, secrets) = sqlite().await; // AT-THE-CUT
     let ceg = CegBackend::open_in_memory().await.expect("a store");
     async fn a_life(s: &impl SecretsService) {
         s.rotate_master_key(None, me()).await.expect("a key");
@@ -348,28 +548,35 @@ async fn a_record_is_written_as_sqlite_writes_it() {
         let id = s.store_detected_secret(detected(ID, "other"), me()).await;
         assert!(matches!(id, Err(SecretsError::InvalidArgument(_))));
     }
-    a_life(&secrets).await;
+    a_life(&secrets).await; // AT-THE-CUT
     a_life(&ceg).await;
+    // AT-THE-CUT
+    let mut now: BTreeMap<String, Vec<Shape>> = BTreeMap::new();
     for table in TABLES {
         let mut theirs: Vec<_> = rows_of(&store, table).iter().map(shape).collect();
-        let mut ours: Vec<_> = held(&ceg, table).await.iter().map(shape).collect();
-        for row in theirs.iter_mut().chain(&mut ours) {
+        for row in &mut theirs {
             // SQLite names the id in this text, and this store names none
             if let Some(error) = row.get_mut("error") {
                 *error = error.replace("00000000-0000-0000-0000-000000000000 ", "");
             }
         }
         theirs.sort();
+        now.insert(table.name.to_owned(), theirs);
+    } // AT-THE-CUT, to here
+    let theirs = of_sqlite("records", &now);
+    assert_eq!(now, theirs); // AT-THE-CUT
+    for table in TABLES {
+        let mut ours: Vec<_> = held(&ceg, table).await.iter().map(shape).collect();
         ours.sort();
-        assert_eq!(ours, theirs, "{}", table.name);
+        assert!(!ours.is_empty());
+        assert_eq!(ours, theirs[table.name], "{}", table.name);
     }
 }
 
 /// Rows of one moment, and rows whose times are written in both ways: the order is the one of the texts.
 #[tokio::test]
 async fn times_are_in_the_order_of_their_texts() {
-    let (store, secrets) = sqlite().await;
-    secrets.rotate_master_key(None, me()).await.expect("a key");
+    let (store, secrets) = sqlite().await; // AT-THE-CUT
     let times = [
         "2026-05-01 23:59:59.999",
         "2026-05-02T00:00:00.000001Z",
@@ -379,11 +586,7 @@ async fn times_are_in_the_order_of_their_texts() {
         "2026-05-02T09:00:00.000000Z",
         "2026-05-03 00:00:00.000",
     ];
-    secrets
-        .store_secret("a name".into(), "one".into(), me())
-        .await
-        .expect("stored");
-    let one = rows_of(&store, &SECRETS).remove(0);
+    let one = left_under_software_keys().await.of(&SECRETS).remove(0);
     let rows = times.iter().enumerate().map(|(n, at)| {
         let mut row = one.clone();
         row.set("secret_uuid", format!("00000000-0000-4000-8000-{n:012}"))
@@ -394,11 +597,10 @@ async fn times_are_in_the_order_of_their_texts() {
     let rows: Vec<Row> = rows.collect();
     let ceg = CegBackend::open_in_memory().await.expect("a store");
     put(&ceg, &SECRETS, rows.clone()).await;
+    // AT-THE-CUT
     {
         let conn = store.conn_handle();
         let conn = conn.lock();
-        conn.execute("DELETE FROM cirislens_secrets_secrets", [])
-            .expect("empty");
         for row in &rows {
             conn.execute(
                 "INSERT INTO cirislens_secrets_secrets (secret_uuid, encrypted_value, encryption_key_ref, salt, nonce, \
@@ -417,7 +619,7 @@ async fn times_are_in_the_order_of_their_texts() {
         Some(DateTime::<Utc>::MIN_UTC),
     ];
     let asked: Vec<_> = asked.into_iter().chain(far).collect();
-    let mut lists = 0;
+    let (mut lists, mut now, mut all) = (0, vec![], vec![]);
     for created_after in &asked {
         for created_before in &asked {
             for limit in [0, 1, 3, 99] {
@@ -430,14 +632,17 @@ async fn times_are_in_the_order_of_their_texts() {
                     let all = all.expect("a list").into_iter();
                     all.map(|r| (r.created_at, r.uuid)).collect()
                 };
-                let theirs = at(secrets.list_stored_secrets(limit, filter.clone()).await);
+                let theirs = at(secrets.list_stored_secrets(limit, filter.clone()).await); // AT-THE-CUT
                 let ours = at(ceg.list_stored_secrets(limit, filter).await);
-                assert_eq!(ours, theirs, "{created_after:?} {created_before:?} {limit}");
+                assert_eq!(ours, theirs, "{created_after:?} {created_before:?} {limit}"); // AT-THE-CUT
                 lists += usize::from(!ours.is_empty());
+                now.push(theirs); // AT-THE-CUT
+                all.push(ours);
             }
         }
     }
     assert!(lists > 50, "{lists}");
+    assert_eq!(all, of_sqlite("lists_by_time", &now));
 }
 
 /// A secret that comes while the key is changed is not left under the old one.
@@ -737,10 +942,10 @@ async fn a_cut_leaves_every_secret_readable() {
 /// SQLite, and the next number is the same, also when the newest are gone.
 #[tokio::test]
 async fn old_looks_go_as_on_sqlite_and_their_numbers_never_come_again() {
-    use crate::maintenance::sqlite::SqliteMaintenanceBackend;
+    use crate::maintenance::sqlite::SqliteMaintenanceBackend; // AT-THE-CUT
     use crate::maintenance::{ArchiveWindow, MaintenanceService as _};
-    let (store, secrets) = sqlite().await;
-    let theirs = SqliteMaintenanceBackend::new(store.conn_handle());
+    let (store, secrets) = sqlite().await; // AT-THE-CUT
+    let theirs = SqliteMaintenanceBackend::new(store.conn_handle()); // AT-THE-CUT
     let day = |days: i64, minutes: i64| {
         now() - chrono::Duration::days(days) + chrono::Duration::minutes(minutes)
     };
@@ -751,37 +956,60 @@ async fn old_looks_go_as_on_sqlite_and_their_numbers_never_come_again() {
     times.extend((0..AT_ONCE as i64 + 50).map(|n| filled_in(day(90, n))));
     // the clock was set back: the highest number has an old time
     times.push(filled_in(day(60, 0)));
+    let looks = times.iter().enumerate().map(|(n, at)| {
+        let mut row = Row::default();
+        row.set("log_id", n as i64 + 1)
+            .set("accessor", "me")
+            .set("operation", "store")
+            .set("success", 1)
+            .set("created_at", at.as_str());
+        row
+    });
+    let looks: Vec<Row> = looks.collect();
+    // AT-THE-CUT
     for at in &times {
         let conn = store.conn_handle();
         let sql = "INSERT INTO cirislens_secrets_access_log (accessor, operation, success, created_at) VALUES ('me', 'store', 1, ?1)";
         conn.lock().execute(sql, [at]).expect("a look");
     }
     let ceg = CegBackend::open_in_memory().await.expect("a store");
-    put(&ceg, &LOOKS, rows_of(&store, &LOOKS)).await;
+    assert_eq!(rows_of(&store, &LOOKS), looks); // AT-THE-CUT
+    put(&ceg, &LOOKS, looks).await;
     let nobody = Uuid::new_v4().to_string();
     let highest = times.len() as i64;
+    // how many go, and which are there behind it beside the one that is noted then. The first has no time, and stays (a habit of SQLite's)
+    let young = [1, 6, 7, 8, 9, 10, 11];
     let steps = [
-        (ArchiveWindow::SubstrateDefault, 4 + AT_ONCE + 50 + 1),
-        (ArchiveWindow::SubstrateDefault, 0),
+        (
+            ArchiveWindow::SubstrateDefault,
+            4 + AT_ONCE + 50 + 1,
+            young.to_vec(),
+        ),
+        (
+            ArchiveWindow::SubstrateDefault,
+            0,
+            [&young[..], &[highest + 1]].concat(),
+        ),
         // of the first ones those with a time, and what was noted since
-        (ArchiveWindow::Custom { seconds: 0 }, 6 + 2),
-        (ArchiveWindow::Custom { seconds: 0 }, 1),
+        (ArchiveWindow::Custom { seconds: 0 }, 6 + 2, vec![1]),
+        (ArchiveWindow::Custom { seconds: 0 }, 1, vec![1]),
     ];
-    for (n, (window, go)) in steps.into_iter().enumerate() {
+    for (n, (window, go, mut stay)) in steps.into_iter().enumerate() {
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        let old = theirs.archive_expired(window).await.expect("the upkeep");
+        let old = theirs.archive_expired(window).await.expect("the upkeep"); // AT-THE-CUT
         let new = ceg.archive_expired(window).await.expect("the upkeep");
         let name = "secrets_access_log";
-        assert_eq!((old.per_module[name], new.per_module[name]), (go, go));
-        assert!(!secrets.forget_secret(&nobody, me()).await.expect("none"));
+        assert_eq!(old.per_module[name], go); // AT-THE-CUT
+        assert_eq!(new.per_module[name], go);
+        assert!(!secrets.forget_secret(&nobody, me()).await.expect("none")); // AT-THE-CUT
         assert!(!ceg.forget_secret(&nobody, me()).await.expect("none"));
         let ids = |rows: Vec<Row>| -> Vec<i64> {
             let ids = rows.iter().map(|row| row.int("log_id").expect("a number"));
             ids.collect()
         };
-        let (wanted, is) = (ids(rows_of(&store, &LOOKS)), ids(held(&ceg, &LOOKS).await));
-        assert_eq!(is, wanted);
-        assert_eq!(is.last(), Some(&(highest + 1 + n as i64)));
+        stay.push(highest + 1 + n as i64);
+        assert_eq!(ids(held(&ceg, &LOOKS).await), stay);
+        assert_eq!(ids(rows_of(&store, &LOOKS)), stay); // AT-THE-CUT
     }
 }
 
@@ -1748,16 +1976,24 @@ async fn a_text_is_known_again_after_a_change_and_not_by_the_old_key() {
 
 /// A store of SQLite in which a text was claimed before and after a change, moved and changed here.
 async fn ceg_with_a_text_twice() -> CegBackend {
+    // AT-THE-CUT
     let (store, secrets) = sqlite().await;
-    secrets.rotate_master_key(None, me()).await.expect("a key");
+    let key = |n: u8| secrets.rotate_master_key(Some(vec![n; 32]), me());
+    key(1).await.expect("a key");
     some(&secrets).await;
     for uuid in uuids(&secrets).await {
         secrets.forget_secret(&uuid, me()).await.expect("forgotten");
     }
     assert!(!claim(&secrets, "twice").await);
-    assert!(change(&secrets).await.0);
+    let done = secrets
+        .reencrypt_all(key(2).await.expect("a key"), me())
+        .await;
+    assert!(done.expect("changed").success);
     assert!(!claim(&secrets, "twice").await);
-    let ceg = moved(&store).await;
+    let left = Left::new(&store); // AT-THE-CUT, to here
+    let left = of_sqlite("with_a_text_twice", &left);
+    left.gives_its_keys();
+    let ceg = with_rows(&left).await;
     assert!(change(&ceg).await.0);
     let older = uuids(&ceg).await.remove(1);
     for _ in 0..3 {
@@ -1897,43 +2133,47 @@ async fn after_a_loss_no_seed_is_made() {
 #[tokio::test]
 async fn secrets_of_one_moment_come_in_the_order_of_storing() {
     const MOMENT: &str = "2027-01-01 00:00:00.000";
+    // AT-THE-CUT
     let (store, secrets) = sqlite().await;
-    secrets.rotate_master_key(None, me()).await.expect("a key");
+    let key = secrets.rotate_master_key(Some(vec![1; 32]), me()).await;
+    key.expect("a key"); // AT-THE-CUT, to here
     let ceg = CegBackend::open_in_memory().await.expect("a store");
     ceg.rotate_master_key(None, me()).await.expect("a key");
     async fn store_some(s: &impl SecretsService) {
+        let mut all = vec![];
         for n in 0..8 {
             let uuid = Uuid::new_v4().to_string();
             s.store_detected_secret(detected(&uuid, &format!("{n}")), me())
                 .await
                 .expect("stored");
+            all.push(uuid);
         }
         // numbers go on behind the highest one
-        let all = s.list_stored_secrets(99, Default::default()).await;
-        let all = all.expect("a list");
-        for r in [&all[3], &all[0]] {
-            assert!(s.forget_secret(&r.uuid, me()).await.expect("forgotten"));
+        for uuid in [&all[4], &all[7]] {
+            assert!(s.forget_secret(uuid, me()).await.expect("forgotten"));
         }
         let uuid = Uuid::new_v4().to_string();
         let last = s.store_detected_secret(detected(&uuid, "8"), me()).await;
         last.expect("stored");
     }
-    store_some(&secrets).await;
     store_some(&ceg).await;
+    store_some(&secrets).await; // AT-THE-CUT
     {
         let conn = store.conn_handle();
         let conn = conn.lock();
         let sql = "UPDATE cirislens_secrets_secrets SET created_at = ?1";
         conn.execute(sql, [MOMENT]).expect("one moment");
-    }
+    } // AT-THE-CUT, to here
     let mut rows = held(&ceg, &SECRETS).await;
     for row in &mut rows {
         row.set("created_at", MOMENT);
     }
     put(&ceg, &SECRETS, rows).await;
     let moved = CegBackend::open_in_memory().await.expect("a store");
+    let left = of_sqlite("of_one_moment", &Left::new(&store)); // AT-THE-CUT: the second
+    left.gives_its_keys();
     for table in [&SECRETS, &KEYS] {
-        put(&moved, table, rows_of(&store, table)).await;
+        put(&moved, table, left.of(table)).await;
     }
     /// What the secrets of each list say, in its order, and what the name says.
     async fn said(s: &impl SecretsService) -> Vec<Vec<String>> {
@@ -1967,11 +2207,15 @@ async fn secrets_of_one_moment_come_in_the_order_of_storing() {
         all.push(read.into_iter().collect());
         all
     }
-    let wanted = said(&secrets).await;
-    assert_eq!(
-        (wanted[0].len(), wanted[4].clone()),
-        (7, vec!["0".to_owned()])
-    );
+    // Habits of SQLite's, which has no order for them but that of its indexes: of one moment the last that was stored comes first in the list of
+    // all, and the first that was stored in a list with a filter and for the name.
+    let list: Vec<_> = ["0", "1", "2", "3", "5", "6", "8"]
+        .map(str::to_owned)
+        .into();
+    let mut wanted = vec![list; 4];
+    wanted[0].reverse();
+    wanted.push(vec!["0".to_owned()]);
+    assert_eq!(said(&secrets).await, wanted); // AT-THE-CUT
     assert_eq!(said(&moved).await, wanted);
     assert_eq!(said(&ceg).await, wanted);
 }
@@ -2072,10 +2316,8 @@ async fn beside_an_older_file(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_is_forgotten_or_changed_goes_from_the_older_file_first() {
     use crate::store::moving::over::OldFile;
-    let (from, secrets) = sqlite().await;
-    secrets.rotate_master_key(None, me()).await.expect("a key");
-    some(&secrets).await;
-    let (keys, rows) = (rows_of(&from, &KEYS), rows_of(&from, &SECRETS));
+    let left = left_under_software_keys().await;
+    let (keys, rows) = (left.of(&KEYS), left.of(&SECRETS));
     for forgets in [true, false] {
         let home = tempfile::tempdir().expect("a folder");
         let path = home.path().join("store.db");
@@ -2113,10 +2355,8 @@ async fn what_is_forgotten_or_changed_goes_from_the_older_file_first() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_older_file_that_cannot_be_asked_is_emptied() {
     use crate::store::moving::over::OldFile;
-    let (from, secrets) = sqlite().await;
-    secrets.rotate_master_key(None, me()).await.expect("a key");
-    some(&secrets).await;
-    let (keys, rows) = (rows_of(&from, &KEYS), rows_of(&from, &SECRETS));
+    let left = left_under_software_keys().await;
+    let (keys, rows) = (left.of(&KEYS), left.of(&SECRETS));
     for answers in [false, true] {
         let home = tempfile::tempdir().expect("a folder");
         let path = home.path().join("store.db");
