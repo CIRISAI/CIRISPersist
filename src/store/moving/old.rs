@@ -464,6 +464,13 @@ impl Old {
         self.c().query_row(there, [&hash[..]], |r| r.get(0))
     }
 
+    /// Whether this secret is in it.
+    pub(super) fn has_secret(&self, uuid: &str) -> Sql<bool> {
+        let there =
+            "SELECT EXISTS (SELECT 1 FROM cirislens_secrets_secrets WHERE secret_uuid = ?1)";
+        self.c().query_row(there, [uuid], |r| r.get(0))
+    }
+
     /// Take all that is Persist's out of the file, and every trace of it out of its pages. Each step is a commit of its own, so this goes on where it
     /// was stopped. `step` is called between two of them. What somebody else keeps there stays.
     pub(super) fn empty(&self, step: &mut dyn FnMut()) -> Result<(), Refused> {

@@ -186,6 +186,20 @@ pub const TABLES: [(&str, Class); 152] = {
 };
 
 /// **The tables of which a damaged line keeps its place in the new store, as a record that cannot be read.** In each of them a line that is missing would let
-/// somebody in, or open what is closed (`store::ceg::moved::sign_in`).
-pub(super) const KEEP_THEIR_PLACE: &[&str] =
-    &["cirislens_wa_cert", "cirislens_revoked_service_tokens"];
+/// somebody in, or open what is closed (`store::ceg::moved::sign_in`). Of an agent's secrets: a change of the master key would put a key away that a missing one is
+/// under, a missing key would be taken for none, and without the settings a text goes on unsearched (`store::ceg::tables::secrets`).
+///
+/// **What the move of an agent's four tables of secrets still needs** (`cirislens_secrets_*`; a store that has some is not moved yet):
+/// - The line has to be read with its `rowid` as a column of that name, of the table `cirislens_secrets_secrets` alone. `SELECT *` leaves it out. Secrets of one
+///   moment keep their order by it, and the next one gets the number behind the highest.
+/// - A damaged line of these three has to be found in a second reading and written as a record that cannot be read, in its own place. That is its
+///   key, `Table::at(&[..])` of its `secret_uuid`, `key_ref` or `config_id`. So its key has to be read without the rest of it.
+/// - Who looked at a secret keeps the number (`log_id`), and the highest one that SQLite ever gave is in `sqlite_sequence`.
+/// - The upkeep that drops looks after 30 days does not empty the old file first, so an old file that is still held keeps the names in its own access log.
+pub(super) const KEEP_THEIR_PLACE: &[&str] = &[
+    "cirislens_wa_cert",
+    "cirislens_revoked_service_tokens",
+    "cirislens_secrets_secrets",
+    "cirislens_secrets_master_key_meta",
+    "cirislens_secrets_filter_config",
+];

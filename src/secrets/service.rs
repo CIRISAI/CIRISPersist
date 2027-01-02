@@ -90,6 +90,15 @@ pub trait SecretsService: Send + Sync {
 
     /// Audited delete. Returns `true` if the secret existed,
     /// `false` if it was already absent.
+    ///
+    /// `uuid` can also be the key of a record that cannot be read, as [`RotationResult::failures`] names it on the store without
+    /// SQL: until that record is forgotten no master key is put away. The key of a record that can be read is refused.
+    ///
+    /// **The access log keeps what callers said of it**: its uuid, and in `purpose` the name that was given to
+    /// [`store_secret`](Self::store_secret) or [`retrieve_secret`](Self::retrieve_secret) and the purpose that was given to
+    /// [`recall_secret`](Self::recall_secret). They go when the upkeep drops those lines, which are 30 days old then
+    /// ([`archive_expired`](crate::maintenance::MaintenanceService::archive_expired)). In the files of the store without SQL a plain
+    /// hash of its name stays until the upkeep tidies them. So no secret belongs into a name or a purpose.
     fn forget_secret(
         &self,
         uuid: &str,
@@ -285,6 +294,13 @@ pub trait SecretsService: Send + Sync {
     /// in sqlite). Audits as one `operation = 'reencrypt'` row per
     /// secret + one `operation = 'rotate'` row for the rotation
     /// event itself.
+    ///
+    /// The CEG store differs on purpose in two things. A key that
+    /// waits for a call of its own is not put away by a change to
+    /// another one, and a key that was put away is the active one
+    /// again after a change back to it: so there is always exactly one
+    /// active key. And `content_hmac` is made anew under the new key
+    /// (see [`Self::try_claim_secret`]).
     fn reencrypt_all(
         &self,
         new_master_key_ref: MasterKeyRef,
@@ -349,6 +365,10 @@ pub trait SecretsService: Send + Sync {
     /// produces a different HMAC and would re-claim. This is
     /// intentional: rotation is the boundary where dedup state
     /// resets.
+    ///
+    /// **Not so on the CEG store**: there a change of the key makes
+    /// the HMAC anew with the sealed text, so the old key tells nothing
+    /// of the text any more, and the same text is known again after it.
     ///
     /// # Default impl
     ///

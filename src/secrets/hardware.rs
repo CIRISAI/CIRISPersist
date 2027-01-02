@@ -39,7 +39,7 @@ const SECRETS_STORAGE_ALIAS: &str = "ciris-persist-secrets";
 /// from. The seed is 32 random bytes sealed by the platform
 /// `SecureBlobStorage`; the master key is HKDF-derived from it, so
 /// the master itself is never written to storage.
-pub(super) const SECRETS_SEED_KEY_ID: &str = "cirislens-secrets-seed";
+pub(crate) const SECRETS_SEED_KEY_ID: &str = "cirislens-secrets-seed";
 
 /// HKDF `context` (info string) for the secrets-master derivation.
 /// **Stable wire constant** — changing it re-derives a different

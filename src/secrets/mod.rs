@@ -73,7 +73,10 @@ pub(crate) mod key_cache;
 pub mod postgres;
 
 #[cfg(all(test, feature = "secrets"))]
-mod restart_tests;
+pub(crate) mod restart_tests;
+
+#[cfg(all(feature = "secrets", feature = "sqlite"))]
+pub(crate) mod sealing;
 
 #[cfg(feature = "secrets")]
 pub mod service;

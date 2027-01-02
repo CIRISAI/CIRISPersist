@@ -75,28 +75,56 @@ impl Master {
     }
 }
 
-/// The hardware's, or a drawn one.
-async fn fresh_master(now: DateTime<Utc>) -> Result<Master, BlobError> {
-    let source = crate::host::rt::dispatch_blocking(|| content_master_key(true)).await;
+/// Whether something is under the hardware's seed already, a secret or an older master.
+fn seed_is_in_use(store: &CegStore, absence: &Absence) -> Result<bool, StoreError> {
+    #[cfg(feature = "secrets")]
+    return Ok(super::tables::secrets::no_new_seed(store, absence)?.is_some());
+    // without them no seed is reached at all
+    #[cfg(not(feature = "secrets"))]
+    {
+        let _ = (store, absence);
+        Ok(false)
+    }
+}
+
+/// The hardware's, or a drawn one, and the key that it is. **Where the seed is missing and something is under it, none is made
+/// beside it**: the master is a drawn one then.
+///
+/// Ask it under the writers' lock, and write the master before the lock goes: so nothing comes under the seal between the question
+/// and the answer. The lock is held while the hardware is asked only here, once in a store's life and once for each order of new keys, and
+/// where the secrets go under a sealed key.
+fn fresh_master(
+    store: &CegStore,
+    absence: &Absence,
+    now: DateTime<Utc>,
+) -> Result<(Master, Zeroizing<[u8; 32]>), Failed<BlobError>> {
+    let source = content_master_key(!seed_is_in_use(store, absence)?);
     let made = now.to_rfc3339();
     Ok(match source {
-        ContentMasterSource::Hardware { descriptor, .. } => Master {
-            kind: "hardware".into(),
-            key: None,
-            descriptor,
-            made,
-        },
+        ContentMasterSource::Hardware { key, descriptor } => {
+            let master = Master {
+                kind: "hardware".into(),
+                key: None,
+                descriptor,
+                made,
+            };
+            (master, key)
+        }
         ContentMasterSource::SoftwareFallback { reason } => {
             let fresh = Zeroizing::new(
                 ciris_crypto::random::bytes(32)
                     .map_err(|e| BlobError::Backend(format!("content-master rng: {e}")))?,
             );
-            Master {
+            let key = fresh[..].try_into().map(Zeroizing::new);
+            let key =
+                key.map_err(|_| BlobError::Backend("content-master rng: not 32 bytes".into()))?;
+            let master = Master {
                 kind: "software".into(),
                 key: Some(Zeroizing::new(B64.encode(&*fresh))),
                 descriptor: format!("software content-at-rest master ({reason})"),
                 made,
-            }
+            };
+            (master, key)
         }
     })
 }
@@ -459,13 +487,13 @@ impl CegBackend {
                 };
             }
         }
-        let fresh = fresh_master(crate::host::clock::now()).await?;
         let absence = self.absence();
         let found = self
             .statements(NAME, move |s| {
                 let (store, _alone) = (s.store, s.lock());
                 // another call may have made one meanwhile, and that one counts
                 if let Found::None = master_of(store, &absence)? {
+                    let (fresh, _) = fresh_master(store, &absence, crate::host::clock::now())?;
                     put(store, spaces::CONTENT_MASTER, ONLY, &fresh)?;
                 }
                 Ok::<_, Failed<BlobError>>(master_of(store, &absence)?)
@@ -600,25 +628,27 @@ impl CegBackend {
     pub async fn make_new_content_keys(&self) -> Result<Vec<&'static str>, BlobError> {
         const NAME: &str = "make_new_content_keys";
         let now = crate::host::clock::now();
-        // `None`: the master is there, and only the pair can be missing
-        let (master, fresh) = match self.load_or_init_content_master().await {
-            Ok(master) => (Zeroizing::new(master), None),
-            Err(BlobError::ContentKeyMissing(_)) => {
-                let fresh = fresh_master(now).await?.row();
-                let master = resolved(&fresh).await.map_err(BlobError::Backend)?;
-                (master, Some(Master::of(&fresh)))
-            }
+        // where the master is there, only the pair can be missing
+        let held = match self.load_or_init_content_master().await {
+            Ok(master) => Some(Zeroizing::new(master)),
+            Err(BlobError::ContentKeyMissing(_)) => None,
             Err(e) => return Err(e),
         };
-        let pair = Pair::new(&master, now)?;
         let absence = self.absence();
         self.statements(NAME, move |s| {
             let (store, _alone) = (s.store, s.lock());
             let is_missing = matches!(master_of(store, &absence)?, Found::Missing(_));
-            if is_missing != fresh.is_some() {
+            if is_missing != held.is_none() {
                 let why = format!("{NAME}: another call changed the keys meanwhile");
                 return Err(BlobError::InvalidArgument(why).into());
             }
+            let (master, fresh) = match held {
+                Some(master) => (master, None),
+                None => {
+                    let (fresh, master) = fresh_master(store, &absence, now)?;
+                    (master, Some(fresh))
+                }
+            };
             let half_named = half_named(store)?;
             if is_missing || half_named {
                 // Before the master is kept: a cut leaves it missing, and whichever comes, this is done again for it.
@@ -636,6 +666,7 @@ impl CegBackend {
                 let why = format!("{NAME}: no key is missing");
                 return Err(BlobError::InvalidArgument(why).into());
             }
+            let pair = Pair::new(&master, now)?;
             let mut old_pair = false;
             for place in places(store, spaces::CONTENT_KEM)? {
                 old_pair |= matches!(
