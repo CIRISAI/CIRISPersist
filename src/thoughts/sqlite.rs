@@ -382,7 +382,12 @@ impl ThoughtService for SqliteThoughtBackend {
             } else {
                 None
             };
-            Ok(ThoughtListPage { items, next_cursor })
+            Ok(ThoughtListPage {
+                items,
+                next_cursor,
+                left_out: 0,
+                may_lack: false,
+            })
         })()
     }
 

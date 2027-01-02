@@ -1292,4 +1292,39 @@ mod below {
             .unwrap();
         assert_eq!(ids(&svc, all()).await, ["t-4", "t-3", "t-1", "t-0"]);
     }
+
+    /// A list says how many records it left out, and whether the store lost facts it cannot count. SQLite errs instead, so it says 0.
+    #[tokio::test]
+    async fn a_list_says_how_many_it_left_out() {
+        let (_keep, sqlite) = on_sqlite().await;
+        let svc = on_ceg().await;
+        for i in 0..5 {
+            let mut t = task(&format!("t-{i}"), TaskStatus::Pending, "occ");
+            t.updated_at = at(i);
+            sqlite.upsert_task(t.clone()).await.unwrap();
+            svc.upsert_task(t).await.unwrap();
+        }
+        let page = sqlite.list_tasks(all(), None, 10).await.unwrap();
+        assert_eq!((page.left_out, page.may_lack), (0, false));
+        let page = svc.list_tasks(all(), None, 10).await.unwrap();
+        assert_eq!(
+            (page.items.len(), page.left_out, page.may_lack),
+            (5, 0, false)
+        );
+        let key = TaskKey::of_id(&svc, "t-2").await;
+        svc.for_tests()
+            .put_fact("TASKS", &key, b"not a record")
+            .await
+            .unwrap();
+        let page = svc.list_tasks(all(), None, 10).await.unwrap();
+        assert_eq!((page.items.len(), page.left_out), (4, 1));
+        // one that decodes and does not read back is left out too
+        spoil(&svc, "t-3").await;
+        let page = svc.list_tasks(all(), None, 10).await.unwrap();
+        assert_eq!((page.items.len(), page.left_out), (3, 2));
+        // facts lost, and nobody knows which
+        svc.for_tests().count_one_more_loss();
+        let page = svc.list_tasks(all(), None, 10).await.unwrap();
+        assert!(page.may_lack);
+    }
 }

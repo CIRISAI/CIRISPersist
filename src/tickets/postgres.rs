@@ -319,7 +319,12 @@ impl TicketService for PostgresBackend {
         } else {
             None
         };
-        Ok(TicketListPage { items, next_cursor })
+        Ok(TicketListPage {
+            items,
+            next_cursor,
+            left_out: 0,
+            may_lack: false,
+        })
     }
 
     async fn assign_ticket(

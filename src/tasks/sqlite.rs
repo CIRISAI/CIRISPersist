@@ -465,7 +465,12 @@ impl TaskService for SqliteTaskBackend {
             } else {
                 None
             };
-            Ok(TaskListPage { items, next_cursor })
+            Ok(TaskListPage {
+                items,
+                next_cursor,
+                left_out: 0,
+                may_lack: false,
+            })
         })()
     }
 

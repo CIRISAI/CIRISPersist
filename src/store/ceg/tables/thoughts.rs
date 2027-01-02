@@ -7,6 +7,9 @@
 //!
 //! The task of a thought has to be there, and so has its parent or the thought is its own parent. A task that is deleted
 //! takes its thoughts with it ([`go_with_task`]); a thought that has children is not deleted.
+//!
+//! A thought that cannot be read is found by its places, so it goes with its task. One that has lost its places as well is not
+//! found, and stays with its text when its task is deleted.
 
 use std::collections::BTreeSet;
 
@@ -488,23 +491,25 @@ fn list_thoughts(
     );
 
     let mut items: Vec<Thought> = vec![];
-    THOUGHTS
-        .serving("list_thoughts")
-        .each_group_in(store, &prefix, &from, &mut |mut group| {
-            let first = micros(group[0].text_opt("updated_at").ok().flatten());
-            if oldest.is_some_and(|o| first < o) {
-                return Ok(false);
-            }
-            group.sort_by(|a, b| text(b, "thought_id").cmp(text(a, "thought_id")));
-            for row in group.iter().filter(|r| passes(r, filter, cursor)) {
-                match to_thought(row) {
-                    Ok(thought) => items.push(thought),
-                    // served without it, and counted
-                    Err(_) => absence.left_out("list_thoughts"),
+    let (serving, mut skipped) = (THOUGHTS.serving("list_thoughts"), 0_u32);
+    serving.each_group_in(store, &prefix, &from, &mut |mut group| {
+        let first = micros(group[0].text_opt("updated_at").ok().flatten());
+        if oldest.is_some_and(|o| first < o) {
+            return Ok(false);
+        }
+        group.sort_by(|a, b| text(b, "thought_id").cmp(text(a, "thought_id")));
+        for row in group.iter().filter(|r| passes(r, filter, cursor)) {
+            match to_thought(row) {
+                Ok(thought) => items.push(thought),
+                // served without it, and counted
+                Err(_) => {
+                    absence.left_out("list_thoughts");
+                    skipped += 1;
                 }
             }
-            Ok(items.len() < limit)
-        })?;
+        }
+        Ok(items.len() < limit)
+    })?;
     items.truncate(limit);
     let next_cursor = (items.len() == limit)
         .then(|| {
@@ -513,5 +518,10 @@ fn list_thoughts(
                 .map(|l| ThoughtCursor::from_trailing(l.updated_at, l.thought_id.clone()))
         })
         .flatten();
-    Ok(ThoughtListPage { items, next_cursor })
+    Ok(ThoughtListPage {
+        items,
+        next_cursor,
+        left_out: serving.passed_over() + skipped,
+        may_lack: !absence.sure(),
+    })
 }

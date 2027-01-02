@@ -446,7 +446,11 @@ impl Table {
 
     /// The lists of this kind without the records that cannot be read, for the read of this name.
     pub fn serving(&'static self, read: &'static str) -> Serving {
-        Serving { table: self, read }
+        Serving {
+            table: self,
+            read,
+            met: std::cell::Cell::new(0),
+        }
     }
 
     /// The first record of a list: for what is there once at most. One that cannot be read is the error, and never "there is none".
@@ -590,6 +594,7 @@ type Get<'a> = &'a dyn Fn(&[u8]) -> Kept<Option<Row>>;
 pub(crate) struct Serving {
     table: &'static Table,
     read: &'static str,
+    met: std::cell::Cell<u32>,
 }
 
 impl Serving {
@@ -602,7 +607,13 @@ impl Serving {
             _ => return read,
         }
         store.absence().left_out(self.read);
+        self.met.set(self.met.get() + 1);
         Ok(None)
+    }
+
+    /// How many records this walk passed over, and only this one.
+    pub fn passed_over(&self) -> u32 {
+        self.met.get()
     }
 
     /// [`Table::each_in`] without what cannot be read.
