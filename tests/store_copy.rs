@@ -456,10 +456,18 @@ async fn a_copy_is_refused_in_words() {
 }
 
 /// A store of SQLite is not copied by these doors, and they say so: `None`, and nothing is made. Nor does the look take its folder for a copy.
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn a_store_of_sqlite_is_not_copied() {
     let home = tempfile::tempdir().unwrap();
-    let node = person(0x23, "sqlite::memory:").await.engine;
+    use ciris_persist::store::Backend as _;
+    // not by its address: with the feature of these tests that opens the new store
+    let sqlite = ciris_persist::store::SqliteBackend::open_in_memory()
+        .await
+        .unwrap();
+    sqlite.run_migrations().await.unwrap();
+    let signer = ciris_keyring::Ed25519SoftwareSigner::from_bytes(&[0x23; 32], "sqlite").unwrap();
+    let node = Engine::from_shared(BackendDispatch::Sqlite(Arc::new(sqlite)), Arc::new(signer));
     let to = home.path().join("copy");
     assert_eq!(node.copy_store(&to).await.unwrap(), None);
     assert!(!to.exists());
