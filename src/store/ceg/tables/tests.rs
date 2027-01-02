@@ -414,3 +414,37 @@ async fn lists_are_put_right_after_a_loss() {
     })
     .await;
 }
+
+/// After a loss a node starts also where the disk gives an error for a record, or takes no write. Nothing of that record goes, and the next start does the rest.
+#[tokio::test]
+async fn a_bad_disk_keeps_no_store_from_being_put_right_later() {
+    let folder = tempfile::tempdir().unwrap();
+    let at = folder.path().to_owned();
+    let backend = CegBackend::open(&at).await.unwrap();
+    let done = backend.store("a test", move |store| {
+        write(store, &["a", "b"].map(|id| note(id, Some("x"), 1)));
+        let place = |id: &str| [&of("x")[..], &down(1), &NOTES.at(&[id])].concat();
+        let left = || store.facts(LISTS, &[], 100).unwrap();
+        let both = left();
+        let mut batch = Batch::default();
+        batch.delete(LISTS, place("b"));
+        batch.write(store).unwrap();
+        // the disk takes nothing
+        store.is_full(true);
+        assert_eq!(put_right(store, &[&NOTES]).unwrap(), 0);
+        assert_eq!(left(), [place("a")]);
+        store.is_full(false);
+        // it does not give a, the first that is read: b comes back, and the place of a stays
+        crate::store::ceg::watched::cannot_read(&at, ROWS, 1);
+        assert_eq!(put_right(store, &[&NOTES]).unwrap(), 1);
+        assert_eq!(left(), both);
+        assert_eq!(
+            crate::store::ceg::watched::cannot_read(&at, ROWS, 0),
+            0,
+            "the error was met"
+        );
+        assert_eq!(put_right(store, &[&NOTES]).unwrap(), 0);
+        Ok::<_, super::super::Failed<crate::store::Error>>(())
+    });
+    done.await.unwrap();
+}
