@@ -32,6 +32,15 @@ fn is_built(table: &str) -> bool {
     }
 }
 
+/// The same of the spaces that those parts fill.
+fn has_a_part(space: &str) -> bool {
+    match space {
+        "WA_CERT" | "WA_CERT_KID" => is_built("cirislens_wa_cert"),
+        "REVOKED_TOKEN" => is_built("cirislens_revoked_service_tokens"),
+        _ => true,
+    }
+}
+
 /// The records of a host whose place in the new store is still being written. A store with a row in one of them is not moved (`Stop::NotBuilt`).
 const TO_COME: [&str; 16] = [
     "accord_public_keys",
@@ -534,7 +543,9 @@ async fn one_wrong_fact_in_any_space_is_found() {
             }));
         });
         let Some((key, value)) = all.first() else {
-            empty.push(name);
+            if has_a_part(name) {
+                empty.push(name);
+            }
             continue;
         };
         let (mut other_key, mut other_value) = (key.clone(), value.clone());

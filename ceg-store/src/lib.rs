@@ -1,6 +1,6 @@
 //! The CEG store: a log of signed statements is the truth, and the index is a cache the log can rebuild.
 //!
-//! The design is `design/ceg-store/README.md`; the plan and who builds what is `ceg-store/PLAN.md`.
+//! The design is `design/ceg-store/DESIGN.md`; the plan and who builds what is `ceg-store/PLAN.md`.
 //! This crate has no dependency on ciris-persist. It knows nothing about who may do what: the Kernel
 //! decides, the store keeps and finds.
 //!
