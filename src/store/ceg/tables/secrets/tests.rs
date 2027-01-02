@@ -7,7 +7,7 @@ use ceg_store::sim::{Rng, SimFiles};
 use ciris_keyring::SecureBlobStorage as _;
 use rusqlite::types::ValueRef;
 
-use super::super::{Cell, ALL};
+use super::super::{Cell, ALL, MEANWHILE};
 use super::*;
 use crate::secrets::hardware::test_doubles::{set_platform, FakeHardwareStorage};
 use crate::secrets::hardware::SECRETS_SEED_KEY_ID as SEED;
@@ -868,9 +868,10 @@ async fn no_key_is_put_away_while_a_secret_under_it_cannot_be_read() {
     assert_eq!(active_keys(&ceg).await, [key_ref_of(&new)]);
 }
 
-/// A text whose secret cannot be read is not kept a second time, and an id whose secret cannot be read does not go to another text.
+/// Of a secret that cannot be read nobody knows the text: who brings it again has it kept a second time, and that is counted. Its id goes to no
+/// other secret. Once it is forgotten the id is free.
 #[tokio::test]
-async fn a_text_that_cannot_be_read_is_not_kept_twice() {
+async fn a_text_that_cannot_be_read_is_kept_again_and_that_is_counted() {
     let ceg = CegBackend::open_in_memory().await.expect("a store");
     ceg.rotate_master_key(None, me()).await.expect("a key");
     some(&ceg).await;
@@ -884,24 +885,35 @@ async fn a_text_that_cannot_be_read_is_not_kept_twice() {
         n.expect("a count")
     };
     assert_eq!(count().await, 4);
-    let again = ceg.try_claim_secret("three", "d", Sensitivity::Low, vec![], me());
-    let again = again.await;
-    assert!(matches!(again, Err(SecretsError::Backend(_))), "{again:?}");
-    for (id, text) in [(claimed.as_str(), "four"), (ID, "three"), (ID, "another")] {
+    for (id, text) in [(claimed.as_str(), "three"), (ID, "four"), (ID, "another")] {
         let again = ceg.store_detected_secret(detected(id, text), me()).await;
         assert!(matches!(again, Err(SecretsError::Backend(_))), "{again:?}");
     }
     assert_eq!(count().await, 4);
-    // the same text under the same id is written anew, and is there once
+    assert_eq!(ceg.absence().given("try_claim_secret"), 0);
+    assert!(!claim(&ceg, "three").await);
+    assert_eq!(ceg.absence().given("try_claim_secret"), 1);
+    assert!(claim(&ceg, "three").await);
+    assert_eq!(count().await, 5);
+    assert!(ceg.forget_secret(ID, me()).await.expect("forgotten"));
     let again = ceg.store_detected_secret(detected(ID, "four"), me()).await;
     assert!(matches!(again, Ok(ClaimResult::Stored(_))), "{again:?}");
     let again = ceg.store_detected_secret(detected(ID, "four"), me()).await;
     assert!(matches!(again, Ok(ClaimResult::AlreadyClaimed(_))));
-    assert_eq!(count().await, 4);
-    // and so is one that was forgotten
-    assert!(ceg.forget_secret(&claimed, me()).await.expect("forgotten"));
-    assert!(!claim(&ceg, "three").await);
+}
+
+/// The record of the active key is damaged and a new key is made. What was claimed under the old one is known, for the secrets name their key.
+#[tokio::test]
+async fn a_text_under_a_key_with_a_damaged_record_is_known() {
+    let ceg = CegBackend::open_in_memory().await.expect("a store");
+    let old = ceg.rotate_master_key(None, me()).await.expect("a key");
+    some(&ceg).await;
+    damage(&ceg, &KEYS, KEYS.at(&[key_ref_of(&old)])).await;
+    ceg.rotate_master_key(None, me()).await.expect("a key");
     assert!(claim(&ceg, "three").await);
+    let again = ceg.store_detected_secret(detected(ID, "four"), me()).await;
+    assert!(matches!(again, Ok(ClaimResult::AlreadyClaimed(_))));
+    assert_eq!(uuids(&ceg).await.len(), 4);
 }
 
 /// Settings that cannot be read are an error, and never none: a text would go on unsearched. They can be written anew, and what could
@@ -1035,38 +1047,49 @@ async fn there_is_an_active_key_all_the_time() {
     }
 }
 
-/// The newest secret of a name is forgotten while it is asked for, and the one before it, each only while the other is there. So there is
-/// always an answer, and never none. In front of both are places that have lost their records, so that a look takes long enough for a change to
-/// come into it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+/// One record comes and another goes in the middle of the next walk over this space.
+async fn meanwhile(
+    ceg: &CegBackend,
+    space: ceg_store::types::Space,
+    table: &'static Table,
+    (comes, goes): (Row, Row),
+) {
+    let at: Result<usize, SecretsError> = ceg
+        .store("a_look", |store| Ok(std::ptr::from_ref(store) as usize))
+        .await;
+    let does = move |store: &CegStore| {
+        let mut batch = Batch::default();
+        table.put(store, &mut batch, &comes).expect("put");
+        let goes = table.key_of(&goes).expect("a key");
+        assert!(table.delete(store, &mut batch, &goes).expect("deleted"));
+        batch.write(store).expect("written");
+    };
+    let does = (at.expect("a look"), space, Box::new(does) as Box<_>);
+    MEANWHILE.lock().expect("no panic").push(does);
+}
+
+/// The newest secret of a name is forgotten when its place was read and its record was not, and another of that name is there from the same moment on.
+/// So there is always an answer, and never none.
+#[tokio::test]
 async fn the_one_before_it_is_found_while_the_newest_goes() {
-    let ceg = Arc::new(CegBackend::open_in_memory().await.expect("a store"));
+    let ceg = CegBackend::open_in_memory().await.expect("a store");
     ceg.rotate_master_key(None, me()).await.expect("a key");
     let stored = ceg.store_secret("a".into(), "one".into(), me()).await;
     stored.expect("stored");
-    let older = held(&ceg, &SECRETS).await.remove(0);
-    let mut newer = older.clone();
-    newer
-        .set("secret_uuid", Uuid::new_v4().to_string().as_str())
-        .set("created_at", filled_in(now() + chrono::Duration::days(1)));
-    let places: Result<(), SecretsError> = ceg
-        .store("a_loss", |store| {
-            let mut batch = Batch::default();
-            let at = now() + chrono::Duration::days(2);
-            for n in 0..200_u8 {
-                let at = down(in_order(&filled_in(at)).expect("a time"));
-                let place = [&of(OF_NAME, b"a")[..], &at, &up(0), &[n; 32]].concat();
-                batch.put(SECRETS.lists, place, vec![]);
-            }
-            Ok(batch.write(store)?)
+    let goes = held(&ceg, &SECRETS).await.remove(0);
+    let mut comes = goes.clone();
+    comes.set("secret_uuid", Uuid::new_v4().to_string());
+    meanwhile(&ceg, SECRETS.lists, &SECRETS, (comes, goes)).await;
+    let read = ceg.retrieve_secret("a", me()).await.expect("a look");
+    assert_eq!(read.as_deref(), Some("one"));
+    let left: Result<usize, SecretsError> = ceg
+        .store("a_look", |store| {
+            let at = std::ptr::from_ref(store) as usize;
+            let waits = MEANWHILE.lock().expect("no panic");
+            Ok(waits.iter().filter(|(store, ..)| *store == at).count())
         })
         .await;
-    places.expect("put");
-    let look = |ceg: Arc<CegBackend>| async move {
-        let found = ceg.retrieve_secret("a", me()).await.expect("a look");
-        usize::from(found.as_deref() == Some("one"))
-    };
-    one_of_two_is_always_seen(&SECRETS, (newer, older), look, ceg, 0, 1000).await;
+    assert_eq!(left.expect("a look"), 0, "nothing came between");
 }
 
 /// Many ask for the content master of a new store at one time, and hear the same. Many order new keys at one time, and one order is
@@ -1526,8 +1549,8 @@ async fn a_change_takes_what_stands_in_no_list() {
     is_in_order(&ceg, None).await;
 }
 
-/// The same where the store says that it lost facts: its next open puts the lists right, and both calls that change the key say that one may
-/// be missing which nobody can name.
+/// The same where the store says that it lost facts: its next open puts the lists right, and the note of each change of the key says that
+/// one may be missing which nobody can name. The answer names only what can be forgotten.
 #[tokio::test]
 async fn after_a_loss_the_lists_are_right_and_a_change_says_it() {
     let _one = ONE.lock().await;
@@ -1547,8 +1570,7 @@ async fn after_a_loss_the_lists_are_right_and_a_change_says_it() {
     assert_eq!(places_of(&ceg, &lost).await, 0);
     assert_eq!(texts(&ceg).await, set_of(&["one", "two", "four"]));
 
-    let said = vec![SOME_LOST.to_owned()];
-    assert_eq!(change(&ceg).await, (true, 3, said));
+    assert_eq!(change(&ceg).await, (true, 3, vec![]));
     ceg.migrate_to_hardware_key(me()).await.expect("sealed");
     let looks = ceg.get_access_logs(None, 999).await.expect("the looks");
     let of_it = looks
@@ -1607,7 +1629,9 @@ async fn the_upkeep_ends_where_looks_are_lost() {
     let count = async || {
         let n: Result<usize, SecretsError> = ceg
             .store("a_look", |store| {
-                Ok(under(store, LOOKS.lists, &[BY_TIME])?.len())
+                let places = under(store, LOOKS.lists, &[])?;
+                // one is no place, but the highest number that was given
+                Ok(places.iter().filter(|place| place.len() > 8).count())
             })
             .await;
         n.expect("a count")
@@ -1617,14 +1641,21 @@ async fn the_upkeep_ends_where_looks_are_lost() {
             let mut batch = Batch::default();
             for n in 0..AT_ONCE as i64 {
                 let at = up(in_order("2026-01-01 00:00:00.000").expect("a time"));
-                let place = [&[BY_TIME][..], &at, &number(n)].concat();
-                batch.put(LOOKS.lists, place, vec![]);
+                for list in [
+                    &[BY_TIME][..],
+                    &[MATCHES],
+                    &[ALL_LOOKS],
+                    &of(AT_SECRET, b"it"),
+                ] {
+                    let place = [list, &at, &number(n + 1)].concat();
+                    batch.put(LOOKS.lists, place, vec![]);
+                }
             }
             Ok(batch.write(store)?)
         })
         .await;
     made.expect("made");
-    assert_eq!(count().await, AT_ONCE);
+    assert_eq!(count().await, 4 * AT_ONCE);
     let upkeep = ceg.archive_expired(ArchiveWindow::SubstrateDefault);
     let done = tokio::time::timeout(std::time::Duration::from_secs(30), upkeep).await;
     let done = done.expect("it ends").expect("the upkeep");
@@ -1665,6 +1696,14 @@ async fn a_damaged_record_of_an_old_key_goes_with_the_next_change() {
     put(&ceg, &SECRETS, vec![whole]).await;
     assert_eq!(change(&ceg).await, (true, 4, vec![]));
     assert_eq!(damaged().await, 0);
+    let looks = ceg.get_access_logs(None, 2).await.expect("the looks");
+    let of_it = (
+        looks[0].operation,
+        looks[0].success,
+        looks[0].error.as_deref(),
+    );
+    let went = "1 damaged record of a master key was deleted";
+    assert_eq!(of_it, (AccessOp::Reencrypt, true, Some(went)));
     ceg.migrate_to_hardware_key(me()).await.expect("sealed");
     assert_eq!(platform.made(), 1);
     assert_eq!(texts(&ceg).await.len(), 4);
@@ -1701,14 +1740,6 @@ async fn a_text_is_known_again_after_a_change_and_not_by_the_old_key() {
         assert_eq!(done.expect("an answer").success, !left_behind);
         assert_eq!(hmac_of().await, with(&new));
         assert!(claim(&ceg, "1234").await && claim(&ceg, "three").await);
-        let left: Result<usize, SecretsError> = {
-            let old = of(KNOWN_AGAIN, &with(&old));
-            ceg.store("a_look", move |store| {
-                Ok(under(store, SECRETS.lists, &old)?.len())
-            })
-            .await
-        };
-        assert_eq!(left.expect("a look"), 0);
     }
     // one that is there twice, as SQLite's store left it: the older one is the answer
     let twice = held(&ceg_with_a_text_twice().await, &SECRETS).await;
@@ -1957,4 +1988,115 @@ async fn a_store_that_cannot_be_read_is_not_said_to_be_without_a_key() {
     assert!(ceg.is_healthy().await.is_err());
     ceg.for_tests().works_again();
     assert!(ceg.is_healthy().await.expect("an answer"));
+}
+
+/// The same where the read itself fails, and not the call as a whole.
+#[cfg(feature = "ceg-under-test")]
+#[tokio::test]
+async fn a_key_record_that_the_disk_does_not_give_is_not_said_to_be_missing() {
+    use crate::store::ceg::watched::cannot_read;
+    let folder = tempfile::tempdir().expect("a folder");
+    let ceg = CegBackend::open(folder.path()).await.expect("a store");
+    ceg.rotate_master_key(None, me()).await.expect("a key");
+    cannot_read(folder.path(), KEYS.rows, 1);
+    let said = ceg.is_healthy().await;
+    assert_eq!(cannot_read(folder.path(), KEYS.rows, 0), 0, "it was met");
+    assert!(said.is_err(), "{said:?}");
+    assert!(ceg.is_healthy().await.expect("an answer"));
+}
+
+/// Put these rows into the file of an SQLite store, as they are.
+fn into_the_file(path: &std::path::Path, table: &Table, rows: &[Row]) {
+    let conn = rusqlite::Connection::open(path).expect("the file");
+    for row in rows {
+        let (mut names, mut values) = (vec![], vec![]);
+        for (name, cell) in row.cells() {
+            names.push(name.to_owned());
+            values.push(match cell {
+                Cell::Int(n) => rusqlite::types::Value::Integer(*n),
+                Cell::Real(bits) => rusqlite::types::Value::Real(f64::from_bits(*bits)),
+                Cell::Text(text) => rusqlite::types::Value::Text(text.clone()),
+                Cell::Bytes(bytes) => rusqlite::types::Value::Blob(bytes.clone()),
+            });
+        }
+        let marks = vec!["?"; names.len()].join(", ");
+        let sql = format!(
+            "INSERT INTO {} ({}) VALUES ({marks})",
+            table.name,
+            names.join(", ")
+        );
+        let done = conn.execute(&sql, rusqlite::params_from_iter(values));
+        assert_eq!(done.expect("put"), 1);
+    }
+}
+
+/// A store that was moved from one of SQLite, whose file has the same secrets still. **A forget and a change of the key empty that file first**, and where it cannot be
+/// emptied, for somebody has it open, nothing is forgotten or changed. To forget what is not there leaves the file as it is.
+///
+/// The secrets are put into both by hand, for the move does not take them yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_forgotten_or_changed_goes_from_the_older_file_first() {
+    use crate::store::moving::over::{folder_of, move_it, How, OldFile};
+    let (from, secrets) = sqlite().await;
+    secrets.rotate_master_key(None, me()).await.expect("a key");
+    some(&secrets).await;
+    let (keys, rows) = (rows_of(&from, &KEYS), rows_of(&from, &SECRETS));
+    let sealed: Vec<Vec<u8>> = rows
+        .iter()
+        .map(|row| row.bytes("encrypted_value").expect("sealed").to_vec())
+        .collect();
+    for forgets in [true, false] {
+        let home = tempfile::tempdir().expect("a folder");
+        let path = home.path().join("store.db");
+        let old = SqliteBackend::open(path.display().to_string()).await;
+        let old = old.expect("a store");
+        old.run_migrations().await.expect("migrated");
+        drop(old);
+        let go = &mut |_| std::ops::ControlFlow::Continue(());
+        drop(move_it(&path, &How::default(), go).expect("moved"));
+        into_the_file(&path, &KEYS, &keys);
+        into_the_file(&path, &SECRETS, &rows);
+        // it is open elsewhere, so this start cannot empty it
+        let reader = rusqlite::Connection::open(&path).expect("the file");
+        let n: i64 = reader
+            .query_row("SELECT count(*) FROM cirislens_secrets_secrets", [], |r| {
+                r.get(0)
+            })
+            .expect("a count");
+        assert_eq!(n, 4);
+        let ceg = CegBackend::open(folder_of(&path)).await.expect("a store");
+        assert!(matches!(ceg.news().old_file, OldFile::Holds(_)));
+        put(&ceg, &KEYS, keys.clone()).await;
+        put(&ceg, &SECRETS, rows.clone()).await;
+        let new = ceg.rotate_master_key(None, me()).await.expect("a key");
+        let act = async || match forgets {
+            true => ceg.forget_secret(ID, me()).await,
+            false => {
+                let done = ceg.reencrypt_all(new.clone(), me()).await;
+                done.map(|done| done.success)
+            }
+        };
+        let has = || {
+            let all = [path.clone(), home.path().join("store.db-wal")];
+            let all = all.map(|file| std::fs::read(file).unwrap_or_default());
+            let is_in = |mark: &Vec<u8>| {
+                all.iter()
+                    .any(|file| file.windows(mark.len()).any(|w| w == mark))
+            };
+            sealed.iter().filter(|mark| is_in(mark)).count()
+        };
+        let before = held(&ceg, &SECRETS).await;
+        let refused = act().await.expect_err("it is in the old file still");
+        let refused = refused.to_string();
+        assert!(refused.contains("cannot be erased yet"), "{refused}");
+        assert_eq!(held(&ceg, &SECRETS).await, before);
+        drop(reader);
+        let none = ceg.forget_secret(&Uuid::new_v4().to_string(), me()).await;
+        assert!(!none.expect("none"));
+        assert_eq!(has(), 4);
+        assert!(act().await.expect("done"));
+        assert_eq!(has(), 0, "the old file has sealed texts still");
+        assert_eq!(ceg.news().old_file, OldFile::Empty);
+        assert_eq!(texts(&ceg).await.len(), if forgets { 3 } else { 4 });
+    }
 }

@@ -29,6 +29,8 @@
 //! master-key derivation runs ONCE at SecretsService init, not on
 //! every encrypt.
 
+use zeroize::Zeroizing;
+
 use super::SecretsError;
 
 /// PBKDF2 iteration count. OWASP 2023 for PBKDF2-HMAC-SHA-256.
@@ -70,14 +72,15 @@ pub fn random_salt() -> Result<[u8; SALT_LEN], SecretsError> {
 
 /// Generate a fresh 32-byte master key (used by `rotate_master_key`).
 pub fn random_master_key() -> Result<[u8; KEY_LEN], SecretsError> {
-    let v = random_bytes(KEY_LEN)?;
-    let mut key = [0u8; KEY_LEN];
+    let v = Zeroizing::new(random_bytes(KEY_LEN)?);
+    let mut key = Zeroizing::new([0u8; KEY_LEN]);
     key.copy_from_slice(&v);
-    Ok(key)
+    Ok(*key)
 }
 
 /// Derive a per-secret AES-256 key from `(master_key, salt)` via
-/// PBKDF2-HMAC-SHA-256 (600k iters, OWASP 2023).
+/// PBKDF2-HMAC-SHA-256 (600k iters, OWASP 2023). The caller wipes what
+/// it gets.
 pub fn derive_secret_key(master_key: &[u8], salt: &[u8]) -> Result<[u8; KEY_LEN], SecretsError> {
     if master_key.len() != KEY_LEN {
         return Err(SecretsError::InvalidArgument(format!(
@@ -93,7 +96,8 @@ pub fn derive_secret_key(master_key: &[u8], salt: &[u8]) -> Result<[u8; KEY_LEN]
     }
     let derived = ciris_crypto::kdf::pbkdf2_hmac_sha256(master_key, salt, PBKDF2_ITERS, KEY_LEN)
         .map_err(|e| SecretsError::Crypto(format!("pbkdf2: {e}")))?;
-    let mut key = [0u8; KEY_LEN];
+    let derived = Zeroizing::new(derived);
+    let mut key = Zeroizing::new([0u8; KEY_LEN]);
     if derived.len() != KEY_LEN {
         return Err(SecretsError::Crypto(format!(
             "pbkdf2 returned {} bytes; expected {KEY_LEN}",
@@ -101,7 +105,7 @@ pub fn derive_secret_key(master_key: &[u8], salt: &[u8]) -> Result<[u8; KEY_LEN]
         )));
     }
     key.copy_from_slice(&derived);
-    Ok(key)
+    Ok(*key)
 }
 
 /// AES-256-GCM encrypt. `key` is exactly 32 bytes; `nonce` is
@@ -121,7 +125,7 @@ pub fn encrypt(key: &[u8], nonce: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Se
             nonce.len()
         )));
     }
-    let mut k = [0u8; KEY_LEN];
+    let mut k = Zeroizing::new([0u8; KEY_LEN]);
     k.copy_from_slice(key);
     let mut n = [0u8; NONCE_LEN];
     n.copy_from_slice(nonce);
@@ -144,7 +148,7 @@ pub fn decrypt(key: &[u8], nonce: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, S
             nonce.len()
         )));
     }
-    let mut k = [0u8; KEY_LEN];
+    let mut k = Zeroizing::new([0u8; KEY_LEN]);
     k.copy_from_slice(key);
     let mut n = [0u8; NONCE_LEN];
     n.copy_from_slice(nonce);

@@ -127,7 +127,7 @@ pub(crate) struct ActiveRow {
 /// The active master key with its bytes.
 pub(crate) struct MasterKey {
     pub(crate) key_ref: String,
-    pub(crate) bytes: Vec<u8>,
+    pub(crate) bytes: Zeroizing<Vec<u8>>,
 }
 
 /// The active master key with its bytes.
@@ -145,7 +145,10 @@ pub(crate) fn opened(row: ActiveRow) -> Result<MasterKey, SecretsError> {
              restart cleared the in-process key store"
         ))
     })?;
-    Ok(MasterKey { key_ref, bytes })
+    Ok(MasterKey {
+        key_ref,
+        bytes: Zeroizing::new(bytes),
+    })
 }
 
 /// [`opened`], where there is one.
@@ -188,7 +191,7 @@ pub(crate) fn new_master_bytes(given: Option<Vec<u8>>) -> Result<Vec<u8>, Secret
             }
             Ok(b)
         }
-        None => Ok(crypto::random_master_key()?.to_vec()),
+        None => Ok(Zeroizing::new(crypto::random_master_key()?).to_vec()),
     }
 }
 
@@ -211,9 +214,10 @@ impl StoredUnder {
     /// v63.12.0 — a sealed key opens here too. Until this release only
     /// the active one was opened, so after a restart the first secret
     /// that was asked for could not be read unless something else had asked before.
-    pub(crate) fn master_bytes(&self) -> Result<Vec<u8>, SecretsError> {
+    pub(crate) fn master_bytes(&self) -> Result<Zeroizing<Vec<u8>>, SecretsError> {
         let key_ref = &self.key_ref;
-        hardware::master_bytes(key_ref, self.kind.as_deref())?.ok_or_else(|| {
+        let bytes = hardware::master_bytes(key_ref, self.kind.as_deref())?;
+        bytes.map(Zeroizing::new).ok_or_else(|| {
             SecretsError::Crypto(format!("master key {key_ref} unavailable in-process"))
         })
     }
@@ -231,8 +235,8 @@ impl Sealed {
     pub(crate) fn new(master: &[u8], text: &[u8]) -> Result<Self, SecretsError> {
         let salt = crypto::random_salt()?;
         let nonce = crypto::random_nonce()?;
-        let secret_key = crypto::derive_secret_key(master, &salt)?;
-        let ciphertext = crypto::encrypt(&secret_key, &nonce, text)?;
+        let secret_key = Zeroizing::new(crypto::derive_secret_key(master, &salt)?);
+        let ciphertext = crypto::encrypt(&secret_key[..], &nonce, text)?;
         Ok(Self {
             ciphertext,
             salt: salt.to_vec(),

@@ -11,14 +11,23 @@
 //!   also where the disk takes no write.
 //! - The record of a master key that is damaged or may be lost is never "there is none", for a host begins anew then.
 //! - No text of a secret, no name and no uuid is in a key, a log line or an error.
-//! - What was forgotten is gone from every file, but for what was noted of it: a name that a caller gave stays until the upkeep
-//!   drops that look ([`drop_old_looks`]), 30 days later. The number of a look is never given twice.
+//! - **Nothing that is made from the HMAC of a text is in a key.** The log writes over the value of a fact that was replaced or deleted,
+//!   and not over its key, and who has the master key could try every short text against it. So a text is known again by a walk
+//!   over the records ([`known`]), and not by a list.
+//! - What was forgotten is gone from every file, but for two things. What was noted of it: a name that a caller gave stays until the
+//!   upkeep drops that look ([`drop_old_looks`]), 30 days later. And **a plain hash of its name, of its pattern and of its source**, for these
+//!   are keys of lists: it stays in the log's file until the upkeep tidies that, and who has the files can try names against it, without
+//!   any key. The number of a look is never given twice.
+//! - Where this store was moved from one of SQLite, a forget and a change of the key empty the old file first.
+//! - **Nothing binds the sealed bytes to the uuid or the name**, here and on SQLite: who can write the files can exchange the sealed columns
+//!   of two secrets. A change of the key makes `content_hmac` anew from the text that it finds, so after it the HMAC fits that text too
+//!   and does not show the exchange (CIRISPersist#1434).
 //!
 //! **Times are compared as SQLite compares them, which is as texts.** What the table fills in is `2027-01-01 12:00:00.000`,
 //! and what a filter brings has a `T` between the date and the time. So of one day each secret is before each time that is
 //! asked for ([`in_order`]).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -41,6 +50,7 @@ use crate::secrets::types::{
 use crate::secrets::{hardware, SecretsError, SecretsService};
 use crate::store::ceg::blobs::facts::{get, is_there, number, or_passed_over, under, Batch};
 use crate::store::ceg::lost::Absence;
+use crate::store::ceg::older::Goes;
 use crate::store::ceg::{disk_takes_none, spaces, CegBackend, CegStore, Failed};
 use crate::ClaimResult;
 
@@ -68,9 +78,6 @@ pub(crate) const SECRETS: Table = Table {
         if nth > 0 {
             places.push([&[IN_TURN][..], &down(nth)].concat());
         }
-        if let Ok(Some(hmac)) = row.bytes_opt("content_hmac") {
-            places.push(of(KNOWN_AGAIN, hmac));
-        }
         places.push(of(UNDER_KEY, text_of(row, "encryption_key_ref").as_bytes()));
         places
     },
@@ -82,11 +89,9 @@ const OF_SENSITIVITY: u8 = 1;
 const OF_PATTERN: u8 = 2;
 const OF_SOURCE: u8 = 3;
 const OF_NAME: u8 = 4;
-/// By the HMAC of its text. A store that came from SQLite can have a text twice, for there a change of the key ended the knowing-again.
-const KNOWN_AGAIN: u8 = 5;
-const UNDER_KEY: u8 = 6;
+const UNDER_KEY: u8 = 5;
 /// The last stored first.
-const IN_TURN: u8 = 7;
+const IN_TURN: u8 = 6;
 
 /// The number in which the order of storing is kept. SQLite's table has it too, without naming it.
 const NTH: &str = "rowid";
@@ -299,13 +304,29 @@ pub(in crate::store::ceg) fn drop_old_looks(
     let (mut batch, more) = (Batch::default(), old.len() == AT_ONCE);
     let highest = next_look(store)? - 1;
     batch.put(LOOKS.lists, vec![HIGHEST], number(highest).to_vec());
-    let mut gone = 0;
+    let (mut gone, mut lost, mut left) = (0, BTreeSet::new(), BTreeSet::new());
     for place in old {
         match LOOKS.delete(store, &mut batch, &place[9..])? {
             true => gone += 1,
             // a place without its look goes too, or it would be found again each time
-            false => batch.delete(LOOKS.lists, place),
+            false => {
+                lost.insert(place[9..].to_vec());
+                left.insert(place);
+            }
         }
+    }
+    if !lost.is_empty() {
+        // and with it the look's places in the other lists
+        walk(store, LOOKS.lists, &[], &[], &mut |place| {
+            let key = place.len().checked_sub(LOOKS.key_len());
+            if key.is_some_and(|at| at > 0 && lost.contains(&place[at..])) {
+                left.insert(place.to_vec());
+            }
+            Ok(true)
+        })?;
+    }
+    for place in left {
+        batch.delete(LOOKS.lists, place);
     }
     batch.write(store)?;
     Ok((gone, more))
@@ -524,8 +545,7 @@ async fn with_active<T: Send + 'static>(
     let row = active_now(ceg, function).await?;
     crate::host::rt::dispatch_blocking(move || {
         let master = opened_active(row)?;
-        let (key_ref, bytes) = (master.key_ref, Zeroizing::new(master.bytes));
-        work(&key_ref, &bytes)
+        work(&master.key_ref, &master.bytes)
     })
     .await
 }
@@ -544,7 +564,8 @@ struct New {
 }
 
 enum Came {
-    Stored(Row),
+    /// And whether a record could not be read that may have the same text.
+    Stored(Row, bool),
     WasThere(Row),
     IdIsTaken,
 }
@@ -573,8 +594,8 @@ fn id_is_taken() -> SecretsError {
 }
 
 impl New {
-    /// Under the lock: keep it, or find the one that is there: the oldest that has one of these HMACs. Where one with this text cannot be read
-    /// that is an error, and the text is not kept twice. Only who brings the same text under the same id writes it anew.
+    /// Under the lock: keep it, or find the one that is there: the oldest that has one of these HMACs. Of a record that cannot be read nobody
+    /// knows the text, so the same text is kept a second time then. Its id goes to no other secret before it is forgotten.
     fn kept(
         &self,
         store: &CegStore,
@@ -584,37 +605,18 @@ impl New {
     ) -> Done<Came> {
         let mut batch = Batch::default();
         let key = SECRETS.key_of(&row)?;
-        let (mut there, mut is_this) = (None::<Row>, false);
-        for hmac in hmacs {
-            for place in under(store, SECRETS.lists, &of(KNOWN_AGAIN, hmac))? {
-                let at = &place[place.len() - 32..];
-                match SECRETS.get(store, at) {
-                    Err(ceg_store::Error::Damaged { .. } | ceg_store::Error::Invalid(_))
-                        if *at == key[..] =>
-                    {
-                        is_this = true;
-                    }
-                    known => {
-                        let known = known?;
-                        let older = known.filter(|known| {
-                            let there = there.as_ref();
-                            there.is_none_or(|there| when_stored(known) < when_stored(there))
-                        });
-                        there = older.or(there);
-                    }
-                }
-            }
-        }
+        let (there, passed_over) = match self.once {
+            true => known(store, hmacs)?,
+            false => (None, false),
+        };
         let came = match there {
             Some(there) => Came::WasThere(there),
-            None => match SECRETS.get(store, &key) {
-                Ok(Some(_)) => Came::IdIsTaken,
-                Err(e) if !is_this => return Err(e.into()),
-                // none, or the one that cannot be read and had this text
-                is => {
+            None => match SECRETS.get(store, &key)? {
+                Some(_) => Came::IdIsTaken,
+                None => {
                     row.set("created_at", filled_in(now()))
                         .set(NTH, next_nth(store)?);
-                    if is.is_ok() && !absence.sure() {
+                    if !absence.sure() {
                         let new = SECRETS.places_of(&row, &key);
                         for place in places_left(store, &key)? {
                             if !new.contains(&place) {
@@ -623,13 +625,13 @@ impl New {
                         }
                     }
                     SECRETS.put(store, &mut batch, &row)?;
-                    Came::Stored(row)
+                    Came::Stored(row, passed_over)
                 }
             },
         };
         let [stored, was_there, is_taken] = &self.purposes;
         let (purpose, uuid, error) = match &came {
-            Came::Stored(_) => (stored, self.uuid, None),
+            Came::Stored(..) => (stored, self.uuid, None),
             Came::WasThere(there) => {
                 let uuid = Uuid::parse_str(there.text("secret_uuid")?);
                 let uuid = uuid.map_err(|_| Unread("the column secret_uuid is no uuid".into()))?;
@@ -642,25 +644,64 @@ impl New {
             .with_purpose(purpose);
         note(store, &mut batch, &did, error.is_none(), error.as_deref())?;
         match &came {
-            Came::Stored(_) => batch.write(store)?,
+            Came::Stored(..) => batch.write(store)?,
             _ => write_a_look(store, batch)?,
         }
         Ok(came)
     }
 }
 
-/// The master keys beside the active one that have secrets under them, as after a change that left some behind. A text that is there can be
-/// known by the HMAC of each of them.
-fn others(store: &CegStore, active: &str) -> Kept<Vec<StoredUnder>> {
-    let mut others = vec![];
-    for key in keys(store)?.0 {
-        let key_ref = text_of(&key, "key_ref").to_owned();
-        if key_ref != active && has_some(store, &key_ref)? {
-            let kind = owned(key.text_opt("key_kind").ok().flatten());
-            others.push(StoredUnder { key_ref, kind });
+/// The oldest secret that has one of these HMACs, and whether a record was passed over that cannot be read. Every record is looked at, for no
+/// key may tell what a text is. A store that came from SQLite can have a text twice, for there a change of the key ended the knowing-again.
+fn known(store: &CegStore, hmacs: &[Vec<u8>]) -> Kept<(Option<Row>, bool)> {
+    let (mut oldest, mut passed_over) = (None::<Row>, false);
+    walk(store, SECRETS.rows, &[], &[], &mut |key| {
+        match SECRETS.get(store, key) {
+            Ok(None) => {}
+            Ok(Some(row)) => {
+                let hmac = row.bytes_opt("content_hmac").ok().flatten();
+                let is_it = hmac.is_some_and(|hmac| hmacs.iter().any(|h| h[..] == *hmac));
+                let is_older = |than: &Row| when_stored(&row) < when_stored(than);
+                if is_it && oldest.as_ref().is_none_or(is_older) {
+                    oldest = Some(row);
+                }
+            }
+            Err(e @ (ceg_store::Error::Damaged { .. } | ceg_store::Error::Invalid(_))) => {
+                if matches!(e, ceg_store::Error::Invalid(_)) {
+                    store.absence().damaged_fact(SECRETS.rows, key);
+                }
+                passed_over = true;
+            }
+            Err(e) => return Err(e),
         }
+        Ok(true)
+    })?;
+    Ok((oldest, passed_over))
+}
+
+/// The master keys beside the active one that secrets are under, as after a change that left some behind. A text that is there can be
+/// known by the HMAC of each of them. The secrets name them, so one whose own record is damaged is among them.
+fn others(store: &CegStore, absence: &Absence, active: &str) -> Done<Vec<StoredUnder>> {
+    let (mut others, mut from) = (vec![], vec![UNDER_KEY]);
+    loop {
+        // the first place behind those of the key before
+        let place = store.facts(SECRETS.lists, &from, 1)?.pop();
+        let Some(place) = place.filter(|place| place.starts_with(&[UNDER_KEY])) else {
+            return Ok(others);
+        };
+        let list = &place[..33];
+        let mut one = None;
+        walk(store, SECRETS.lists, list, list, &mut |place| {
+            if let There::Readable(row) = there_at(store, &place[33..])? {
+                one = Some(row);
+            }
+            Ok(one.is_none())
+        })?;
+        if let Some(row) = one.filter(|row| text_of(row, "encryption_key_ref") != active) {
+            others.push(stored_under(store, absence, &row)?);
+        }
+        from = [list, &[0xFF; 33]].concat();
     }
-    Ok(others)
 }
 
 /// Seal a new secret and keep it.
@@ -671,7 +712,7 @@ async fn keep(ceg: &CegBackend, function: &'static str, new: New) -> Result<Came
         let beside = ceg
             .listing(function, move |store| {
                 let active = active(store, &absence)?.filter(|_| once);
-                let others = active.map(|active| others(store, &active.key_ref));
+                let others = active.map(|active| others(store, &absence, &active.key_ref));
                 Ok(others.transpose()?.unwrap_or_default())
             })
             .await?;
@@ -691,7 +732,7 @@ async fn keep(ceg: &CegBackend, function: &'static str, new: New) -> Result<Came
             }
             // what is under a key that does not open is no answer to who asks for the text, and is not looked for
             for other in beside.iter().filter_map(|key| key.master_bytes().ok()) {
-                hmacs.push(content_hmac(&Zeroizing::new(other), &this.text));
+                hmacs.push(content_hmac(&other, &this.text));
             }
             Ok((key_ref.to_owned(), row, hmacs))
         })
@@ -706,7 +747,7 @@ async fn keep(ceg: &CegBackend, function: &'static str, new: New) -> Result<Came
                     return Ok(None);
                 }
                 if once {
-                    let now = others(store, &key_ref)?;
+                    let now = others(store, &absence, &key_ref)?;
                     if !now.iter().map(|key| &key.key_ref).eq(&refs) {
                         // some went under another key meanwhile, and this text may be among them
                         return Ok(None);
@@ -724,7 +765,7 @@ async fn keep(ceg: &CegBackend, function: &'static str, new: New) -> Result<Came
 fn claimed(came: Came) -> Result<ClaimResult<SecretReference>, SecretsError> {
     const SAID: &str = "a secret that was kept";
     Ok(match came {
-        Came::Stored(row) => ClaimResult::Stored(reference(&row).map_err(|e| e.said(SAID))?),
+        Came::Stored(row, _) => ClaimResult::Stored(reference(&row).map_err(|e| e.said(SAID))?),
         Came::WasThere(row) => {
             ClaimResult::AlreadyClaimed(reference(&row).map_err(|e| e.said(SAID))?)
         }
@@ -844,7 +885,6 @@ fn seal_anew(found: Vec<Found>, to: &[u8], anew: &mut Anew) -> Result<(), Secret
                             tracing::warn!(why = e.kind(), "ceg: a master key does not open");
                         })
                         .ok()
-                        .map(Zeroizing::new)
                 });
                 match bytes {
                     Some(bytes) => match sealed.text(bytes) {
@@ -864,7 +904,8 @@ fn seal_anew(found: Vec<Found>, to: &[u8], anew: &mut Anew) -> Result<(), Secret
 /// lock: where many are stored at a time, each round finds more than the one before it.
 const ROUNDS: usize = 3;
 
-/// What a change of the key says where the store lost records: in its answer, and in the note of it.
+/// What the note of a change of the key says where the store lost records. The answer does not say it: `failures` has only what
+/// `forget_secret` takes, and the store says at each open that it lost something.
 const SOME_LOST: &str = "this store lost records, and a secret that was among them cannot be named. This is of those that are there";
 
 /// **Every secret under the master key `to`, and that one the active one**, in one commit. Where some do not open, the others
@@ -918,17 +959,13 @@ async fn all_under(
                 }
                 let lost = !absence.sure();
                 let done = change_key(store, &to, new, &accessor, &mut anew, lost)?;
-                Ok((Some((done, lost)), anew))
+                Ok((Some(done), anew))
             })
             .await?;
         anew = back;
-        if let Some(((secrets_reencrypted, mut failures), lost)) = done {
-            let success = failures.is_empty();
-            if lost {
-                failures.push(SOME_LOST.to_owned());
-            }
+        if let Some((secrets_reencrypted, failures)) = done {
             return Ok(RotationResult {
-                success,
+                success: failures.is_empty(),
                 secrets_reencrypted,
                 failures,
                 duration_ms: start.elapsed().as_millis() as u64,
@@ -942,6 +979,7 @@ async fn all_under(
 /// Where all were, the key `to` is the active one, also if it was put away once, and the one that was active is put away. **Another key that waits for
 /// a change of its own goes on waiting**, so after any order of changes there is exactly one active key. Then nothing is under a key
 /// whose record cannot be read, and that record goes: what it said, its name too, is not known any more, so none is written in its place.
+/// The note of the change and the log say that it went.
 fn change_key(
     store: &CegStore,
     to: &str,
@@ -1010,15 +1048,17 @@ fn change_key(
             KEYS.put(store, &mut batch, key)?;
         }
     }
+    let mut said = vec![];
     if failures.is_empty() {
         for key in &damaged {
             KEYS.delete(store, &mut batch, key)?;
         }
+        said.extend(went_damaged(damaged.len()));
+        said.extend(lost.then(|| SOME_LOST.to_owned()));
+    } else {
+        said.push(format!("{} failures", failures.len()));
     }
-    let said = match failures.len() {
-        0 => lost.then(|| SOME_LOST.to_owned()),
-        n => Some(format!("{n} failures")),
-    };
+    let said = (!said.is_empty()).then(|| said.join(". "));
     let did = AuditRecord::new(AccessOp::Reencrypt, accessor);
     note(
         store,
@@ -1027,8 +1067,24 @@ fn change_key(
         failures.is_empty(),
         said.as_deref(),
     )?;
+    if done > 0 {
+        // the older store's file has the secrets under the old key, and their old HMACs
+        store.older().goes_first(Goes::Another)?;
+    }
     batch.write(store)?;
+    if let Some(said) = went_damaged(damaged.len()).filter(|_| failures.is_empty()) {
+        tracing::warn!("ceg: a change of the master key: {said}");
+    }
     Ok((done, failures))
+}
+
+/// What a host hears of records of master keys that a change took away.
+fn went_damaged(n: usize) -> Option<String> {
+    match n {
+        0 => None,
+        1 => Some("1 damaged record of a master key was deleted".into()),
+        n => Some(format!("{n} damaged records of master keys were deleted")),
+    }
 }
 
 impl SecretsService for CegBackend {
@@ -1049,7 +1105,7 @@ impl SecretsService for CegBackend {
         };
         match keep(self, "store_secret", new).await? {
             Came::IdIsTaken => Err(id_is_taken()),
-            Came::Stored(_) | Came::WasThere(_) => Ok(()),
+            Came::Stored(..) | Came::WasThere(_) => Ok(()),
         }
     }
 
@@ -1082,8 +1138,7 @@ impl SecretsService for CegBackend {
                 .map_err(|e| SecretsError::Internal(format!("uuid parse: {e}")))?,
         );
         let text = crate::host::rt::dispatch_blocking(move || {
-            let master = Zeroizing::new(under.master_bytes()?);
-            sealed.open(&sealed.key(&master)?)
+            sealed.open(&sealed.key(&under.master_bytes()?)?)
         })
         .await?;
         let text = String::from_utf8(text)
@@ -1119,8 +1174,7 @@ impl SecretsService for CegBackend {
         };
         if let Some((sealed, under)) = found.filter(|_| decrypt) {
             let opened = crate::host::rt::dispatch_blocking(move || {
-                let master = Zeroizing::new(under.master_bytes()?);
-                let key = sealed.key(&master)?;
+                let key = sealed.key(&under.master_bytes()?)?;
                 Ok::<_, SecretsError>(sealed.open(&key))
             })
             .await?;
@@ -1237,6 +1291,10 @@ impl SecretsService for CegBackend {
                 false => places_left(store, &key)?,
             };
             let changes = was_there || !left.is_empty();
+            if changes || !absence.sure() {
+                // it may be in the older store's file too. Where that cannot be emptied now, nothing is forgotten, and the caller hears it
+                store.older().goes_first(Goes::Another)?;
+            }
             for place in left {
                 batch.delete(SECRETS.lists, place);
             }
@@ -1563,7 +1621,13 @@ impl SecretsService for CegBackend {
             purposes: ["stored", "already_claimed", "failed"]
                 .map(|how| format!("try_claim_secret {how}: {description}")),
         };
-        claimed(keep(self, "try_claim_secret", new).await?)
+        let came = keep(self, "try_claim_secret", new).await?;
+        match came {
+            Came::Stored(_, true) => self.absence().left_out("try_claim_secret"),
+            Came::Stored(_, false) => self.absence().may_lack("try_claim_secret"),
+            _ => {}
+        }
+        claimed(came)
     }
 
     async fn store_detected_secret(
@@ -1590,7 +1654,13 @@ impl SecretsService for CegBackend {
             once: true,
             accessor,
         };
-        claimed(keep(self, "store_detected_secret", new).await?)
+        let came = keep(self, "store_detected_secret", new).await?;
+        match came {
+            Came::Stored(_, true) => self.absence().left_out("store_detected_secret"),
+            Came::Stored(_, false) => self.absence().may_lack("store_detected_secret"),
+            _ => {}
+        }
+        claimed(came)
     }
 }
 

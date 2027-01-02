@@ -95,6 +95,7 @@ const MENDED_BY: &[(&str, &str)] = &[
 const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("get_task", LetsThrough, No, "a task that is lost is not found, and a host makes it again or works on without it; its thoughts stay", None),
     ("list_tasks", LetsThrough, No, "a task that is lost or damaged is not in the list, and a host can make it or do it a second time", None),
+    ("try_claim_secret", Hint, No, "a text that was kept is kept a second time", None),
     ("try_claim_shared_task", LetsThrough, No, "a claim that was held and is lost is won by a second caller", None),
     ("get_thought", LetsThrough, No, "a thought that is lost is not found, and a host thinks it again", None),
     ("list_thoughts", LetsThrough, No, "a thought that is lost or damaged is not in the list, and a host can think it a second time", None),
@@ -178,6 +179,7 @@ const READS: &[(&str, Errs, Again, &str, Remedy)] = &[
     ("retrieve_secret", HoldsBack, No, "a secret that was kept counts as not there, or an older one of its name is given", Some("the secret stored again")),
     ("revocations_for_subject", LetsThrough, Partly, "a host does not see that a key is revoked; the doors read the held statements", Some("the revocation offered again")),
     ("root_edges_carried", HoldsBack, No, "an acceptance from before an upgrade does not attach its head any more: the node trusts less", None),
+    ("store_detected_secret", Hint, No, "a text that was kept is kept a second time", None),
     ("stream_chunk_at", HoldsBack, Partly, "a chunk of a large file counts as not held", Some("the chunk offered again")),
     ("stream_chunks", HoldsBack, Partly, "a chunk is missing in the list, and a withdrawal leaves it in its file", Some("the chunk offered again")),
     ("stream_manifests", HoldsBack, Partly, "a large file has no list of its chunks, and is not shown", Some("the file's manifest offered again with its head")),
@@ -248,7 +250,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "store_purge_execution", "store_stream_sth", "store_trace_blob", "tree_cache_delete_blob", "tree_cache_forget",
         "upsert_task", "update_task_status", "delete_task", "upsert_thought", "update_thought_status", "delete_thought",
         "upsert_ticket", "assign_ticket", "update_ticket_status",
-        "rotate_master_key", "store_detected_secret", "store_secret", "try_claim_secret", "update_filter_config",
+        "rotate_master_key", "store_secret", "update_filter_config",
         "tree_cache_note", "tree_cache_touch", "upsert_edge", "upsert_edition2_key_projection", "upsert_node", "write_back",
     ]),
     ("it is the way to the store, or a help for tests", &[

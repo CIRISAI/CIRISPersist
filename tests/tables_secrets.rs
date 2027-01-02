@@ -391,6 +391,7 @@ async fn what_was_kept_is_there_after_the_store_was_closed() {
 #[cfg(feature = "ceg-under-test")]
 #[tokio::test(flavor = "multi_thread")]
 async fn what_was_forgotten_is_in_no_file() {
+    use sha2::{Digest as _, Sha256};
     let folder = tempfile::tempdir().expect("a folder");
     let address = format!("ceg://{}/store", folder.path().display());
     let engine = open(&address).await;
@@ -408,7 +409,7 @@ async fn what_was_forgotten_is_in_no_file() {
     let id = one.secret_uuid.clone();
     s.store_detected_secret(one, me()).await.expect("kept");
     // each sealed form that it has, in hex as it is written and as bytes
-    let mut marks: Vec<Vec<u8>> = vec![];
+    let (mut marks, mut made_of_it): (Vec<Vec<u8>>, Vec<Vec<u8>>) = (vec![], vec![]);
     for change in [false, true] {
         if change {
             let key = s.rotate_master_key(None, me()).await.expect("a key");
@@ -422,13 +423,20 @@ async fn what_was_forgotten_is_in_no_file() {
         assert_eq!(keys.len(), 1);
         let row = tests.fact("SECRETS", &keys[0]).await.expect("read");
         let row: serde_json::Value = serde_json::from_slice(&row.expect("it")).expect("JSON");
-        for column in ["encrypted_value", "salt", "nonce"] {
+        for column in ["encrypted_value", "salt", "nonce", "content_hmac"] {
             let hex = row[column]["b"].as_str().expect("bytes");
             marks.push(hex.as_bytes().to_vec());
             marks.push(hex::decode(hex).expect("hex"));
         }
+        // and what a key could be made of from its HMAC: whoever has the master key would try texts against it
+        let hmac = marks.last().expect("the HMAC");
+        let length = (hmac.len() as u64).to_be_bytes();
+        made_of_it.push(Sha256::digest([&length[..], hmac].concat()).to_vec());
+        made_of_it.push(Sha256::digest(hmac).to_vec());
     }
-    let (replaced, now) = marks.split_at(6);
+    let found = on_disk::found_on_disk(folder.path(), &made_of_it);
+    assert!(found.is_empty(), "a key is made of an HMAC");
+    let (replaced, now) = marks.split_at(8);
     assert!(
         on_disk::found_on_disk(folder.path(), replaced).is_empty(),
         "what was replaced is still there"
@@ -442,6 +450,7 @@ async fn what_was_forgotten_is_in_no_file() {
     assert_eq!(found.len(), held.len(), "each is in one file");
     assert!(s.forget_secret(&id, me()).await.expect("forgotten"));
     marks.extend(words.iter().map(|w| w.as_bytes().to_vec()));
+    marks.extend(made_of_it);
     let left = on_disk::found_on_disk(folder.path(), &marks);
     assert!(left.is_empty(), "{} are left", left.len());
     // nor in what a close writes

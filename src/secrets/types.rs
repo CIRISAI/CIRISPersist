@@ -342,9 +342,7 @@ pub struct RotationResult {
     /// What failed to re-encrypt (corrupt rows / missing keys): UUIDs,
     /// or for a record that cannot be read its key (64 hex digits),
     /// which [`SecretsService::forget_secret`](crate::secrets::SecretsService::forget_secret)
-    /// takes too. Empty list when `success = true`, but for one case: a
-    /// CEG store that lost records adds a sentence that says so, for a
-    /// secret that was lost cannot be named.
+    /// takes too. Empty list when `success = true`.
     pub failures: Vec<String>,
     /// Wall-clock duration of the rotation pass (milliseconds).
     pub duration_ms: u64,

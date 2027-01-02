@@ -698,6 +698,25 @@ pub(super) fn put_right(store: &CegStore, tables: &[&Table]) -> Kept<usize> {
     Ok(all)
 }
 
+/// What a test does once in the middle of a walk: in this store, by its address, and behind the first page of keys of this space, before one of
+/// its records is read.
+#[cfg(test)]
+type Meanwhile = (usize, Space, Box<dyn FnOnce(&CegStore) + Send>);
+#[cfg(test)]
+static MEANWHILE: std::sync::Mutex<Vec<Meanwhile>> = std::sync::Mutex::new(vec![]);
+
+#[cfg(test)]
+fn in_between(store: &CegStore, space: Space) {
+    let at = std::ptr::from_ref(store) as usize;
+    let mut all = MEANWHILE.lock().unwrap();
+    let found = all.iter().position(|(s, of, _)| (*s, *of) == (at, space));
+    let does = found.map(|n| all.remove(n).2);
+    drop(all);
+    if let Some(does) = does {
+        does(store);
+    }
+}
+
 /// The keys of a space that begin with `prefix`, in order, from `from` on. `each` says whether to go on.
 fn walk(
     store: &CegStore,
@@ -710,6 +729,8 @@ fn walk(
     loop {
         let page = store.facts(space, &from, PAGE)?;
         let more = page.len() == PAGE;
+        #[cfg(test)]
+        in_between(store, space);
         for key in &page {
             if !key.starts_with(prefix) || !each(key)? {
                 return Ok(());
