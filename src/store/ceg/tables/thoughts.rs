@@ -7,6 +7,9 @@
 //!
 //! The task of a thought has to be there, and so has its parent or the thought is its own parent. A task that is deleted
 //! takes its thoughts with it ([`go_with_task`]); a thought that has children is not deleted.
+//!
+//! A thought that cannot be read is found by its places, so it goes with its task. One that has lost its places as well is not
+//! found, and stays with its text when its task is deleted.
 
 use std::collections::BTreeSet;
 
