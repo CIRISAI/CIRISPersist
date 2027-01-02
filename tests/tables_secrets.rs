@@ -1,10 +1,19 @@
 //! The secrets that an agent keeps, over the trait ([`SecretsService`]): each scene on the store that the address gives, and
-//! the same calls by chance on SQLite and on the new store beside each other.
+//! the same calls by chance on SQLite and on the new store beside each other. What SQLite answers to those is kept in
+//! `tests/answers/secrets/` (`tests/common/answers.rs` says how), so the comparison outlives its service. Lines that go with that service
+//! have the word `AT-THE-CUT`.
+//!
+//! **What the files have of a secret:** the texts are the few made-up words of `TEXTS`, and stand there as they are where a call gives
+//! them back. Of a sealed text there is its length, of a new key that it was made, and an id is its number in the order of coming, for these
+//! are drawn anew in each run. No key, no sealed text and no HMAC is in them.
 //!
 //! What needs the seal of the platform or the power to go is in `src/store/ceg/tables/secrets/tests.rs`.
-#![cfg(all(feature = "secrets", feature = "sqlite"))]
+#![cfg(all(feature = "secrets", feature = "sqlite"))] // AT-THE-CUT: "sqlite"
 #![allow(unreachable_patterns)]
 
+#[cfg(feature = "ceg-under-test")]
+#[path = "common/answers.rs"]
+mod answers;
 #[cfg(feature = "ceg-under-test")]
 #[path = "common/on_disk.rs"]
 mod on_disk;
@@ -14,7 +23,7 @@ use std::sync::Arc;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::pipeline::classify::Sensitivity;
-use ciris_persist::secrets::sqlite::SqliteSecretsBackend;
+use ciris_persist::secrets::sqlite::SqliteSecretsBackend; // AT-THE-CUT
 use ciris_persist::secrets::types::{
     AccessOp, DecapsulationContext, DetectedSecret, FilterUpdateRequest, MasterKeyRef,
     MasterKeyState, SecretReference, SecretsListFilter,
@@ -42,6 +51,7 @@ async fn open(address: &str) -> Engine {
 macro_rules! with_secrets {
     ($engine:expr, $s:ident => $scene:expr) => {
         match $engine.backend() {
+            // AT-THE-CUT
             BackendDispatch::Sqlite(store) => {
                 let $s = &SqliteSecretsBackend::new(store.conn_handle());
                 $scene.await
@@ -518,16 +528,18 @@ async fn a_name_goes_with_the_looks_that_have_it() {
     assert_eq!(left(), 0, "nor behind a close");
 }
 
-/// The same calls by chance on both stores.
+/// The same calls by chance on both stores, and on the new store against what SQLite said when the files were written.
 #[cfg(feature = "ceg-under-test")]
 mod by_chance {
     use super::*;
     use chrono::{DateTime, Duration, Utc};
-    use ciris_persist::maintenance::sqlite::SqliteMaintenanceBackend;
+    use ciris_persist::maintenance::sqlite::SqliteMaintenanceBackend; // AT-THE-CUT
     use ciris_persist::maintenance::{ArchiveWindow, MaintenanceService as _};
     use ciris_persist::store::ceg::{shifted, CegBackend};
-    use ciris_persist::store::sqlite::SqliteBackend;
-    use ciris_persist::store::Backend as _;
+    use ciris_persist::store::sqlite::SqliteBackend; // AT-THE-CUT
+    use ciris_persist::store::Backend as _; // AT-THE-CUT
+    use serde::Serialize;
+    use serde_json::{json, Value};
     use std::sync::LazyLock;
 
     /// What is drawn by chance (splitmix64).
@@ -572,14 +584,14 @@ mod by_chance {
         Sensitivity::Critical,
     ];
 
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Copy, Debug, Serialize)]
     enum Id {
         /// Of those that were there once: the n-th.
         Known(usize),
         Given(&'static str),
     }
 
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Copy, Debug, Serialize)]
     enum At {
         Never,
         /// So many days from now.
@@ -590,7 +602,7 @@ mod by_chance {
         Last,
     }
 
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, Serialize)]
     enum Step {
         Store(&'static str, &'static str),
         Retrieve(&'static str),
@@ -659,8 +671,7 @@ mod by_chance {
             }),
             75..=77 => Step::Reencrypt((c.below(8) != 0).then(|| c.below(1000))),
             78 | 79 => Step::Healthy,
-            80 => Step::Test,
-            81 => Step::ToHardware,
+            80 | 81 => Step::Test,
             82..=88 => Step::Claim(
                 c.of(&TEXTS),
                 c.of(&NAMES),
@@ -701,12 +712,20 @@ mod by_chance {
         changes: usize,
     }
 
-    /// The kind of an error, or the answer.
-    fn said<T: std::fmt::Debug>(answer: Result<T, SecretsError>) -> String {
+    /// The kind of an error, or the answer, as JSON.
+    fn said<T: Serialize>(answer: Result<T, SecretsError>) -> String {
         match answer {
-            Ok(it) => format!("{it:?}"),
-            Err(e) => format!("the error {}", e.kind()),
+            Ok(it) => serde_json::to_string(&it).expect("an answer is JSON"),
+            Err(e) => json!({ "error": e.kind() }).to_string(),
         }
+    }
+
+    /// Whether the claim stored it, and the secret.
+    fn claimed(claim: ClaimResult<SecretReference>) -> (bool, SecretReference) {
+        (
+            matches!(claim, ClaimResult::Stored(_)),
+            claim.reference().clone(),
+        )
     }
 
     impl<'a, S: SecretsService> Side<'a, S> {
@@ -761,7 +780,7 @@ mod by_chance {
         }
 
         /// One call, and what it said.
-        async fn takes(&mut self, step: &Step, now: DateTime<Utc>) -> String {
+        async fn takes(&mut self, step: &Step, now: DateTime<Utc>) -> Value {
             let s = self.s;
             let answer = match step {
                 Step::Store(name, text) => {
@@ -788,7 +807,7 @@ mod by_chance {
                     answer
                 }
                 Step::Decrypt(n) => match self.sealed.len() {
-                    0 => String::new(),
+                    0 => said(Ok("nothing was sealed")),
                     len => said(s.decrypt(&self.sealed[n % len]).await),
                 },
                 Step::DecryptText(text) => said(s.decrypt(text).await),
@@ -823,18 +842,19 @@ mod by_chance {
                 }
                 Step::Healthy => said(s.is_healthy().await),
                 Step::Test => said(s.test_encryption().await),
-                Step::ToHardware => said(s.migrate_to_hardware_key(me()).await),
+                // whether there is a seal is the machine's, so this is in no file, and comes last
+                Step::ToHardware => said(s.migrate_to_hardware_key(me()).await.map(|_| ())),
                 Step::Claim(text, name, level, actions) => {
                     let text = self.text(text);
                     let claim = s.try_claim_secret(&text, name, *level, words(*actions), me());
-                    said(claim.await)
+                    said(claim.await.map(claimed))
                 }
                 Step::Detected(secret) => {
                     let mut secret = (**secret).clone();
                     if !secret.value.is_empty() {
                         secret.value = self.text(&secret.value);
                     }
-                    said(s.store_detected_secret(secret, me()).await)
+                    said(s.store_detected_secret(secret, me()).await.map(claimed))
                 }
                 Step::Incoming(text) => {
                     let text = text.replace("one", &self.text("one"));
@@ -851,7 +871,7 @@ mod by_chance {
         }
 
         /// What the store holds, as the trait shows it.
-        async fn holds(&mut self) -> String {
+        async fn holds(&mut self) -> Value {
             let s = self.s;
             let all = [
                 said(s.list_stored_secrets(10_000, Default::default()).await),
@@ -859,11 +879,11 @@ mod by_chance {
                 said(s.get_service_stats().await),
                 said(s.get_filter_config().await),
             ];
-            self.same(&all.join("\n"))
+            self.same(&format!("[{}]", all.join(",")))
         }
 
         /// Without what each store draws for itself: an id is its number, and a time is one.
-        fn same(&mut self, text: &str) -> String {
+        fn same(&mut self, text: &str) -> Value {
             static ID: LazyLock<regex::Regex> = LazyLock::new(|| {
                 let id = r"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
                 regex::Regex::new(id).expect("a pattern")
@@ -872,7 +892,7 @@ mod by_chance {
                 let time = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z";
                 regex::Regex::new(time).expect("a pattern")
             });
-            // SQLite names the id in this error, and the new store names none
+            // SQLite names the id in this error, and the new store names none. AT-THE-CUT: the files have it without
             static TAKEN: LazyLock<regex::Regex> =
                 LazyLock::new(|| regex::Regex::new(r"secret_uuid \S+ already").expect("a pattern"));
             let text = TAKEN.replace_all(text, "secret_uuid already");
@@ -885,7 +905,7 @@ mod by_chance {
                 });
                 format!("#{n}")
             });
-            TIME.replace_all(&text, "TIME").into_owned()
+            serde_json::from_str(&TIME.replace_all(&text, "TIME")).expect("it is JSON still")
         }
     }
 
@@ -899,8 +919,11 @@ mod by_chance {
         }
     }
 
+    /// The file of the seed has for each step what the call said and what the store held behind it, and the same of each upkeep.
     async fn both(seed: u64) {
         const STEPS: usize = 500;
+        const UPKEEP: usize = 97;
+        // AT-THE-CUT
         let sqlite = SqliteBackend::open_in_memory().await.expect("a store");
         sqlite.run_migrations().await.expect("migrated");
         let (their_upkeep, conn) = (
@@ -908,21 +931,33 @@ mod by_chance {
             sqlite.conn_handle(),
         );
         let sqlite = SqliteSecretsBackend::new(sqlite.conn_handle());
+        let mut theirs = Side::new(&sqlite); // AT-THE-CUT, to here
         let ceg = CegBackend::open_in_memory().await.expect("a store");
-        let (mut theirs, mut ours) = (Side::new(&sqlite), Side::new(&ceg));
+        let mut ours = Side::new(&ceg);
         let mut c = Chance(shifted(seed));
+        // with SHIFT the calls are others, and no file has those
+        let asks = 2 * (STEPS + STEPS / UPKEEP);
+        let mut kept =
+            (shifted(seed) == seed).then(|| answers::Answers::open("secrets", seed, asks));
+        let mut asked = 0;
+        let mut check = |call: &Value, wanted: &Value, is: &Value| {
+            if let Some(kept) = &mut kept {
+                kept.check(asked, call, wanted, is);
+            }
+            asked += 1;
+        };
         let mut held = 0;
         let (mut met, mut most) = (std::collections::BTreeMap::<String, usize>::new(), 0);
         for n in 0..STEPS {
             // a key is there early, for without one little can happen
             let step = match n {
                 5 => Step::Rotate(None),
-                // these two come seldom
+                // this one comes seldom
                 40 => Step::Test,
-                41 => Step::ToHardware,
                 _ => step(&mut c, held),
             };
             let now = Utc::now();
+            // AT-THE-CUT
             let changes = theirs.changes;
             let wanted = theirs.takes(&step, now).await;
             if let (Step::Reencrypt(key), true) = (&step, theirs.changes > changes) {
@@ -933,33 +968,55 @@ mod by_chance {
                     panic!("no key of this store is a sealed one");
                 };
                 conn.lock().execute(back, [handle]).expect("put back");
-            }
+            } // AT-THE-CUT, to here
             let is = ours.takes(&step, now).await;
-            assert_eq!(is, wanted, "seed {seed}, step {n}: {step:?}");
-            let (wanted, is) = (theirs.holds().await, ours.holds().await);
-            assert_eq!(is, wanted, "seed {seed}, behind step {n}: {step:?}");
+            check(&json!(step), &wanted, &is);
+            assert_eq!(is, wanted, "seed {seed}, step {n}: {step:?}"); // AT-THE-CUT
+            let (wanted, is) = (theirs.holds().await, ours.holds().await); // AT-THE-CUT: `wanted` is the file's
+            check(&json!([step, "behind it"]), &wanted, &is);
+            assert_eq!(is, wanted, "seed {seed}, behind step {n}: {step:?}"); // AT-THE-CUT
             held = ours.all().await.len();
-            if n % 97 == 96 {
+            if n % UPKEEP == UPKEEP - 1 {
                 // every look goes on both, and the numbers go on
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                 let all = ArchiveWindow::Custom { seconds: 0 };
-                let wanted = their_upkeep.archive_expired(all).await.expect("the upkeep");
+                let wanted = their_upkeep.archive_expired(all).await.expect("the upkeep"); // AT-THE-CUT
                 let is = ceg.archive_expired(all).await.expect("the upkeep");
                 let looks = "secrets_access_log";
-                assert_eq!(is.per_module[looks], wanted.per_module[looks]);
-                assert!(is.per_module[looks] > 0);
-                let (wanted, is) = (theirs.holds().await, ours.holds().await);
+                let (wanted, is) = (json!(wanted.per_module[looks]), json!(is.per_module[looks]));
+                check(&json!("the upkeep"), &wanted, &is);
+                assert_eq!(is, wanted); // AT-THE-CUT
+                assert!(is.as_u64() > Some(0));
+                let (wanted, is) = (theirs.holds().await, ours.holds().await); // AT-THE-CUT
+                check(&json!("behind the upkeep"), &wanted, &is);
                 assert_eq!(is, wanted, "seed {seed}, behind the upkeep at {n}");
+                // AT-THE-CUT
             }
             most = most.max(held);
             let name = format!("{step:?}");
             let name = name.split(['(', ' ']).next().unwrap_or_default();
             *met.entry(name.to_owned()).or_default() += 1;
         }
+        if let Some(kept) = kept {
+            kept.finish();
+        }
         println!("seed {seed}: {met:?}, {most} secrets at the most");
         // each kind of call was made, and there was something to ask for
-        assert_eq!(met.len(), 18, "{met:?}");
+        assert_eq!(met.len(), 17, "{met:?}");
         assert!(most > 4 && ours.keys.len() > 2);
+
+        let (step, now) = (Step::ToHardware, Utc::now());
+        let before = ours.holds().await;
+        let wanted = theirs.takes(&step, now).await; // AT-THE-CUT
+        let is = ours.takes(&step, now).await;
+        assert_eq!(is, wanted, "seed {seed}, to a sealed key"); // AT-THE-CUT
+        let behind = ours.holds().await;
+        assert_eq!(behind, theirs.holds().await, "seed {seed}, behind it"); // AT-THE-CUT
+        if is != Value::Null {
+            // without a seal it is refused, and nothing is another
+            assert_eq!(is, json!({ "error": "secrets_hw_unavailable" }));
+            assert_eq!(behind, before, "seed {seed}");
+        }
     }
 
     macro_rules! seeds {
