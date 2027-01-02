@@ -294,6 +294,13 @@ pub trait SecretsService: Send + Sync {
     /// in sqlite). Audits as one `operation = 'reencrypt'` row per
     /// secret + one `operation = 'rotate'` row for the rotation
     /// event itself.
+    ///
+    /// The CEG store differs on purpose in two things. A key that
+    /// waits for a call of its own is not put away by a change to
+    /// another one, and a key that was put away is the active one
+    /// again after a change back to it: so there is always exactly one
+    /// active key. And `content_hmac` is made anew under the new key
+    /// (see [`Self::try_claim_secret`]).
     fn reencrypt_all(
         &self,
         new_master_key_ref: MasterKeyRef,
@@ -358,6 +365,10 @@ pub trait SecretsService: Send + Sync {
     /// produces a different HMAC and would re-claim. This is
     /// intentional: rotation is the boundary where dedup state
     /// resets.
+    ///
+    /// **Not so on the CEG store**: there a change of the key makes
+    /// the HMAC anew with the sealed text, so the old key tells nothing
+    /// of the text any more, and the same text is known again after it.
     ///
     /// # Default impl
     ///

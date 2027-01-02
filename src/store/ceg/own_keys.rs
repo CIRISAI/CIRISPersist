@@ -78,7 +78,7 @@ impl Master {
 /// Whether something is under the hardware's seed already, a secret or an older master.
 fn seed_is_in_use(store: &CegStore, absence: &Absence) -> Result<bool, StoreError> {
     #[cfg(feature = "secrets")]
-    return super::tables::secrets::seed_is_in_use(store, absence);
+    return Ok(super::tables::secrets::no_new_seed(store, absence)?.is_some());
     // without them no seed is reached at all
     #[cfg(not(feature = "secrets"))]
     {

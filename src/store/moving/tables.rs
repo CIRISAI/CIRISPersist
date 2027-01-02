@@ -186,6 +186,12 @@ pub const TABLES: [(&str, Class); 152] = {
 };
 
 /// **The tables of which a damaged line keeps its place in the new store, as a record that cannot be read.** In each of them a line that is missing would let
-/// somebody in, or open what is closed (`store::ceg::moved::sign_in`).
-pub(super) const KEEP_THEIR_PLACE: &[&str] =
-    &["cirislens_wa_cert", "cirislens_revoked_service_tokens"];
+/// somebody in, or open what is closed (`store::ceg::moved::sign_in`). Of an agent's secrets: a change of the master key would put a key away that a missing one is
+/// under, a missing key would be taken for none, and without the settings a text goes on unsearched (`store::ceg::tables::secrets`).
+pub(super) const KEEP_THEIR_PLACE: &[&str] = &[
+    "cirislens_wa_cert",
+    "cirislens_revoked_service_tokens",
+    "cirislens_secrets_secrets",
+    "cirislens_secrets_master_key_meta",
+    "cirislens_secrets_filter_config",
+];

@@ -6,6 +6,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use super::types::{AccessOp, DetectedSecret, MasterKeyRef, MasterKeyState};
 use super::{crypto, hardware, SecretsError};
@@ -240,13 +241,24 @@ impl Sealed {
     }
 
     /// The key of this one text. It takes about 100 ms.
-    pub(crate) fn key(&self, master: &[u8]) -> Result<[u8; crypto::KEY_LEN], SecretsError> {
-        crypto::derive_secret_key(master, &self.salt)
+    pub(crate) fn key(
+        &self,
+        master: &[u8],
+    ) -> Result<Zeroizing<[u8; crypto::KEY_LEN]>, SecretsError> {
+        crypto::derive_secret_key(master, &self.salt).map(Zeroizing::new)
     }
 
     /// Open it with [`Self::key`].
-    pub(crate) fn open(&self, key: &[u8]) -> Result<Vec<u8>, SecretsError> {
-        crypto::decrypt(key, &self.nonce, &self.ciphertext)
+    pub(crate) fn open(
+        &self,
+        key: &Zeroizing<[u8; crypto::KEY_LEN]>,
+    ) -> Result<Vec<u8>, SecretsError> {
+        crypto::decrypt(&key[..], &self.nonce, &self.ciphertext)
+    }
+
+    /// The text, for who does not give it out. It is wiped when it goes.
+    pub(crate) fn text(&self, master: &[u8]) -> Result<Zeroizing<Vec<u8>>, SecretsError> {
+        self.open(&self.key(master)?).map(Zeroizing::new)
     }
 
     /// The same text under another master key. `None`: it does not open under the old one.
@@ -255,8 +267,7 @@ impl Sealed {
         old: &[u8],
         new: &[u8],
     ) -> Result<Option<Self>, SecretsError> {
-        let text = self.key(old).and_then(|key| self.open(&key));
-        match text {
+        match self.text(old) {
             Ok(text) => Self::new(new, &text).map(Some),
             Err(_) => Ok(None),
         }
@@ -289,8 +300,8 @@ impl Sealed {
 }
 
 /// By this a text is known again under the same master key.
-pub(crate) fn content_hmac(master: &[u8], text: &str) -> Vec<u8> {
-    crypto::hmac_sha256(master, text.as_bytes()).to_vec()
+pub(crate) fn content_hmac(master: &[u8], text: impl AsRef<[u8]>) -> Vec<u8> {
+    crypto::hmac_sha256(master, text.as_ref()).to_vec()
 }
 
 /// What a detected secret has to have. Its id.
