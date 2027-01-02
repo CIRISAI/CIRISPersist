@@ -401,27 +401,32 @@ fn list_tickets(
     };
 
     let mut found: Vec<Row> = vec![];
+    let mut skipped = 0_u32;
     let Some(prefix) = prefix else {
         // only a deadline is asked: the tickets that are due, and no other, are read and then put in order
         let prefix = list(BY_DEADLINE, &[]);
         let bound = filter.deadline_before.map(|t| t.timestamp_micros());
-        TICKETS
-            .serving("list_tickets")
-            .each_in(store, &prefix, &prefix, &mut |row| {
-                let due = micros(row.text_opt("deadline").ok().flatten());
-                if bound.is_some_and(|b| due > b) {
-                    return Ok(false);
-                }
-                if passes(&row, filter, cursor) {
-                    keep(&mut found, row, absence);
-                }
-                Ok(true)
-            })?;
+        let serving = TICKETS.serving("list_tickets");
+        serving.each_in(store, &prefix, &prefix, &mut |row| {
+            let due = micros(row.text_opt("deadline").ok().flatten());
+            if bound.is_some_and(|b| due > b) {
+                return Ok(false);
+            }
+            if passes(&row, filter, cursor) {
+                keep(&mut found, row, absence, &mut skipped);
+            }
+            Ok(true)
+        })?;
         found.sort_by(|a, b| {
             (text(b, "last_updated"), text(b, "ticket_id"))
                 .cmp(&(text(a, "last_updated"), text(a, "ticket_id")))
         });
-        return Ok(page(found, limit));
+        return Ok(page(
+            found,
+            limit,
+            serving.passed_over() + skipped,
+            !absence.sure(),
+        ));
     };
 
     // the times bound where to begin and where to stop
@@ -437,32 +442,42 @@ fn list_tickets(
         || prefix.clone(),
         |n| [&prefix[..], &later_first(n)].concat(),
     );
-    TICKETS
-        .serving("list_tickets")
-        .each_group_in(store, &prefix, &from, &mut |mut group| {
-            let first = micros(group[0].text_opt("last_updated").ok().flatten());
-            if oldest.is_some_and(|o| first < o) {
-                return Ok(false);
-            }
-            group.sort_by(|a, b| text(b, "ticket_id").cmp(text(a, "ticket_id")));
-            for row in group.into_iter().filter(|r| passes(r, filter, cursor)) {
-                keep(&mut found, row, absence);
-            }
-            Ok(found.len() < limit)
-        })?;
-    Ok(page(found, limit))
+    let serving = TICKETS.serving("list_tickets");
+    serving.each_group_in(store, &prefix, &from, &mut |mut group| {
+        let first = micros(group[0].text_opt("last_updated").ok().flatten());
+        if oldest.is_some_and(|o| first < o) {
+            return Ok(false);
+        }
+        group.sort_by(|a, b| text(b, "ticket_id").cmp(text(a, "ticket_id")));
+        for row in group.into_iter().filter(|r| passes(r, filter, cursor)) {
+            keep(&mut found, row, absence, &mut skipped);
+        }
+        Ok(found.len() < limit)
+    })?;
+    Ok(page(
+        found,
+        limit,
+        serving.passed_over() + skipped,
+        !absence.sure(),
+    ))
 }
 
 /// A row that reads goes on the list. One that does not is served without, and counted; it does not count towards the limit.
-fn keep(found: &mut Vec<Row>, row: Row, absence: &crate::store::ceg::lost::Absence) {
+fn keep(
+    found: &mut Vec<Row>,
+    row: Row,
+    absence: &crate::store::ceg::lost::Absence,
+    skipped: &mut u32,
+) {
     if to_ticket(&row).is_ok() {
         found.push(row);
     } else {
         absence.left_out("list_tickets");
+        *skipped += 1;
     }
 }
 
-fn page(rows: Vec<Row>, limit: usize) -> TicketListPage {
+fn page(rows: Vec<Row>, limit: usize, left_out: u32, may_lack: bool) -> TicketListPage {
     let mut items: Vec<Ticket> = rows.iter().filter_map(|r| to_ticket(r).ok()).collect();
     items.truncate(limit);
     let next_cursor = (items.len() == limit)
@@ -472,5 +487,10 @@ fn page(rows: Vec<Row>, limit: usize) -> TicketListPage {
                 .map(|l| TicketCursor::from_trailing(l.last_updated, l.ticket_id.clone()))
         })
         .flatten();
-    TicketListPage { items, next_cursor }
+    TicketListPage {
+        items,
+        next_cursor,
+        left_out,
+        may_lack,
+    }
 }
