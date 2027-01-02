@@ -912,6 +912,101 @@ mod below {
     use super::*;
     use tokio::task::JoinSet;
 
+    /// Take a task out of the new store as a move that left it out does: the record and its places.
+    async fn leave_out(svc: &CegBackend, id: &str) {
+        let word = format!("\"task_id\":\"{id}\"");
+        for key in svc.for_tests().fact_keys("TASKS").await.unwrap() {
+            let raw = svc.for_tests().fact("TASKS", &key).await.unwrap().unwrap();
+            if String::from_utf8_lossy(&raw).contains(&word) {
+                svc.for_tests().delete_fact("TASKS", &key).await.unwrap();
+                for place in svc.for_tests().fact_keys("TASKS_LISTED").await.unwrap() {
+                    if place[place.len() - 32..] == key[..] {
+                        svc.for_tests()
+                            .delete_fact("TASKS_LISTED", &place)
+                            .await
+                            .unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    /// What a child task does when its parent is not there: written again where it keeps its parent; refused where it is
+    /// new or names another parent that is not there.
+    async fn written_with_no_parent(svc: &impl TaskService) -> Vec<String> {
+        let mut c = task("c", TaskStatus::Active, "occ");
+        c.parent_task_id = Some("p".into());
+        let mut fresh = task("n", TaskStatus::Pending, "occ");
+        fresh.parent_task_id = Some("p".into());
+        let mut moved = task("c", TaskStatus::Active, "occ");
+        moved.parent_task_id = Some("other".into());
+        vec![
+            kind(&svc.upsert_task(c).await),
+            kind(&svc.upsert_task(fresh).await),
+            kind(&svc.upsert_task(moved).await),
+        ]
+    }
+
+    async fn a_parent_and_a_child(svc: &impl TaskService) {
+        svc.upsert_task(task("p", TaskStatus::Pending, "occ"))
+            .await
+            .unwrap();
+        let mut c = task("c", TaskStatus::Pending, "occ");
+        c.parent_task_id = Some("p".into());
+        svc.upsert_task(c).await.unwrap();
+    }
+
+    /// The parent task is not there (left out of a move): its child can be written again, a new child is refused, and the
+    /// child can be deleted.
+    #[tokio::test]
+    async fn a_task_whose_parent_is_not_there_can_be_written_again() {
+        // SQLite checks the parent of a task again whenever the column is in the update, so there the child is shut in. This
+        // store lets a child that is there and keeps its parent be written again: on purpose, a departure from SQLite,
+        // because a move can leave a parent out and its children could then never be changed again.
+        let want = ["ok", "tasks_conflict", "tasks_conflict"];
+        let (backend, sqlite) = on_sqlite().await; // AT-THE-CUT
+        a_parent_and_a_child(&sqlite).await; // AT-THE-CUT
+        {
+            // AT-THE-CUT
+            let conn = backend.conn_handle(); // AT-THE-CUT
+            conn.lock() // AT-THE-CUT
+                .execute_batch( // AT-THE-CUT
+                    "PRAGMA foreign_keys = OFF; DELETE FROM cirislens_tasks WHERE task_id = 'p'; PRAGMA foreign_keys = ON", // AT-THE-CUT
+                ) // AT-THE-CUT
+                .unwrap(); // AT-THE-CUT
+        } // AT-THE-CUT
+        assert_eq!(written_with_no_parent(&sqlite).await, ["tasks_conflict"; 3]); // AT-THE-CUT
+        assert!(sqlite.delete_task("c").await.unwrap()); // AT-THE-CUT
+        let ceg = on_ceg().await;
+        a_parent_and_a_child(&ceg).await;
+        leave_out(&ceg, "p").await;
+        assert!(ceg.get_task("p").await.unwrap().is_none());
+        assert_eq!(written_with_no_parent(&ceg).await, want);
+        assert_eq!(
+            ceg.get_task("c").await.unwrap().unwrap().status,
+            TaskStatus::Active
+        );
+        assert!(ceg.delete_task("c").await.unwrap());
+        assert!(!ceg.delete_task("p").await.unwrap());
+    }
+
+    /// The parent task is there and cannot be read: a new child under it is fine, the parent cannot be deleted while it has a
+    /// child, and then it can.
+    #[tokio::test]
+    async fn a_task_under_a_parent_that_cannot_be_read() {
+        let ceg = on_ceg().await;
+        a_parent_and_a_child(&ceg).await;
+        spoil(&ceg, "p").await;
+        assert_eq!(
+            written_with_no_parent(&ceg).await,
+            ["ok", "ok", "tasks_conflict"]
+        );
+        assert_eq!(kind(&ceg.delete_task("p").await), "tasks_conflict");
+        assert!(ceg.delete_task("c").await.unwrap());
+        assert!(ceg.delete_task("n").await.unwrap());
+        assert!(ceg.delete_task("p").await.unwrap());
+    }
+
     async fn only_key(svc: &CegBackend, space: &str) -> Vec<u8> {
         let keys = svc.for_tests().fact_keys(space).await.unwrap();
         assert_eq!(keys.len(), 1, "{space}");
