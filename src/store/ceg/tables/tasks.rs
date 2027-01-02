@@ -246,12 +246,23 @@ fn children_of(store: &CegStore, key: &[u8], id: &str) -> Result<bool, ceg_store
 
 type Failure = crate::store::ceg::Failed<Error>;
 
-/// A parent has to be there, or be the task itself.
+/// A parent has to be there, or be the task itself. A task that is there already and keeps the parent it has is not asked
+/// again: as SQLite checks a foreign key only where it changes. So a parent that is gone (left out of a move, or lost) does
+/// not shut its children out of being written. A new task, or one that names another parent, is asked as before. A task
+/// that is there and cannot be read says nothing of its parent, so it is asked too.
 fn parent_is_there(store: &CegStore, row: &Row) -> Result<(), Failure> {
     let Some(parent) = row.text_opt("parent_task_id")? else {
         return Ok(());
     };
     if parent == text(row, "task_id") || TASKS.has(store, &TASKS.at(&[parent]))? {
+        return Ok(());
+    }
+    let old = match TASKS.get(store, &TASKS.key_of(row)?) {
+        Ok(old) => old,
+        Err(ceg_store::Error::Damaged { .. } | ceg_store::Error::Invalid(_)) => None,
+        Err(e) => return Err(e.into()),
+    };
+    if old.is_some_and(|old| old.text_opt("parent_task_id").ok().flatten() == Some(parent)) {
         return Ok(());
     }
     Err(Error::Conflict("upsert_task: FOREIGN KEY constraint failed".into()).into())
@@ -416,25 +427,42 @@ impl TaskService for CegBackend {
         self.statements("delete_task", move |s| {
             let (store, _alone) = (s.store, s.lock());
             let key = TASKS.at(&[&id]);
-            if !TASKS.has(store, &key)? {
-                return Ok(false);
-            }
-            if children_of(store, &key, &id)? {
+            // a task that is there and cannot be read is there: its record and its thoughts go
+            let there = TASKS.has(store, &key)?;
+            if there && children_of(store, &key, &id)? {
                 return Err(Error::Conflict(
                     "delete_task exec: FOREIGN KEY constraint failed".into(),
                 )
                 .into());
             }
             let mut batch = Batch::default();
-            // its thoughts go with it, and a thought of another task that has one of them as its parent stops it
+            // its thoughts go with it, and a thought of another task that has one of them as its parent stops it.
+            // They go also where the task is not there (left out of a move, or lost): they have no other way out.
             #[cfg(feature = "cirislens_thoughts")]
-            if super::thoughts::go_with_task(store, &id, &mut batch)? {
-                return Err(Error::Conflict(
-                    "delete_task exec: FOREIGN KEY constraint failed".into(),
-                )
-                .into());
+            let went = match super::thoughts::go_with_task(store, &id, &mut batch)? {
+                Some(went) => went,
+                None => {
+                    return Err(Error::Conflict(
+                        "delete_task exec: FOREIGN KEY constraint failed".into(),
+                    )
+                    .into())
+                }
+            };
+            #[cfg(not(feature = "cirislens_thoughts"))]
+            let went = 0;
+            // `true` says that something went: the task, or, where the task was not there, its thoughts. `false` says that
+            // nothing was there. The trait has no third answer, so the second case is told in the log, without a name.
+            if !there && went == 0 {
+                return Ok(false);
             }
-            TASKS.delete(store, &mut batch, &key)?;
+            if there {
+                TASKS.delete(store, &mut batch, &key)?;
+            } else {
+                tracing::warn!(
+                    thoughts = went,
+                    "ceg: delete_task: the task was not there, its thoughts went"
+                );
+            }
             batch.write(store)?;
             Ok(true)
         })
