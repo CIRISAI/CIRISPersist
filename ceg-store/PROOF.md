@@ -166,7 +166,7 @@ beside it, for an operation with little to lose has few.
 | 3. A full disk, a short write, a failed sync, a flipped bit | yes | `proof_faults`, `proof_system` | short: a plain run, clean but for fault 3 below; the full run not made |
 | 4. The index deleted at any moment: the same answers | yes, for a log without damage, and but for proofs, which are in the index alone. Where a statement is damaged a kept index still lists it under its keys, and one made again cannot (from part D) | `proof_index` | short: clean |
 | 5. 1,000,000 rows open in under 50 ms and 16 MB | after a close, and after a kill on a machine that stays up (at most 63 rows not yet in the index, at the default `flush_every` of 64): yes. After a power cut or a restart: about 105 ms at the most, which the owner has accepted (told by the lead, 2026-12-28); the test fails over 150 ms. **Not after a kill in the middle of writing an erasure**: 1 to 4 seconds, once, see below | `proof_million` | below |
-| 6. Under 1 MB in a binary built for size | **no longer, since the copy of a running store is in it**: 1,110,248 bytes in a program that aborts on a panic, 60 KB over 1 MiB. The test asks for no more than 1,114,112 (1,088 KB) now. One that unwinds, as the known hosts do, was 103 KB over 1 MiB before the copy, and was not measured since | `proof_size`, which also fails when `with.rs` does not call a function of the store | 1,110,248 bytes with the copy; without it 1,049,128, which was 552 over already; earlier 1,012,256, and 1,152,040 with unwinding, both on 3d9a8b14 (measured by the lead); see Box 6 |
+| 6. Under 1 MB in a binary built for size | **no longer, since the copy of a running store is in it**: 1,110,888 bytes in a program that aborts on a panic, 60 KB over 1 MiB. The test asks for no more than 1,114,112 (1,088 KB) now. One that unwinds, as the known hosts do, was 103 KB over 1 MiB before the copy, and was not measured since | `proof_size`, which also fails when `with.rs` does not call a function of the store | 1,110,888 bytes with the copy; without it 1,049,128, which was 552 over already; earlier 1,012,256, and 1,152,040 with unwinding, both on 3d9a8b14 (measured by the lead); see Box 6 |
 
 ### Box 1: each kind by itself
 
@@ -302,7 +302,7 @@ same.
 
 ### Box 6: what takes the room
 
-**The copy of a running store** (`src/store/copied.rs`, `src/files/noted.rs`) is 60 KB of it: 1,049,128 bytes before it, 1,110,248 with it. It has no feature of its own. There is one build for all hosts, for a second one without it
+**The copy of a running store** (`src/store/copied.rs`, `src/files/noted.rs`) is 60 KB of it: 1,049,128 bytes before it, 1,110,888 with it. It has no feature of its own. There is one build for all hosts, for a second one without it
 would have to be tested as well, and a host with the wrong one has no copies. 
 **The limit is what the crate needs, rounded up to the next 16 KB**: `TARGET` in `tests/proof_size.rs`, 68 times 16 KB = 1,114,112 bytes. So what comes in by mistake is still seen. Who adds a part that needs more measures it (`cargo test --release --test proof_size -- --include-ignored --nocapture`),
 sets `TARGET` to the next 16 KB above, and writes here and in the table of the six boxes what the part costs.

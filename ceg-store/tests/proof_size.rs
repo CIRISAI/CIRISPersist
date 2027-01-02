@@ -6,7 +6,7 @@
 #![cfg(any(unix, windows))]
 use std::{fs, path::Path, process::Command};
 
-/// What was measured with the copy of a running store in it, 1,110,248 bytes, rounded up to the next 16 KB. Before that it was 1 MiB: the copy is 60 KB, and that is not worth a second
+/// What was measured with the copy of a running store in it, 1,110,888 bytes, rounded up to the next 16 KB. Before that it was 1 MiB: the copy is 60 KB, and that is not worth a second
 /// build without it, for a build that a host picks by mistake makes no copies.
 const TARGET: u64 = 68 << 14;
 
