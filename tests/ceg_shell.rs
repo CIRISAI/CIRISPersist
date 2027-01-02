@@ -505,10 +505,17 @@ mod below_every_door {
                 assert!(!engine.remove_files_set_aside(log).await.unwrap(), "once");
                 assert_eq!(engine.store_news().unwrap().logs_lost, []);
                 drop(engine);
-                // a host that has judged it hears no more of it, also if it writes nothing
+                // a host that judged and wrote nothing is not told again: the store wrote down that it was heard
                 let engine = open(&address).await.expect(&case);
                 let news = engine.store_news().unwrap();
-                assert_eq!(news.logs_lost, [], "{case}");
+                assert_eq!(news.logs_lost, [], "{case}: judged, and told again");
+                // nor after its next write
+                let t = ceg(&engine).for_tests();
+                t.put_fact("DEVICE", b"b", b"2").await.unwrap();
+                drop(engine);
+                let engine = open(&address).await.expect(&case);
+                let news = engine.store_news().unwrap();
+                assert_eq!(news.logs_lost, []);
                 let root = news.opened_without_root.is_some();
                 assert_eq!(
                     root,

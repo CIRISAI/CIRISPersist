@@ -549,6 +549,18 @@ pub struct Place {
     pub statement: Option<[u8; 32]>,
 }
 
+impl Place {
+    /// What the log is told of it: the kind of harm, the kind of record, and where it lies. **Not the record's key, and not the
+    /// statement's id**: a log is handed on to others. A host that wants them asks the engine ([`crate::Engine::everything_lost`]).
+    fn for_the_log(&self) -> String {
+        let record = self.fact.as_ref().map_or("no record known", |f| f.0);
+        format!(
+            "ceg: a part of the log cannot be read: {:?} ({record}) in {} at byte {}, {} bytes",
+            self.kind, self.file, self.at, self.len
+        )
+    }
+}
+
 impl From<&Damage> for Place {
     fn from(d: &Damage) -> Self {
         let named = |(space, key): &(Space, Vec<u8>)| (spaces::name_of(*space), key.clone());
@@ -769,7 +781,7 @@ impl Absence {
             );
         }
         for d in &state.at_open {
-            tracing::error!(damage = ?d, "ceg: a part of the log cannot be read");
+            tracing::error!("{}", d.for_the_log());
         }
         let this = Self(Arc::new(state));
         if from.is_some() {
@@ -1695,5 +1707,34 @@ pub(super) mod tests {
             assert!(*kind == "statement" || kinds.contains(kind), "{kind}");
         }
         assert!(!news.is_well());
+    }
+
+    /// A record's key and a statement's id are in no line of the log.
+    #[test]
+    fn the_log_is_told_no_key_of_a_damaged_record() {
+        let key = vec![0xAB, 0xCD, 0xEF, 0x12];
+        let place = Place {
+            kind: Harm::Record,
+            fact: Some(("TASKS", key.clone())),
+            between: Between::default(),
+            file: "own-00000001".into(),
+            at: 77,
+            len: 9,
+            statement: Some([0x5A; 32]),
+        };
+        let line = place.for_the_log();
+        assert!(
+            line.contains("TASKS") && line.contains("own-00000001") && line.contains("77"),
+            "{line}"
+        );
+        for hidden in ["171, 205", "abcd", "ABCD", "90, 90", "5a5a", "5A5A"] {
+            assert!(!line.contains(hidden), "{hidden} in: {line}");
+        }
+        // the debug form would have had both, which is why the log does not take it
+        let debug = format!("{place:?}");
+        assert!(
+            debug.contains("171, 205") && debug.contains("90, 90"),
+            "{debug}"
+        );
     }
 }

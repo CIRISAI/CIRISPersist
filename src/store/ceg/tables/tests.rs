@@ -416,6 +416,7 @@ async fn lists_are_put_right_after_a_loss() {
 }
 
 /// After a loss a node starts also where the disk gives an error for a record, or takes no write. Nothing of that record goes, and the next start does the rest.
+#[cfg(feature = "ceg-under-test")]
 #[tokio::test]
 async fn a_bad_disk_keeps_no_store_from_being_put_right_later() {
     let folder = tempfile::tempdir().unwrap();
