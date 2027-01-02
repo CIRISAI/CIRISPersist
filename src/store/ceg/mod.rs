@@ -378,6 +378,9 @@ impl OpenStore {
         as_a_copy: bool,
     ) -> Result<Self, ceg_store::Error> {
         let lock = files()?.lock()?;
+        if lock.as_ref().is_some_and(|lock| !lock.keeps_others_out()) {
+            tracing::warn!("ceg: this system gives no lock on a file, so another program that opens this store is not kept out");
+        }
         // before anybody has the store, and before its open changes anything in it: a copy that is not finished is none
         if !as_a_copy {
             copy::refuse_a_copy(&files()?)?;
