@@ -13,6 +13,13 @@
 //! A missing file, another number of steps, a call that the generator makes otherwise (its hash is in the file), and an answer
 //! that differs all fail, with the seed, the step, the call, what the file says and what the store said.
 //!
+//! **How the files are made, again:** run the chance tests of the service on a tree that still has SQLite, with
+//! `CIRIS_PERSIST_WRITE_ANSWERS=1`, and commit the files. A changed generator (another call, another number of steps) must
+//! fail the test and say so, never write new files in silence: writing happens only with the variable, and comparing, the
+//! default, refuses a file whose call hashes or step count differ. (`tests/answers_module.rs` and a planted change in the
+//! generator show it.) Once SQLite is gone the files cannot be made again; a change to a generator then means new
+//! expectations written by hand.
+//!
 //! **File:** gzip of JSON lines: one header line, then one line for each step: `<n> <hash of the call> <answer as JSON>`.
 //! Answers are JSON, so a field that an answer type gets later does not make a file useless: its name goes into
 //! [`NOT_IN_FILES`], and it is left out of what the store says and of the calls' hashes.
