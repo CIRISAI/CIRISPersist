@@ -39,10 +39,6 @@ const SAYS_WITHOUT_LOOKING: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "it is the way to the store: the open behind it answers, or a test's own store",
-        &["open_with"],
-    ),
-    (
         "it looks at a folder that is no store in use, and refuses where that is no copy",
         &["check_store_copy"],
     ),
@@ -53,7 +49,7 @@ const SAYS_WITHOUT_LOOKING: &[(&str, &[&str])] = &[
             "put_signed_transport_destination",
         ],
     ),
-    ("it opens the store", &["open", "open_in_memory"]),
+    ("it opens the store", &["open_in_memory", "open_with"]),
 ];
 
 /// The functions that refuse by name, each with a word of what is not kept.
