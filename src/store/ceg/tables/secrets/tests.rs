@@ -3,6 +3,9 @@
 //!
 //! What SQLite's service left and said is kept in `tests/answers/secrets/<name>.gz` ([`of_sqlite`]), so that it is compared with also when
 //! that service is gone. What goes with it has the word `AT-THE-CUT`.
+//!
+//! **Nothing in those files is real:** five of them have sealed texts, salts and HMACs, for the test is that these open, and every text in
+//! them is made up and every key and seed is a constant of these tests.
 #[path = "../../../../../tests/common/answers.rs"]
 mod answers;
 
