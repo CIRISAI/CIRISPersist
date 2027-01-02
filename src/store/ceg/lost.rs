@@ -222,7 +222,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
     ("it writes, and answers only what it did", &[
         "asked_to_end", "agent_record_gone", "agent_record_granted", "agent_record_note", "blackhole_prune_expired", "blackhole_record_hit",
         "blackhole_remove", "blackhole_upsert", "clear_accord_skip", "clear_active_halt",
-        "cuts_are_done", "delete_blob", "delete_blob_unless_claimed", "delete_bytes_left", "discard_trace_blob",
+        "copy_was_judged", "cuts_are_done", "delete_blob", "delete_blob_unless_claimed", "delete_bytes_left", "discard_trace_blob",
         "drop_edge", "drop_erased_row", "drop_held_row", "note_accord_skip", "note_blob_received", "note_voice_proofs", "prune", "purge_mark_finalized", "purge_put_execution", "lost_statements_were_looked_at", "purge_was_looked_at",
         "put_at_rest_grant", "put_dial_hints", "put_disclosure_seal", "put_edition2_object", "put_edition2_statement",
         "put_erasure_execution", "put_fold_record", "put_transport_destination", "record_announced_peer",
@@ -236,6 +236,7 @@ const SAYS_NOTHING: &[(&str, &[&str])] = &[
         "upsert_ticket", "assign_ticket", "update_ticket_status",
         "tree_cache_note", "tree_cache_touch", "upsert_edge", "upsert_edition2_key_projection", "upsert_node", "write_back",
     ]),
+    ("it copies files, or looks at a copy of them", &["check_store_copy", "copy_store"]),
     ("it is the way to the store, or a help for tests", &[
         "content_master_kind_if_there", "keyed", "open", "open_in_memory", "open_whatever_is_beside", "open_with", "pause_after_tombstone_precheck", "seed_content_master",
         "listing", "statements", "store",
@@ -260,6 +261,9 @@ pub enum Signal {
     },
     /// **The store takes no writes any more until it is opened anew**, and goes on answering reads ([`StoppedForWrites`]).
     StoppedForWrites,
+    /// **This store was put back from a copy, and the host has not judged yet what that means** ([`super::FromACopy`]), so its state is an older one. At each
+    /// open until it calls [`crate::Engine::copy_was_judged`].
+    PutBackFromACopy,
     /// The store's index broke while it ran. The news says whether it was made again (`News::index`).
     IndexBroke,
     /// The move from the older store left out so many damaged rows, by the host's word ([`super::News::left_at_move`]). At each open, as long as nobody has
@@ -626,6 +630,7 @@ struct State {
     /// This open itself found damage in the log of facts, or in a note of it. That the log was begun anew is not among it.
     facts_damaged: bool,
     aside: Mutex<Vec<LogLost>>,
+    from_a_copy: Mutex<Option<super::FromACopy>>,
     index_broke: Option<Broke>,
     since: Option<DateTime<Utc>>,
     at_open: Vec<Place>,
@@ -740,6 +745,7 @@ impl Absence {
                 hides && d.kind != Harm::BegunAnew
             }),
             aside: Mutex::new(logs_lost(found)),
+            from_a_copy: Mutex::new(found.from_a_copy.map(Into::into)),
             index_broke: found.index_broke.clone(),
             // the store writes this file when it first finds the loss
             since: folder
@@ -762,10 +768,25 @@ impl Absence {
                  left, and some of its answers may be wrong. Ask the engine for its store_news()"
             );
         }
+        let from = found.from_a_copy.map(super::FromACopy::from);
+        if let Some(from) = from.filter(|from| from.judged) {
+            tracing::info!(made = %from.made, put_back = %from.put_back, "ceg: this store came from a copy, and the host has judged that");
+        }
+        let from = from.filter(|from| !from.judged);
+        if let Some(from) = from {
+            tracing::warn!(
+                made = %from.made, put_back = %from.put_back,
+                "ceg: THIS STORE WAS PUT BACK FROM A COPY, so its state is an older one. Let the node fetch from its peers first: until then \
+                 mint no room key, sign no head, change no seat, and do not trust that there is no halt. Then tell the engine: copy_was_judged()"
+            );
+        }
         for d in &state.at_open {
             tracing::error!("{}", d.for_the_log());
         }
         let this = Self(Arc::new(state));
+        if from.is_some() {
+            this.met().send(Signal::PutBackFromACopy);
+        }
         if records_lost || !this.0.at_open.is_empty() {
             this.met().send(Signal::AtOpen { records_lost });
         }
@@ -1216,6 +1237,18 @@ impl Absence {
         }
     }
 
+    fn was_a_copy(&self) -> MutexGuard<'_, Option<super::FromACopy>> {
+        let from = self.0.from_a_copy.lock();
+        from.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The host has judged what it means that this store is an older state.
+    pub(super) fn copy_is_judged(&self) {
+        if let Some(from) = &mut *self.was_a_copy() {
+            from.judged = true;
+        }
+    }
+
     /// From now on, and from the beginning: every message that was sent since the open is there at once.
     pub(super) fn signals(&self) -> UnboundedReceiver<Signal> {
         let (host, receiver) = unbounded_channel();
@@ -1254,6 +1287,7 @@ impl Absence {
         };
         super::News {
             opened_without_root: met.without_root.clone(),
+            from_a_copy: *self.was_a_copy(),
             halts_in_force_anew: met.halts.clone(),
             halt_records_damaged: met.halt_records.clone(),
             halt_records_not_read: met.halts_not_read.clone(),

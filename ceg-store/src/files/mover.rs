@@ -2,7 +2,8 @@
 //!
 //! A move that is given up leaves a copy with texts in it, and the older store goes on. What is erased there must not stay in the copy: so
 //! the copy is wiped before the older store is used again.
-use super::{Durability, File, Files};
+pub use super::is_the_stores;
+use super::{of_a_store, Durability, File, Files};
 use crate::{Error, Result};
 
 /// The name of the file by which a store says that it is a copy. [`wipe`] takes it last, so that a folder which was wiped in part still says it.
@@ -22,34 +23,6 @@ pub struct Wiped {
     pub not_written_over: usize,
     /// What is there and none of the store's. It was not touched. Names that no store could have ([`Files`]) are not in it, and stay too.
     pub others: Vec<String>,
-}
-
-/// Is this the name of a file that a store makes in its folder? But for `lock`, and the pieces, which are under `bytes`.
-pub fn is_the_stores(name: &str) -> bool {
-    let segment = |digits: &str| digits.parse::<u32>().is_ok_and(|n| format!("{n:08}") == digits);
-    if let Some(rest) = name.strip_prefix("log-").or(name.strip_prefix("own-")) {
-        if segment(rest.strip_suffix("-b").unwrap_or(rest)) {
-            return true;
-        }
-    }
-    matches!(
-        name,
-        "log-first"
-            | "own-first"
-            | "newest-log"
-            | "newest-own"
-            | "tidying"
-            | "confirmed"
-            | "reserve"
-            | "closed"
-            | "index"
-            | COPY
-    ) || matches!(name, "facts-moving" | "not-told")
-        || crate::store::NOTES.as_flattened().contains(&name)
-}
-
-fn is_hex(name: &str, len: usize) -> bool {
-    name.len() == len && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Wipe every file of a store that nobody has open: written over with zeros, synced, cut to nothing, synced, deleted.
@@ -76,28 +49,8 @@ pub fn wipe_to_begin<F: Files>(files: &F) -> Result<Wiped> {
 }
 
 fn wipe_but<F: Files>(files: &F, stays: Option<&str>) -> Result<Wiped> {
-    let (mut names, mut others) = (vec![], vec![]);
-    for name in list(files, "")? {
-        match &name[..] {
-            "lock" => {}
-            "bytes" => {
-                for part in list(files, "bytes")? {
-                    let folder = format!("bytes/{part}");
-                    if !is_hex(&part, 2) {
-                        others.push(folder);
-                        continue;
-                    }
-                    for piece in list(files, &folder)? {
-                        let is_one = is_hex(&piece, 64) && piece.starts_with(&part);
-                        if is_one { &mut names } else { &mut others }.push(format!("{folder}/{piece}"));
-                    }
-                }
-            }
-            _ if Some(&name[..]) == stays => {}
-            _ if is_the_stores(&name) => names.push(name),
-            _ => others.push(name),
-        }
-    }
+    let (mut names, others) = of_a_store(files)?;
+    names.retain(|n| Some(&n[..]) != stays);
     names.sort_by_key(|n| n == COPY);
     let mut not_written_over = 0;
     for name in &names {
@@ -126,10 +79,6 @@ fn with_zeros<F: File>(f: &F) -> Result<()> {
         at += n;
     }
     f.sync()
-}
-
-fn list<F: Files>(files: &F, folder: &str) -> Result<Vec<String>> {
-    files.names(folder)?.ok_or(Error::Invalid("wiping where files cannot be listed"))
 }
 
 /// [`wipe`] the store in a folder of this system, with its lock held. `Error::Locked`: somebody has it open, and nothing was done. A folder that is

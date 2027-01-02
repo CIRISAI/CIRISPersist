@@ -24,6 +24,7 @@
 //! | `footprint.rs` | what the store takes on disk |
 //! | `shared.rs` | one open store for a folder in this process |
 //! | `copy.rs` | the store while an older one is being moved into it (step 4) |
+//! | `backup.rs` | a copy of the store while the node runs |
 //! | `lost.rs` | what is lost or damaged, and how a host hears of it |
 //! | `noted.rs` | the store, where a damaged fact that is met is counted |
 //! | `cuts.rs` | tests: the power goes at every operation on the files |
@@ -78,6 +79,7 @@ mod agent_records;
 mod asks;
 #[cfg(feature = "cirisaudit")]
 mod audit;
+mod backup;
 mod blobs;
 #[cfg(feature = "cirislens_wa_cert")]
 mod certs;
@@ -113,6 +115,7 @@ use std::sync::Arc;
 use ceg_store::files::Durability;
 use ceg_store::index::RedbIndex;
 
+pub use backup::{FromACopy, StoreCopy, StoreCopyChecked, WrongInCopy};
 pub use blobs::{BytesLeft, WhyLeft};
 pub use ceg_store::log::{Between, Harm, Neighbour, Which};
 pub use ceg_store::store::{Broke, Halt, IndexNews, Trouble};
@@ -158,6 +161,9 @@ pub struct News {
     /// [`Engine::put_genesis_bundle`](crate::Engine::put_genesis_bundle), from the bundle's own statements; or a peer of the
     /// same root offers them. `genesis::import_baked_genesis` puts the one that is built in, if that is the right one.
     pub opened_without_root: Option<WithoutRoot>,
+    /// **This store was put back from a copy**, and when ([`crate::Engine::copy_store`]). Every start says it from then on, for good; of several the last one counts.
+    /// Nothing is broken by it, but the state is an older one, and [`News::is_well`] is false until the host says that it has judged what that means: [`FromACopy`].
+    pub from_a_copy: Option<FromACopy>,
     /// The halts that were held at the open without a latch and are in force since. **Their time counts from then**, and what had
     /// run before is not counted.
     pub halts_in_force_anew: Vec<HaltInForceAnew>,
@@ -247,6 +253,7 @@ impl News {
     #[must_use]
     pub fn is_well(&self) -> bool {
         self.opened_without_root.is_none()
+            && self.from_a_copy.is_none_or(|from| from.judged)
             && self.halts_in_force_anew.is_empty()
             && self.logs_lost.is_empty()
             && self.index.is_empty()
@@ -479,6 +486,7 @@ impl OpenStore {
         let settings = ceg_store::store::Settings {
             index_cache: index_cache(),
             log: log_settings(),
+            now: backup::now(),
             ..Default::default()
         };
         let index = || settings.open_index(for_index);

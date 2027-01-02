@@ -58,6 +58,9 @@ struct Held {
 }
 
 /// The files of the log, with a mistake between it and them.
+///
+/// The lock on `held` is never held over a write or a sync of the real file: one thread may have to wait in there
+/// until another has written, and that one asks for this lock first.
 pub struct MistakenFiles<F: Files> {
     files: Arc<F>,
     mistake: Option<Mistake>,
@@ -144,6 +147,7 @@ impl<T: File> File for MistakenFile<T> {
             held.late.push(Box::new(move || file.write_at(&buf, at)));
             return Ok(());
         }
+        drop(held);
         self.file.write_at(buf, at)
     }
 
@@ -157,6 +161,7 @@ impl<T: File> File for MistakenFile<T> {
             held.late.push(Box::new(move || file.sync()));
             return Ok(());
         }
+        drop(held);
         self.file.sync()
     }
 
@@ -231,7 +236,7 @@ impl<F: Files, I: Index, R: Rule> Store<F, I, R> {
         &self,
         w: &mut Writer<F>,
         hold: Hold,
-        change: impl FnOnce(&mut crate::log::Log<MistakenFiles<F>>, &R) -> Result<Commit>,
+        change: impl FnOnce(&mut crate::log::Log<super::LogFiles<F>>, &R) -> Result<Commit>,
     ) -> Result<()> {
         self.mistaken.hold(hold);
         let told = change(&mut w.log, &self.rule).and_then(|commit| {

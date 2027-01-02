@@ -122,7 +122,7 @@ sqlite         = ["dep:rusqlite", "dep:siphasher"]
 #     debug-assertions = false
 # Without them redb reads its whole file at each open, and panics where a
 # release says "corrupted". A release build needs nothing.
-ceg            = ["dep:ceg-store", "ceg-store/mover", "sqlite"]
+ceg            = ["dep:ceg-store", "ceg-store/mover", "ceg-store/check", "sqlite"]
 # TESTS ONLY, never part of a release: an address that names SQLite opens the
 # CEG store instead (`src/store/ceg/under_test.rs`), so the tests that take an
 # address run on it unchanged.

@@ -202,6 +202,13 @@ pub trait Index: Send {
     /// Empty it, for a new rule's version: the store then reads the log into it again.
     fn reset(&mut self, rule_version: u64) -> Result<()>;
 
+    /// For whoever copies its file while it is changed: which places of it were written since this was last asked, each from and to, in no order. `None`:
+    /// nothing was noted until now, or the index does not say, so it can be any. `go_on`: note what comes from here on.
+    fn written(&self, go_on: bool) -> Option<Vec<(u64, u64)>> {
+        let _ = go_on;
+        None
+    }
+
     /// Table 1, number → place in the log, row id, first held: the feed, in order of arrival.
     /// Walks numbers greater than `after`.
     fn feed(&self, after: Number, f: &mut dyn FnMut(Held) -> Walk) -> Result<()>;
@@ -273,5 +280,18 @@ pub trait Index: Send {
             }
         }
         Ok(())
+    }
+    /// How many statements it has, each copy and the erased ones among them, and how many facts, of every space.
+    fn counts(&self) -> Result<(u64, u64)> {
+        let (mut statements, mut facts) = (0, 0);
+        self.feed(0, &mut |_| {
+            statements += 1;
+            Walk::On
+        })?;
+        self.all_facts(&mut |_, _, _| {
+            facts += 1;
+            Walk::On
+        })?;
+        Ok((statements, facts))
     }
 }
