@@ -1036,7 +1036,8 @@ async fn there_is_an_active_key_all_the_time() {
 }
 
 /// The newest secret of a name is forgotten while it is asked for, and the one before it, each only while the other is there. So there is
-/// always an answer, and never none.
+/// always an answer, and never none. In front of both are places that have lost their records, so that a look takes long enough for a change to
+/// come into it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_one_before_it_is_found_while_the_newest_goes() {
     let ceg = Arc::new(CegBackend::open_in_memory().await.expect("a store"));
@@ -1048,11 +1049,24 @@ async fn the_one_before_it_is_found_while_the_newest_goes() {
     newer
         .set("secret_uuid", Uuid::new_v4().to_string().as_str())
         .set("created_at", filled_in(now() + chrono::Duration::days(1)));
+    let places: Result<(), SecretsError> = ceg
+        .store("a_loss", |store| {
+            let mut batch = Batch::default();
+            let at = now() + chrono::Duration::days(2);
+            for n in 0..200_u8 {
+                let at = down(in_order(&filled_in(at)).expect("a time"));
+                let place = [&of(OF_NAME, b"a")[..], &at, &up(0), &[n; 32]].concat();
+                batch.put(SECRETS.lists, place, vec![]);
+            }
+            Ok(batch.write(store)?)
+        })
+        .await;
+    places.expect("put");
     let look = |ceg: Arc<CegBackend>| async move {
         let found = ceg.retrieve_secret("a", me()).await.expect("a look");
         usize::from(found.as_deref() == Some("one"))
     };
-    one_of_two_is_always_seen(&SECRETS, (newer, older), look, ceg, 0, 4000).await;
+    one_of_two_is_always_seen(&SECRETS, (newer, older), look, ceg, 0, 1000).await;
 }
 
 /// Many ask for the content master of a new store at one time, and hear the same. Many order new keys at one time, and one order is
@@ -1287,6 +1301,27 @@ async fn the_list_of_looks_is_of_one_moment() {
     };
     let ends = (look_at(BETWEEN + 2), look_at(1));
     one_of_two_is_always_seen(&LOOKS, ends, look, ceg, BETWEEN as usize, 400).await;
+}
+
+/// The statistics count the records in the order of their keys, so here the two ends are the first and the last of those.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_statistics_are_of_one_moment() {
+    let ceg = Arc::new(CegBackend::open_in_memory().await.expect("a store"));
+    let mut rows: Vec<Row> = (0..BETWEEN + 2)
+        .map(|_| {
+            let mut row = new_row(Uuid::new_v4(), "a", Sensitivity::Low, "p");
+            row.set("created_at", filled_in(now()));
+            row
+        })
+        .collect();
+    rows.sort_by_key(|row| SECRETS.key_of(row).expect("its key"));
+    let ends = (rows.remove(0), rows.pop().expect("the last"));
+    put(&ceg, &SECRETS, rows).await;
+    let look = |ceg: Arc<CegBackend>| async move {
+        let stats = ceg.get_service_stats().await.expect("the statistics");
+        stats.total_secrets as usize
+    };
+    one_of_two_is_always_seen(&SECRETS, ends, look, ceg, BETWEEN as usize, 400).await;
 }
 
 /// A record that cannot be read hides no other from who looks at the lists and the statistics, and each such answer is counted. What
