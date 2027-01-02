@@ -25,8 +25,8 @@ This page says what a host has to know. Each part names the page or the call tha
 
 ## The first start after the upgrade
 
-The open of the engine moves an older store over by itself: it copies, asks both stores the same questions, compares every record, and
-only then changes over. It returns when that is done, so **a node does not serve meanwhile**. Ask from another thread how far it is:
+The open of the engine moves an older store over by itself: it copies, compares every record with the line of the old store, and only
+then changes over. It returns when that is done, so **a node does not serve meanwhile**. Ask from another thread how far it is:
 `store::moving::under_way()` gives the step (`At`) with how much is done of how much.
 
 - Cut off, it begins the comparison anew at the next start. Nothing is lost by that, in either store.

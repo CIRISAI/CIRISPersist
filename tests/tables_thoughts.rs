@@ -1056,6 +1056,190 @@ mod below {
         found
     }
 
+    /// Take a record out of the new store as a move that left it out does: the record and its places.
+    async fn leave_out(svc: &CegBackend, record_space: &str, listed_space: &str, word: &str) {
+        for key in keys_saying(svc, record_space, word).await {
+            svc.for_tests()
+                .delete_fact(record_space, &key)
+                .await
+                .unwrap();
+            for place in svc.for_tests().fact_keys(listed_space).await.unwrap() {
+                if place[place.len() - 32..] == key[..] {
+                    svc.for_tests()
+                        .delete_fact(listed_space, &place)
+                        .await
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    /// A task whose record cannot be read, as a move that keeps a damaged line would leave it.
+    async fn spoil_task(svc: &CegBackend, id: &str) {
+        let word = format!("\"task_id\":\"{id}\"");
+        for key in keys_saying(svc, "TASKS", &word).await {
+            let raw = svc.for_tests().fact("TASKS", &key).await.unwrap().unwrap();
+            let text = String::from_utf8_lossy(&raw).into_owned();
+            let a = text.find("\"status\":\"").unwrap() + 10;
+            let b = a + text[a..].find('"').unwrap();
+            let spoilt = format!("{}bogus{}", &text[..a], &text[b..]);
+            svc.for_tests()
+                .put_fact("TASKS", &key, spoilt.as_bytes())
+                .await
+                .unwrap();
+        }
+    }
+
+    /// SQLite with the foreign keys off for what breaks them, and back on.
+    fn break_sqlite(backend: &SqliteBackend, sql: &str) {
+        let conn = backend.conn_handle(); // AT-THE-CUT
+        let conn = conn.lock(); // AT-THE-CUT
+        conn.execute_batch(&format!( // AT-THE-CUT
+            "PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON; {sql}; PRAGMA foreign_keys = ON" // AT-THE-CUT
+        )) // AT-THE-CUT
+        .unwrap(); // AT-THE-CUT
+    }
+
+    /// Two thoughts of task "t", the second under the first, and a task "u" that stays.
+    async fn a_task_with_two_thoughts(tasks: &impl TaskService, thoughts: &impl ThoughtService) {
+        with_tasks(tasks, &["t", "u"]).await;
+        thoughts
+            .upsert_thought(thought("x", "t", ThoughtStatus::Pending, "occ"))
+            .await
+            .unwrap();
+        let mut z = thought("z", "t", ThoughtStatus::Pending, "occ");
+        z.parent_thought_id = Some("x".into());
+        thoughts.upsert_thought(z).await.unwrap();
+    }
+
+    /// What a thought does when its task is not there: written again where it keeps its task; refused where it is new or
+    /// names another task that is not there.
+    async fn written_again_with_no_task(thoughts: &impl ThoughtService) -> Vec<String> {
+        let mut x = thought("x", "t", ThoughtStatus::Processing, "occ");
+        x.content = "changed".into();
+        vec![
+            kind(&thoughts.upsert_thought(x).await),
+            kind(
+                &thoughts
+                    .upsert_thought(thought("w", "t", ThoughtStatus::Pending, "occ"))
+                    .await,
+            ),
+            kind(
+                &thoughts
+                    .upsert_thought(thought("x", "gone", ThoughtStatus::Pending, "occ"))
+                    .await,
+            ),
+        ]
+    }
+
+    /// The task is not there at all (left out of a move): its thoughts can be written again and deleted with it.
+    #[tokio::test]
+    async fn thoughts_of_a_task_that_is_not_there_can_be_written_and_deleted() {
+        let want = ["ok", "thoughts_conflict", "thoughts_conflict"];
+        // SQLite with no row of the task: it checks the reference of a thought again whenever the column is in the
+        // update, and the value is the same or not, so there the thoughts are shut in. This store lets a thought that
+        // is there and keeps its task be written again: on purpose, a departure from SQLite, because a move can leave
+        // a task out and its thoughts could then never be changed again.
+        let (backend, sql_tasks, sqlite) = on_sqlite().await; // AT-THE-CUT
+        a_task_with_two_thoughts(&sql_tasks, &sqlite).await; // AT-THE-CUT
+        break_sqlite(&backend, "DELETE FROM cirislens_tasks WHERE task_id = 't'"); // AT-THE-CUT
+        assert_eq!(
+            written_again_with_no_task(&sqlite).await, // AT-THE-CUT
+            ["thoughts_conflict"; 3]                   // AT-THE-CUT
+        );
+        // the thoughts are not deleted by SQLite: no row of the task to fire the cascade. Its answer is a habit of the
+        // way the state is made there, not a contract: the thoughts would be shut in for ever.
+        assert!(!sql_tasks.delete_task("t").await.unwrap()); // AT-THE-CUT
+        assert!(sqlite.get_thought("z").await.unwrap().is_some()); // AT-THE-CUT
+
+        let ceg = on_ceg().await;
+        a_task_with_two_thoughts(&ceg, &ceg).await;
+        leave_out(&ceg, "TASKS", "TASKS_LISTED", "\"task_id\":\"t\"").await;
+        assert!(ceg.get_task("t").await.unwrap().is_none());
+        assert_eq!(written_again_with_no_task(&ceg).await, want);
+        // the task is not there and its thoughts go: `true` says something went
+        assert!(ceg.delete_task("t").await.unwrap());
+        assert!(ceg.get_thought("x").await.unwrap().is_none());
+        assert!(ceg.get_thought("z").await.unwrap().is_none());
+        assert!(ids(&ceg, all()).await.is_empty());
+        // and now there is nothing
+        assert!(!ceg.delete_task("t").await.unwrap());
+        // the task that stays is not touched
+        assert!(ceg.get_task("u").await.unwrap().is_some());
+    }
+
+    /// The task is there and cannot be read: it and its thoughts go, on both stores.
+    #[tokio::test]
+    async fn a_task_that_is_there_and_cannot_be_read_goes_with_its_thoughts() {
+        let (backend, sql_tasks, sqlite) = on_sqlite().await; // AT-THE-CUT
+        a_task_with_two_thoughts(&sql_tasks, &sqlite).await; // AT-THE-CUT
+        break_sqlite(
+            &backend,
+            "UPDATE cirislens_tasks SET status = 'bogus' WHERE task_id = 't'",
+        ); // AT-THE-CUT
+        let ceg = on_ceg().await;
+        a_task_with_two_thoughts(&ceg, &ceg).await;
+        spoil_task(&ceg, "t").await;
+        assert!(ceg.get_task("t").await.is_err());
+        assert_eq!(
+            written_again_with_no_task(&sqlite).await,
+            ["ok", "ok", "thoughts_conflict"]
+        ); // AT-THE-CUT
+           // the task is there, so a new thought under it is fine; only the task that is nowhere is refused
+        assert_eq!(
+            written_again_with_no_task(&ceg).await,
+            ["ok", "ok", "thoughts_conflict"]
+        );
+        assert!(sql_tasks.delete_task("t").await.unwrap()); // AT-THE-CUT
+        assert!(ceg.delete_task("t").await.unwrap());
+        for id in ["x", "z", "w"] {
+            assert!(sqlite.get_thought(id).await.unwrap().is_none()); // AT-THE-CUT
+            assert!(ceg.get_thought(id).await.unwrap().is_none(), "{id}");
+        }
+        assert!(ceg.get_task("t").await.unwrap().is_none());
+        assert!(ceg.get_task("u").await.unwrap().is_some());
+    }
+
+    /// The parent thought is not there (left out of a move): its child can be written again, a new child is refused.
+    #[tokio::test]
+    async fn a_thought_whose_parent_is_not_there_can_be_written_again() {
+        async fn written(thoughts: &impl ThoughtService) -> Vec<String> {
+            let mut z = thought("z", "t", ThoughtStatus::Pending, "occ");
+            z.parent_thought_id = Some("x".into());
+            z.content = "changed".into();
+            let mut fresh = thought("n", "t", ThoughtStatus::Pending, "occ");
+            fresh.parent_thought_id = Some("x".into());
+            let mut moved = thought("z", "t", ThoughtStatus::Pending, "occ");
+            moved.parent_thought_id = Some("other".into());
+            vec![
+                kind(&thoughts.upsert_thought(z).await),
+                kind(&thoughts.upsert_thought(fresh).await),
+                kind(&thoughts.upsert_thought(moved).await),
+            ]
+        }
+        // as on the tasks: SQLite refuses all three, this store lets the thought that keeps its parent be written again
+        let want = ["ok", "thoughts_conflict", "thoughts_conflict"];
+        let (backend, sql_tasks, sqlite) = on_sqlite().await; // AT-THE-CUT
+        a_task_with_two_thoughts(&sql_tasks, &sqlite).await; // AT-THE-CUT
+        break_sqlite(
+            &backend,
+            "DELETE FROM cirislens_thoughts WHERE thought_id = 'x'",
+        ); // AT-THE-CUT
+        assert_eq!(written(&sqlite).await, ["thoughts_conflict"; 3]); // AT-THE-CUT
+        let ceg = on_ceg().await;
+        a_task_with_two_thoughts(&ceg, &ceg).await;
+        leave_out(&ceg, "THOUGHTS", "THOUGHTS_LISTED", "\"thought_id\":\"x\"").await;
+        assert!(ceg.get_thought("x").await.unwrap().is_none());
+        assert_eq!(written(&ceg).await, want);
+        assert_eq!(
+            ceg.get_thought("z").await.unwrap().unwrap().content,
+            "changed"
+        );
+        // and it goes with its task, which is there
+        assert!(ceg.delete_task("t").await.unwrap());
+        assert!(ceg.get_thought("z").await.unwrap().is_none());
+    }
+
     /// A task that is deleted takes a thought of its own that cannot be read, and the lines of it. A thought that cannot be read
     /// can be written anew and deleted.
     #[tokio::test]

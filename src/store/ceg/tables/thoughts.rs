@@ -8,6 +8,11 @@
 //! The task of a thought has to be there, and so has its parent or the thought is its own parent. A task that is deleted
 //! takes its thoughts with it ([`go_with_task`]); a thought that has children is not deleted.
 //!
+//! A thought that is there already and keeps its task and its parent is written again whether or not they are there now: a
+//! move can leave a task or a parent out, and its thoughts could then never be changed again. SQLite asks again whenever
+//! the column is in the update; this store does not, on purpose. A new thought is asked as before. A task that is deleted
+//! takes its thoughts by the task's id alone, so also where the task is not there.
+//!
 //! A thought that cannot be read is found by its places, so it goes with its task. One that has lost its places as well is not
 //! found, and stays with its text when its task is deleted.
 
@@ -186,15 +191,32 @@ fn task_is_there(store: &CegStore, id: &str) -> Result<bool, ceg_store::Error> {
         .is_some_and(|k| *k == key))
 }
 
-/// The task and the parent of a thought have to be there. A thought can be its own parent.
+/// The task and the parent of a thought have to be there. A thought can be its own parent. A thought that is there already
+/// and keeps the task or the parent it has is not asked about it again: as SQLite checks a foreign key only where it
+/// changes. So a task or a parent that is gone (left out of a move, or lost) does not shut its thoughts out of being
+/// written. A new thought, or one that names another task or parent, is asked as before. A thought that is there and cannot
+/// be read says nothing of its references, so it is asked too.
 fn references_are_there(store: &CegStore, row: &Row) -> Result<(), Failure> {
-    if !task_is_there(store, row.text("source_task_id")?)? {
+    let old = match THOUGHTS.get(store, &THOUGHTS.key_of(row)?) {
+        Ok(old) => old,
+        Err(ceg_store::Error::Damaged { .. } | ceg_store::Error::Invalid(_)) => None,
+        Err(e) => return Err(e.into()),
+    };
+    let kept = |column: &str, now: &str| {
+        old.as_ref()
+            .is_some_and(|old| old.text_opt(column).ok().flatten() == Some(now))
+    };
+    let task = row.text("source_task_id")?;
+    if !task_is_there(store, task)? && !kept("source_task_id", task) {
         return Err(
             Error::Conflict("upsert_thought insert: FOREIGN KEY constraint failed".into()).into(),
         );
     }
     if let Some(parent) = row.text_opt("parent_thought_id")? {
-        if parent != text(row, "thought_id") && !THOUGHTS.has(store, &THOUGHTS.at(&[parent]))? {
+        if parent != text(row, "thought_id")
+            && !THOUGHTS.has(store, &THOUGHTS.at(&[parent]))?
+            && !kept("parent_thought_id", parent)
+        {
             return Err(Error::Conflict(
                 "upsert_thought insert: FOREIGN KEY constraint failed".into(),
             )
@@ -242,12 +264,13 @@ fn has_children(
 }
 
 /// A task is deleted: its thoughts go with it, as SQLite's `ON DELETE CASCADE` takes them. Where a thought of another task
-/// has one of them as its parent, nothing is taken and the answer is `true`: SQLite's foreign key refuses the delete.
+/// has one of them as its parent, nothing is taken and the answer is `None`: SQLite's foreign key refuses the delete.
+/// Otherwise it is how many thoughts are taken. It works by the id alone: the task need not be there.
 pub(super) fn go_with_task(
     store: &CegStore,
     task_id: &str,
     batch: &mut Batch,
-) -> Result<bool, ceg_store::Error> {
+) -> Result<Option<usize>, ceg_store::Error> {
     let prefix = list(BY_TASK, &[task_id.as_bytes()]);
     // by the places, so that a thought that cannot be read goes too, and its children are found by its key
     let keys: BTreeSet<Vec<u8>> = under(store, THOUGHTS.lists, &prefix)?
@@ -256,13 +279,13 @@ pub(super) fn go_with_task(
         .collect();
     for key in &keys {
         if has_children(store, key, &keys)? {
-            return Ok(true);
+            return Ok(None);
         }
     }
     for key in &keys {
         THOUGHTS.delete(store, batch, key)?;
     }
-    Ok(false)
+    Ok(Some(keys.len()))
 }
 
 impl ThoughtService for CegBackend {
