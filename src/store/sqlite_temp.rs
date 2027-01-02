@@ -76,7 +76,7 @@ pub(crate) fn use_a_temporary_directory(conn: &Connection) {
     if set_directory(conn).is_some() {
         return;
     }
-    let Some(own) = crate::store::sqlite_erasure_floor::main_file(conn)
+    let Some(own) = crate::store::old_sqlite::main_file(conn)
         .and_then(|f| f.parent().map(Path::to_path_buf))
         .filter(|d| !d.as_os_str().is_empty())
     else {

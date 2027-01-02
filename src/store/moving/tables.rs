@@ -184,3 +184,8 @@ pub const TABLES: [(&str, Class); 152] = {
         ("wholeness_witness_corpus", Left(EARLIER)),
     ]
 };
+
+/// **The tables of which a damaged line keeps its place in the new store, as a record that cannot be read.** In each of them a line that is missing would let
+/// somebody in, or open what is closed (`store::ceg::moved::sign_in`).
+pub(super) const KEEP_THEIR_PLACE: &[&str] =
+    &["cirislens_wa_cert", "cirislens_revoked_service_tokens"];

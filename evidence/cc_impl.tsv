@@ -206,7 +206,7 @@ decimal_id	claim_id	repo	path#symbol	crate@version	span_sha256
 2.6.1	CLM-signed-object-cose-planned	CIRISPersist	src/federation/edition2/door.rs#require_key_of_iss	ciris-persist@63.11.0	d81f391ae0643e35c62152737fb9c2976495ddb739cebcba822044f12fed1674
 2.6.1	CLM-signed-object-cose-planned	CIRISPersist	src/federation/edition2/payloads.rs#check	ciris-persist@63.11.0	af368112fb1808007632940010947c4e86c90ff9854e366def2cf91749f0efd2
 2.6.1	CLM-signed-object-cose-planned	CIRISPersist	src/federation/edition2/ingest.rs#check_composer_target	ciris-persist@63.11.0	c8aeb027efeb8e7506af8aeb557fd887efa3550f501bd252dd9cb1f1ea6e26fa
-2.6.1	CLM-signed-object-cose-planned	CIRISPersist	src/store/edition_upgrade.rs#delete_earlier_store	ciris-persist@63.11.0	0ea0947e3360bdd2964fb6e66fb063fe7674b3fe869004488565f3d8430a18ad
+2.6.1	CLM-signed-object-cose-planned	CIRISPersist	src/store/edition_upgrade.rs#delete_earlier_store	ciris-persist@63.11.0	f3e94ab43f53cb3001f9bc5261f45e22abf5a6a9b0a2f80154f4a49cd48bd846
 4.2.1.1	CLM-halt-one-row	CIRISPersist	src/federation/edition2/halt.rs#refusal_error	ciris-persist@63.11.0	a8d1e70a2fa2911898507279fad0d16a8146af045f4bbda3c6ea62838377f11a
 4.2.1.1	CLM-halt-one-row	CIRISPersist	src/federation/edition2/halt.rs#judge_invocation	ciris-persist@63.11.0	0a0f5a4c032eef1f9ba34eac9be183721f9283fd1ff0c82608a93cd79bff9032
 5.3.4	CLM-multi-steward	CIRISPersist	src/federation/edition2/genesis.rs#read_lineage	ciris-persist@63.11.0	facef0727845176b62f9c3dda8211b399ade84125d16ee2f497389240ba6f0c1
