@@ -24,7 +24,8 @@ fn time(ms: u64) -> DateTime<Utc> {
 /// again, and so are keys that this device had deleted and tasks that were done. What was written since is not there, **and others may have been told of it**: that this node halted, took or
 /// gave up a seat, revoked a key, erased something, which number the last key of a room had, and where its streams and logs ended.
 ///
-/// So: **fetch from the peers first, sign nothing before that, and then say that it is judged** ([`crate::Engine::copy_was_judged`]). `design/ceg-store/COPY.md` has what to look at.
+/// **So let the node fetch from its peers first. Until then mint no room key, sign no head of a stream or a log, change no seat, and take no "there is no halt" as true.** Then say that it is
+/// judged ([`crate::Engine::copy_was_judged`]). `design/ceg-store/COPY.md` has what to look at.
 ///
 /// Both times are 1970 if the file that has them is damaged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -310,6 +311,56 @@ mod tests {
             let found = CegBackend::check_store_copy(home.path().join(copy)).await;
             assert_eq!(found.unwrap().wrong, [], "{copy}");
         }
+    }
+
+    /// Each open of a store that came from a copy says so in the log, once and with both times, until it is judged. Another store says nothing of it.
+    #[test]
+    fn the_log_says_it_until_it_is_judged() {
+        #[derive(Clone, Default)]
+        struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let says = |from_a_copy| {
+            let sink = Sink::default();
+            let to = sink.clone();
+            let log = tracing_subscriber::fmt()
+                .with_writer(move || to.clone())
+                .with_ansi(false)
+                .finish();
+            let opening = ceg_store::store::Opening {
+                from_a_copy,
+                ..Default::default()
+            };
+            tracing::subscriber::with_default(log, || {
+                drop(crate::store::ceg::lost::Absence::new(&opening, None));
+            });
+            let said = sink.0.lock().unwrap().clone();
+            String::from_utf8(said).unwrap()
+        };
+        let from = |judged| ceg_store::store::FromACopy {
+            made: 86_400_000,
+            put_back: 2 * 86_400_000,
+            judged,
+        };
+        let said = says(Some(from(false)));
+        assert_eq!(said.matches("PUT BACK FROM A COPY").count(), 1, "{said}");
+        assert!(
+            said.contains("WARN") && said.contains("copy_was_judged"),
+            "{said}"
+        );
+        assert!(
+            said.contains("1970-01-02") && said.contains("1970-01-03"),
+            "{said}"
+        );
+        assert_eq!(says(Some(from(true))), "");
+        assert_eq!(says(None), "");
     }
 
     /// The key of a record can be secret, and is in no words.

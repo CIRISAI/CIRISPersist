@@ -1398,6 +1398,8 @@ mod on_this_system {
             assert_eq!(fs::metadata(&b).unwrap().permissions().mode() & 0o777, 0o700);
         }
         assert!(place_for_a_copy(&a, &b).is_err(), "over a copy");
+        // the lock is the open store's own, and no file that somebody forgot
+        assert!(a.join("lock").exists() && !b.join("lock").exists() && said.left_out.is_empty());
         // an empty folder, so that only its place speaks against it
         fs::create_dir(a.join("mine")).unwrap();
         for inside in [a.clone(), a.join("bytes"), a.join("new/one"), a.join("mine")] {

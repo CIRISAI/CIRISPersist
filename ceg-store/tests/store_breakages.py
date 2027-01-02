@@ -200,6 +200,7 @@ ALL = [
     ("copy: and is not written over", [(K, "                    f.write_at(zeros.get(..n as usize).unwrap_or_default(), at)?;\n", "                    _ = &zeros;\n")], COPY, "written_over"),
     ("copy: a piece that is not finished is in it", [(K, "if log::piece_of(&name).is_some_and(is_none) {", "if log::piece_of(&name).is_some_and(|h| is_none(h) && false) {")], COPY, "put_again"),
     ("copy: what a round passed over is forgotten", [(K, "                    self.behind.insert(name);\n", "")], COPY, "across_a_round"),
+    ("copy: the lock is a file like any other", [("src/files/mod.rs", "            \"lock\" => {}\n", "            \"lock\" => names.push(name),\n")], COPY, "a_folder"),
     ("copy: what was left out is not told", [(K, "            said.left_out = left_out;\n", "            _ = (said, left_out);\n")], COPY, "can_go"),
     ("copy: the index is not in it", [(K, "|| goes_on && !is_noted(&name) {", "|| name == INDEX || goes_on && !is_noted(&name) {")], COPY, "what_the_store_has"),
     ("copy: the index is not flushed while the changes are held", [(K, "            _ = store.flush_index(&mut w);\n", "")], COPY, "one_moment"),

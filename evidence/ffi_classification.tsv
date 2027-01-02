@@ -22,7 +22,7 @@
 # CC asked for this file because 53 testimonial rows living only in a gated TSV
 # is itself a testimonial-class state: the class should not exemplify its own wrong.
 #
-# Counts at this revision: empirical=75 deontic=38 procedural=21 structural=16 ontological=15 testimonial=13 epistemic=5 nomological=5 pragmatic=4 axiomatic=2
+# Counts at this revision: empirical=75 deontic=38 procedural=19 structural=16 ontological=15 testimonial=13 epistemic=5 nomological=5 pragmatic=4 axiomatic=2
 #
 class	binding	class_count	owner	symbol	frame
 axiomatic	binding	2	MODULE	namespace_manifest_version	
@@ -169,27 +169,25 @@ pragmatic	descriptive	4	Engine	dial_hints_for_json
 pragmatic	descriptive	4	Engine	list_dial_hints_json	
 pragmatic	descriptive	4	Engine	remove_dial_hints	
 pragmatic	descriptive	4	Engine	secrets_encrypt	
-procedural	descriptive	21	Engine	accord_rescan_needed_json	
-procedural	descriptive	21	Engine	ack_accord_rescan	
-procedural	descriptive	21	Engine	audit_seal_entry	
-procedural	descriptive	21	Engine	check_store_copy	
-procedural	descriptive	21	Engine	copy_store	
-procedural	descriptive	21	Engine	detection_draft	
-procedural	descriptive	21	Engine	maintain	
-procedural	descriptive	21	Engine	object_to_removal	
-procedural	descriptive	21	Engine	run_legacy_graph_migration	
-procedural	descriptive	21	Engine	sign_draft	
-procedural	descriptive	21	Engine	store_space	
-procedural	descriptive	21	Engine	task_try_claim_shared	
-procedural	descriptive	21	Engine	telemetry_consolidate_period	
-procedural	descriptive	21	Engine	tsdb_consolidate_audit	
-procedural	descriptive	21	Engine	tsdb_consolidate_conversations	
-procedural	descriptive	21	Engine	tsdb_consolidate_tasks	
-procedural	descriptive	21	Engine	tsdb_consolidate_traces	
-procedural	descriptive	21	Engine	voice_draft	
-procedural	descriptive	21	MODULE	dimension_rejection_is_retryable	
-procedural	descriptive	21	MODULE	jcs_canonicalize	
-procedural	descriptive	21	MODULE	key_grant_refusal_is_retryable	
+procedural	descriptive	19	Engine	accord_rescan_needed_json	
+procedural	descriptive	19	Engine	ack_accord_rescan	
+procedural	descriptive	19	Engine	audit_seal_entry	
+procedural	descriptive	19	Engine	detection_draft	
+procedural	descriptive	19	Engine	maintain	
+procedural	descriptive	19	Engine	object_to_removal	
+procedural	descriptive	19	Engine	run_legacy_graph_migration	
+procedural	descriptive	19	Engine	sign_draft	
+procedural	descriptive	19	Engine	store_space	
+procedural	descriptive	19	Engine	task_try_claim_shared	
+procedural	descriptive	19	Engine	telemetry_consolidate_period	
+procedural	descriptive	19	Engine	tsdb_consolidate_audit	
+procedural	descriptive	19	Engine	tsdb_consolidate_conversations	
+procedural	descriptive	19	Engine	tsdb_consolidate_tasks	
+procedural	descriptive	19	Engine	tsdb_consolidate_traces	
+procedural	descriptive	19	Engine	voice_draft	
+procedural	descriptive	19	MODULE	dimension_rejection_is_retryable	
+procedural	descriptive	19	MODULE	jcs_canonicalize	
+procedural	descriptive	19	MODULE	key_grant_refusal_is_retryable	
 structural	binding	16	Engine	__init__	
 structural	binding	16	Engine	close	
 structural	binding	16	Engine	is_closed	

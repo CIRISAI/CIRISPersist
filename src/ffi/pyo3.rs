@@ -10702,27 +10702,6 @@ impl PyEngine {
         })
     }
 
-    /// CIRISPersist#1389 — copy the store into the folder `to` while the node
-    /// runs (`Engine::copy_store`): a JSON `StoreCopy`. `None`, and nothing
-    /// was done: the store is a SQLite file or a Postgres server, which have a
-    /// way of their own. Every store that a build with Python opens is one of
-    /// these two, for the CEG store is not built together with it yet.
-    fn copy_store(&self, to: String) -> PyResult<Option<String>> {
-        self.ensure_usable()?;
-        let _ = to;
-        Ok(None)
-    }
-
-    /// CIRISPersist#1389 — look at such a copy (`Engine::check_store_copy`).
-    /// Raises `NotImplementedError`: a build with Python has no CEG store yet,
-    /// so it can read none, and must not say that a copy is good.
-    #[staticmethod]
-    fn check_store_copy(folder: String) -> PyResult<String> {
-        Err(pyo3::exceptions::PyNotImplementedError::new_err(format!(
-            "check_store_copy: this build cannot read the copy of a CEG store in {folder}"
-        )))
-    }
-
     // ── v6.0.1 (CIRISPersist#218) retention FFI surface ──────────
     //
     // Lane E exposes the v5.9.0 (#209) retention primitive

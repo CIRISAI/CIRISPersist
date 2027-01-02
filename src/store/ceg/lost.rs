@@ -743,11 +743,12 @@ impl Absence {
                  left, and some of its answers may be wrong. Ask the engine for its store_news()"
             );
         }
-        if let Some(from) = found.from_a_copy.map(super::FromACopy::from) {
+        let from = found.from_a_copy.filter(|from| !from.judged);
+        if let Some(from) = from.map(super::FromACopy::from) {
             tracing::warn!(
-                made = %from.made, put_back = %from.put_back, judged = from.judged,
-                "ceg: THIS STORE WAS PUT BACK FROM A COPY, so its state is an older one. Fetch from the peers before this node signs anything, \
-                 judge what is missing, then tell the engine: copy_was_judged()"
+                made = %from.made, put_back = %from.put_back,
+                "ceg: THIS STORE WAS PUT BACK FROM A COPY, so its state is an older one. Let the node fetch from its peers first: until then \
+                 mint no room key, sign no head, change no seat, and do not trust that there is no halt. Then tell the engine: copy_was_judged()"
             );
         }
         for d in &state.at_open {

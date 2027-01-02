@@ -455,6 +455,19 @@ async fn a_copy_is_refused_in_words() {
     assert_eq!(found.unwrap().wrong, []);
 }
 
+/// A store of SQLite is not copied by these doors, and they say so: `None`, and nothing is made. Nor does the look take its folder for a copy.
+#[tokio::test]
+async fn a_store_of_sqlite_is_not_copied() {
+    let home = tempfile::tempdir().unwrap();
+    let node = person(0x23, "sqlite::memory:").await.engine;
+    let to = home.path().join("copy");
+    assert_eq!(node.copy_store(&to).await.unwrap(), None);
+    assert!(!to.exists());
+    assert!(!node.copy_was_judged().await.unwrap());
+    std::fs::write(home.path().join("node.db"), b"SQLite format 3").unwrap();
+    assert!(Engine::check_store_copy(home.path()).await.is_err());
+}
+
 /// The look names what is wrong: a statement by its id, a blob by its hash, a file by its name, and no text. A copy that lost a file is not started.
 #[tokio::test]
 async fn the_look_names_what_is_damaged() {

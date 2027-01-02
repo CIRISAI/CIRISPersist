@@ -9,7 +9,7 @@ For whoever runs a node. The task is CIRISPersist#1389. The code is `ceg-store/s
 - `Engine::check_store_copy(folder)` reads all of a copy and names what is wrong. It changes nothing there. **Run it where the copy lies before it is used**: a start does not see bytes that went wrong.
 - To put it back: stop the node, move its store away, put the copy in its place, look at it there, start the node. The news say from then on that the store came from a copy, **and are not well until the host says that it has judged that**
   (`Engine::copy_was_judged()`).
-- **A store that was put back has fallen back behind what it said to others.** Fetch from the peers first, and sign nothing before.
+- **A store that was put back has fallen back behind what it said to others.** Let it fetch from its peers before it signs: the rule is under "What the host hears".
 - **No erasure reaches a copy.** What was erased in the store afterwards is in the copy still. So let copies go in time.
 - **Keep a copy as you keep the store.** Where the node has a software key, the key to its private content lies in it in plain.
 
@@ -43,6 +43,9 @@ So the copy has everything that was confirmed when the second step had the store
 It asks for as much room as the store takes and 16 MB more, **all of it before the first byte**, and gives an error where that is not there. After an error nothing of the copy is left, as far as its disk lets it go. The store itself goes on.
 
 **One copy at a time.** A second call is refused while one is made. **A call that was cancelled goes on to its end**, and holds its place until then.
+
+**On Windows** the crate's own tests run on real files, and there a blob and segments of the logs are removed while they are copied. Not tried there: the node itself with a copy, and a copy while another program (a virus scanner, a backup) has files of the
+store open.
 
 **After a kill or a power cut the folder stays there, and nobody tells of it.** It is no copy, and no node starts on it. But the software key can lie in it in plain, and so can what was erased since. So look for it and delete it.
 
@@ -93,7 +96,7 @@ blob by its hash, a record by its kind. No text and no key of a record is in its
 3. Put the copy in its place, with the store's name. Make a copy of the copy, if it is the only one: from its first start on it is a store and changes.
 4. Give it to the user that the node runs as.
 5. **Look at it once more where it lies now** (`check_store_copy`). If `wrong` is not empty take another copy, if there is one.
-6. Start the node without letting it sign: see below. Read `store_news()`.
+6. Start the node, and keep to the rule below until it has fetched. Read `store_news()`.
 7. Fetch from the peers, judge what is missing, and say so: `Engine::copy_was_judged()`.
 
 The first start compares the files with the list, writes down that the store came from a copy, and takes `copied` away. Files of blobs that no record names are removed, unless records are lost. If it is killed in the middle the next start goes on with it.
@@ -106,7 +109,7 @@ the news name what is damaged, and nothing says that it came from a copy.
 
 ### What the host hears
 
-`News::from_a_copy: Option<FromACopy>` with `made`, `put_back` and `judged`, at every start from then on, for good, and a warning in the log. After a second copy it is the later one, and not judged. **`News::is_well()` is false until the host
+`News::from_a_copy: Option<FromACopy>` with `made`, `put_back` and `judged`, at every start from then on, for good. Until it is judged each start also writes one warning with both times into the log. After a second copy it is the later one, and not judged. **`News::is_well()` is false until the host
 has called `Engine::copy_was_judged()`**, once. Persist never calls it: only the host can know.
 
 The state is an older one. What a host has to judge:
@@ -127,7 +130,14 @@ The state is an older one. What a host has to judge:
 | the numbers of room keys | it gives out a second key under a number that the others know already |
 | the heads of streams and of logs | it signs a second, other entry at a place where it had signed one: to everybody else that is a fork |
 
-**The rule: fetch from the peers first, and sign nothing before that. Then say that it is judged.** What no peer has nobody can give back: where a stream or a room had no other member that was reached, begin a new one.
+**The rule: let the node fetch from its peers first. Until it has,**
+
+- mint no room key,
+- sign no head of a stream or of a log,
+- change no seat,
+- take no "there is no halt" as true.
+
+**Then say that it is judged** (`Engine::copy_was_judged()`). Persist holds none of this back by itself. What no peer has nobody can give back: where a stream or a room had no other member that was reached, begin a new one.
 
 ## What an operator has to keep beside a copy
 
@@ -153,7 +163,7 @@ A node that moved from SQLite has the old file beside the store's folder. It is 
 
 ## Python
 
-`copy_store(to)` answers `None`, and `check_store_copy(folder)` raises `NotImplementedError`. A build with Python has no CEG store: the two features cannot be built together yet.
+Persist has no Python calls for this. The calls are Rust's (`Engine::copy_store`, `Engine::check_store_copy`, `Engine::copy_was_judged`), and a host that has a wheel of its own wraps them there.
 
 ## Can a host notice an older state by itself? No
 
