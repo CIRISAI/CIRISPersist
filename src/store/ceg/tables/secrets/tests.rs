@@ -2030,44 +2030,56 @@ fn into_the_file(path: &std::path::Path, table: &Table, rows: &[Row]) {
     }
 }
 
-/// A store that was moved from one of SQLite, whose file has the same secrets still. **A forget and a change of the key empty that file first**, and where it cannot be
-/// emptied, for somebody has it open, nothing is forgotten or changed. To forget what is not there leaves the file as it is.
-///
-/// The secrets are put into both by hand, for the move does not take them yet.
+/// How many of these sealed texts are in the file of an SQLite store, or in what stands beside it.
+fn sealed_in(path: &std::path::Path, rows: &[Row]) -> usize {
+    let wal = std::path::PathBuf::from(format!("{}-wal", path.display()));
+    let all = [path.to_owned(), wal].map(|file| std::fs::read(file).unwrap_or_default());
+    let is_in = |mark: &[u8]| all.iter().any(|f| f.windows(mark.len()).any(|w| w == mark));
+    let sealed = rows.iter().map(|row| row.bytes("encrypted_value"));
+    sealed.filter(|mark| is_in(mark.as_ref().unwrap())).count()
+}
+
+/// A store that was moved from one of SQLite, and holds its file. Both have these secrets, put there by hand, for the move does not take them yet. The connection
+/// that is given has the file open, so it cannot be emptied before that goes.
+async fn beside_an_older_file(
+    path: &std::path::Path,
+    keys: &[Row],
+    rows: &[Row],
+) -> (CegBackend, rusqlite::Connection) {
+    use crate::store::moving::over::{folder_of, move_it, How, OldFile};
+    let old = SqliteBackend::open(path.display().to_string()).await;
+    let old = old.expect("a store");
+    old.run_migrations().await.expect("migrated");
+    drop(old);
+    let go = &mut |_| std::ops::ControlFlow::Continue(());
+    drop(move_it(path, &How::default(), go).expect("moved"));
+    into_the_file(path, &KEYS, keys);
+    into_the_file(path, &SECRETS, rows);
+    let reader = rusqlite::Connection::open(path).expect("the file");
+    let n = reader.query_row("SELECT count(*) FROM cirislens_secrets_secrets", [], |r| {
+        r.get::<_, i64>(0)
+    });
+    assert_eq!(n.expect("a count"), rows.len() as i64);
+    let ceg = CegBackend::open(folder_of(path)).await.expect("a store");
+    assert!(matches!(ceg.news().old_file, OldFile::Holds(_)));
+    put(&ceg, &KEYS, keys.to_vec()).await;
+    put(&ceg, &SECRETS, rows.to_vec()).await;
+    (ceg, reader)
+}
+
+/// **To forget a secret that the older store's file has, and to change the key, empties that file first.** Where it cannot be emptied, for somebody has it open, nothing is
+/// forgotten or changed. To forget one that the file never had leaves it as it is, for it may be the only place that has something that was lost here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_is_forgotten_or_changed_goes_from_the_older_file_first() {
-    use crate::store::moving::over::{folder_of, move_it, How, OldFile};
+    use crate::store::moving::over::OldFile;
     let (from, secrets) = sqlite().await;
     secrets.rotate_master_key(None, me()).await.expect("a key");
     some(&secrets).await;
     let (keys, rows) = (rows_of(&from, &KEYS), rows_of(&from, &SECRETS));
-    let sealed: Vec<Vec<u8>> = rows
-        .iter()
-        .map(|row| row.bytes("encrypted_value").expect("sealed").to_vec())
-        .collect();
     for forgets in [true, false] {
         let home = tempfile::tempdir().expect("a folder");
         let path = home.path().join("store.db");
-        let old = SqliteBackend::open(path.display().to_string()).await;
-        let old = old.expect("a store");
-        old.run_migrations().await.expect("migrated");
-        drop(old);
-        let go = &mut |_| std::ops::ControlFlow::Continue(());
-        drop(move_it(&path, &How::default(), go).expect("moved"));
-        into_the_file(&path, &KEYS, &keys);
-        into_the_file(&path, &SECRETS, &rows);
-        // it is open elsewhere, so this start cannot empty it
-        let reader = rusqlite::Connection::open(&path).expect("the file");
-        let n: i64 = reader
-            .query_row("SELECT count(*) FROM cirislens_secrets_secrets", [], |r| {
-                r.get(0)
-            })
-            .expect("a count");
-        assert_eq!(n, 4);
-        let ceg = CegBackend::open(folder_of(&path)).await.expect("a store");
-        assert!(matches!(ceg.news().old_file, OldFile::Holds(_)));
-        put(&ceg, &KEYS, keys.clone()).await;
-        put(&ceg, &SECRETS, rows.clone()).await;
+        let (ceg, reader) = beside_an_older_file(&path, &keys, &rows).await;
         let new = ceg.rotate_master_key(None, me()).await.expect("a key");
         let act = async || match forgets {
             true => ceg.forget_secret(ID, me()).await,
@@ -2075,15 +2087,6 @@ async fn what_is_forgotten_or_changed_goes_from_the_older_file_first() {
                 let done = ceg.reencrypt_all(new.clone(), me()).await;
                 done.map(|done| done.success)
             }
-        };
-        let has = || {
-            let all = [path.clone(), home.path().join("store.db-wal")];
-            let all = all.map(|file| std::fs::read(file).unwrap_or_default());
-            let is_in = |mark: &Vec<u8>| {
-                all.iter()
-                    .any(|file| file.windows(mark.len()).any(|w| w == mark))
-            };
-            sealed.iter().filter(|mark| is_in(mark)).count()
         };
         let before = held(&ceg, &SECRETS).await;
         let refused = act().await.expect_err("it is in the old file still");
@@ -2093,10 +2096,69 @@ async fn what_is_forgotten_or_changed_goes_from_the_older_file_first() {
         drop(reader);
         let none = ceg.forget_secret(&Uuid::new_v4().to_string(), me()).await;
         assert!(!none.expect("none"));
-        assert_eq!(has(), 4);
+        let later = ceg.store_secret("later".into(), "later".into(), me()).await;
+        later.expect("stored");
+        let later = of_name(&ceg, "later").await.remove(0);
+        assert!(ceg.forget_secret(&later, me()).await.expect("forgotten"));
+        assert_eq!(sealed_in(&path, &rows), 4);
+        assert!(matches!(ceg.news().old_file, OldFile::Holds(_)));
         assert!(act().await.expect("done"));
-        assert_eq!(has(), 0, "the old file has sealed texts still");
+        assert_eq!(sealed_in(&path, &rows), 0, "sealed texts are left there");
         assert_eq!(ceg.news().old_file, OldFile::Empty);
         assert_eq!(texts(&ceg).await.len(), if forgets { 3 } else { 4 });
     }
+}
+
+/// An older file that does not answer whether it has the secret is emptied, and so it is where the secret's record cannot be read and its uuid is not known.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_file_that_cannot_be_asked_is_emptied() {
+    use crate::store::moving::over::OldFile;
+    let (from, secrets) = sqlite().await;
+    secrets.rotate_master_key(None, me()).await.expect("a key");
+    some(&secrets).await;
+    let (keys, rows) = (rows_of(&from, &KEYS), rows_of(&from, &SECRETS));
+    for answers in [false, true] {
+        let home = tempfile::tempdir().expect("a folder");
+        let path = home.path().join("store.db");
+        let (ceg, reader) = beside_an_older_file(&path, &keys, &rows).await;
+        let later = ceg.store_secret("later".into(), "later".into(), me()).await;
+        later.expect("stored");
+        let mut later = of_name(&ceg, "later").await.remove(0);
+        if answers {
+            let key = SECRETS.at(&[&later]);
+            later = hex::encode(&key);
+            damage(&ceg, &SECRETS, key).await;
+        } else {
+            let renamed =
+                "ALTER TABLE cirislens_secrets_secrets RENAME COLUMN secret_uuid TO another";
+            reader.execute_batch(renamed).expect("renamed");
+        }
+        drop(reader);
+        assert_eq!(sealed_in(&path, &rows), 4);
+        assert!(ceg.forget_secret(&later, me()).await.expect("forgotten"));
+        assert_eq!(sealed_in(&path, &rows), 0, "sealed texts are left there");
+        assert_eq!(ceg.news().old_file, OldFile::Empty);
+    }
+}
+
+/// Whatever is sealed, and the HMAC, can be another one, and every key that the record makes stays as it is: so none of them tells a text.
+#[test]
+fn no_key_goes_by_what_is_sealed() {
+    let mut row = new_row(Uuid::new_v4(), "a", Sensitivity::Low, "p");
+    row.set("created_at", "2027-01-01 00:00:00.000")
+        .set("encryption_key_ref", "k")
+        .set("source_message_id", "m")
+        .set(NTH, 3);
+    let keys = |fill: u8| {
+        let mut row = row.clone();
+        for column in ["encrypted_value", "salt", "nonce", "content_hmac"] {
+            row.set(column, vec![fill; 32]);
+        }
+        let facts = SECRETS.facts_of(&row).expect("its facts").into_iter();
+        facts
+            .map(|(space, key, _)| (space, key))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(1), keys(2));
+    assert_eq!(keys(1).len(), 8, "the record and a place in each list");
 }

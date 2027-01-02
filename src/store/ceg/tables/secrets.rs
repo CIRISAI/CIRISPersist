@@ -18,7 +18,8 @@
 //!   upkeep drops that look ([`drop_old_looks`]), 30 days later. And **a plain hash of its name, of its pattern and of its source**, for these
 //!   are keys of lists: it stays in the log's file until the upkeep tidies that, and who has the files can try names against it, without
 //!   any key. The number of a look is never given twice.
-//! - Where this store was moved from one of SQLite, a forget and a change of the key empty the old file first.
+//! - Where this store was moved from one of SQLite, a change of the key empties the old file first, and so does the forgetting of a secret that the
+//!   old file has.
 //! - **Nothing binds the sealed bytes to the uuid or the name**, here and on SQLite: who can write the files can exchange the sealed columns
 //!   of two secrets. A change of the key makes `content_hmac` anew from the text that it finds, so after it the HMAC fits that text too
 //!   and does not show the exchange (CIRISPersist#1434).
@@ -1292,8 +1293,11 @@ impl SecretsService for CegBackend {
             };
             let changes = was_there || !left.is_empty();
             if changes || !absence.sure() {
-                // it may be in the older store's file too. Where that cannot be emptied now, nothing is forgotten, and the caller hears it
-                store.older().goes_first(Goes::Another)?;
+                // It may be in the older store's file too, and then that is emptied. Where that cannot be done now, nothing is forgotten, and the caller
+                // hears it. Of a record that cannot be read the uuid is not known, so the file cannot be asked
+                let uuid = did.secret_uuid.map(|uuid| uuid.to_string());
+                let goes = uuid.as_deref().map_or(Goes::Another, Goes::Secret);
+                store.older().goes_first(goes)?;
             }
             for place in left {
                 batch.delete(SECRETS.lists, place);

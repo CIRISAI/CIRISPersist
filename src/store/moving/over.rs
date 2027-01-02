@@ -176,7 +176,9 @@ pub(crate) enum Goes<'a> {
     Statement(&'a Id),
     /// Bytes.
     Bytes(&'a Id),
-    /// Something that no statement has.
+    /// A secret of the agent, by its uuid.
+    Secret(&'a str),
+    /// Something of which the old file cannot be asked, or much at once.
     Another,
 }
 
@@ -197,6 +199,8 @@ impl Kept {
         let has = match what {
             Goes::Statement(id) => held.has_statement(id)?,
             Goes::Bytes(hash) => held.has_bytes(hash)?,
+            // where it does not answer, it may have it
+            Goes::Secret(uuid) => held.has_secret(uuid).unwrap_or(true),
             Goes::Another => true,
         };
         if has {

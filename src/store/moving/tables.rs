@@ -195,6 +195,7 @@ pub const TABLES: [(&str, Class); 152] = {
 /// - A damaged line of these three has to be found in a second reading and written as a record that cannot be read, in its own place. That is its
 ///   key, `Table::at(&[..])` of its `secret_uuid`, `key_ref` or `config_id`. So its key has to be read without the rest of it.
 /// - Who looked at a secret keeps the number (`log_id`), and the highest one that SQLite ever gave is in `sqlite_sequence`.
+/// - The upkeep that drops looks after 30 days does not empty the old file first, so an old file that is still held keeps the names in its own access log.
 pub(super) const KEEP_THEIR_PLACE: &[&str] = &[
     "cirislens_wa_cert",
     "cirislens_revoked_service_tokens",
