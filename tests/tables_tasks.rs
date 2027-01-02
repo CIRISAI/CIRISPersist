@@ -1253,7 +1253,7 @@ mod below {
                 let mut n = 0_usize;
                 while !stop.load(std::sync::atomic::Ordering::SeqCst) {
                     clock.advance(std::time::Duration::from_secs(1));
-                    let status = if n % 2 == 0 {
+                    let status = if n.is_multiple_of(2) {
                         TaskStatus::Active
                     } else {
                         TaskStatus::Pending
