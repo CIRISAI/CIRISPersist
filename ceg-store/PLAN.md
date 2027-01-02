@@ -2,7 +2,7 @@
 
 **For where things stand, read `STATE.md` first. This file is the journal:** every decision with its time and its reason, in the order it came. What it says of a state is true for its date only.
 
-The issue has the five steps and their pass/fail targets. The design is `design/ceg-store/README.md`.
+The issue has the five steps and their pass/fail targets. The design is `design/ceg-store/DESIGN.md`.
 This file says who builds what, in which order, on which branch, and where it is tested.
 One lead session keeps this file and merges. Each part is built by one session of its own.
 

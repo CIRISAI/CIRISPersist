@@ -245,7 +245,8 @@ pub struct TicketListPage {
     pub items: Vec<Ticket>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<TicketCursor>,
-    /// How many records that could not be read this page left out. A page tells only of itself: a record met on page 2 counts on page 2, so whoever reads all pages adds them up. 0 where nothing is missing, and always 0 on SQLite, which gives an error instead.
+    /// How many records that could not be read this answer left out. 0 where nothing is missing, and always 0 on SQLite, which gives an error instead.
+    /// Of this page alone. A record at the edge of a page can be counted on both, so a sum over pages can be too high, never too low.
     #[serde(default)]
     pub left_out: u32,
     /// The store lost facts and does not know which: the list may lack records that were never counted.
