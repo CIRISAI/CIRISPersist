@@ -1295,7 +1295,8 @@ fn a_word_that_is_back_does_no_harm() {
     drop(s);
     let mut disk = files.disk();
     disk.0.insert("copied".into(), word);
-    assert!(matches!(open_disk(disk, 40), Err(Error::CopyNotWhole { file: Some(_) })));
+    let refused = open_disk(disk, 40).map(drop).unwrap_err();
+    assert!(matches!(&refused, Error::CopyNotWhole { file: Some(name) } if name == "from-a-copy"), "{refused}");
 }
 
 /// A store that was a copy is copied and put back: it says the later one. And the file that says it may be damaged in one place, or in both: then it says that it was one.
