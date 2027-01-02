@@ -45,7 +45,7 @@ const SAYS_WITHOUT_LOOKING: &[(&str, &[&str])] = &[
             "put_signed_transport_destination",
         ],
     ),
-    ("it opens the store", &["open", "open_in_memory"]),
+    ("it opens the store", &["open_in_memory", "open_with"]),
 ];
 
 /// The functions that refuse by name, each with a word of what is not kept.
