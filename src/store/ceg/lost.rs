@@ -1407,7 +1407,13 @@ pub(super) mod tests {
     fn no_read_is_forgotten() {
         let mut quiet = BTreeSet::new();
         for (name, body) in functions() {
-            let says = [".may_lack(", ".left_out(", "not_yet(", "not_kept("];
+            let says = [
+                ".may_lack(",
+                ".left_out(",
+                ".serving(",
+                "not_yet(",
+                "not_kept(",
+            ];
             if !says.iter().any(|s| body.contains(s)) {
                 quiet.insert(name);
             }
@@ -1429,9 +1435,10 @@ pub(super) mod tests {
         let mut says = BTreeSet::new();
         for text in sources() {
             let code: String = text.lines().flat_map(|l| [l.trim(), " "]).collect();
-            // `Serving` counts by the name it was given, not by a literal here
-            let code = code.replace(".left_out(self.read)", "");
+            // a list of a table that serves the rest says it under the name that its caller gives
+            let code = code.replace(".absence().left_out(self.read)", "");
             let code = code.replace(".left_out(", ".may_lack(");
+            let code = code.replace(".serving(", ".may_lack(");
             for call in code.split(".may_lack").skip(1) {
                 let read = call.split('"').nth(1);
                 says.insert(read.expect("the name of the read, as text").to_owned());
