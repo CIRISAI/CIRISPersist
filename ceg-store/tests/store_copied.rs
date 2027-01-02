@@ -1533,12 +1533,12 @@ fn threads_beside_the_rounds() {
             let name = id(5 << 50 | k);
             let bytes = statement_of(&vec![k as u8; 300 + (k % 700) as usize]);
             s.put(&[Put { statement: name, row: name, first_held: 1, bytes: &bytes }]).unwrap();
-            if k % 3 == 0 {
+            if k.is_multiple_of(3) {
                 s.erase(&name).unwrap();
             }
         };
         let pieces = |k: u64| {
-            let (name, words) = (id(6 << 50 | k % 4), vec![k as u8; 300 + (k % 700) as usize]);
+            let (name, words) = (id(6 << 50 | (k % 4)), vec![k as u8; 300 + (k % 700) as usize]);
             if k % 5 > 2 {
                 return s.change(&[Fact { space: 1, key: &[k as u8 % 5], value: Some(&words) }]).unwrap();
             }
